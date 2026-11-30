@@ -196,6 +196,11 @@ class ValorizarInventarioDropi
                 $this->asentarIncremento($carga, $plan, $userId);
                 $r['asiento'] = 'asiento adicional';
             } else {
+                // La carga guardó su contrapartida al abrirse. La del 19-nov se
+                // abrió antes de que existieran las cuentas de Dropi y quedó con
+                // la del ERP (3705, un grupo): como todavía no tiene asiento,
+                // se le pone la de Dropi antes de escribirlo.
+                $carga->forceFill(['cuenta_contrapartida' => CuentasDropi::contrapartidaCarga($carga->motivo)])->save();
                 $r['asiento'] = 'asiento de la carga';
             }
             // Totales de la carga y, si no tenía, su asiento completo.

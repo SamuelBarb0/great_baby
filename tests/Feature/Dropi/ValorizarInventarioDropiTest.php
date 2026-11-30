@@ -150,6 +150,8 @@ it('valoriza la carga inicial y le pone a lo ya vendido el costo que le faltó',
     $p->forceFill(['precio_dropi' => 10000])->save();
     VincularProductoDropi::make()->aProducto('DP-1', $p->id);
     $carga = valCargaSinCosto($this->venta->id, $p, 100);
+    // Como la de producción: abierta antes de las cuentas de Dropi, con la del ERP.
+    $carga->forceFill(['cuenta_contrapartida' => '3705'])->save();
 
     expect(MovimientoContable::where('origen_type', CargaInventario::class)->where('origen_id', $carga->id)->exists())->toBeFalse();
 
