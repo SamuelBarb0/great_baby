@@ -29,15 +29,21 @@ Schedule::command('queue:work --queue=siigo,default --stop-when-empty --max-time
     ->runInBackground();
 
 /*
- * Las guías y el reporte del corte, en su propio worker (26-nov-2026): el de
- * arriba se caía cada minuto con un trabajo de SIIGO de 255 intentos y las
- * guías de las 9:19 no arrancaron en 8 minutos. Cada guía puede tardar hasta
- * 80 s esperando a Dropi; el candado de 3 min cubre la que quede corriendo.
+ * Las guías y el reporte del corte (cola `guias`) NO se lanzan desde acá: van
+ * en su propia tarea de cron en hPanel (30-nov-2026), cada minuto:
+ *
+ *   php …/great_baby/artisan queue:work --queue=guias --stop-when-empty --max-time=290 --tries=1
+ *
+ * Hostinger lanza cada tarea con `flock -w 1`, y lo que schedule:run deja en
+ * segundo plano hereda ese candado: un worker de guías lanzado desde acá que
+ * pasara del minuto hacía que el cron se saltara el minuto entero (las guías
+ * salían un minuto sí y otro no, y con un worker de 5 minutos se paraba todo
+ * el scheduler). En su tarea propia tiene su propio candado: vive hasta 5
+ * minutos sin bloquear a nadie, y su flock evita que corran dos.
+ *
+ * Al desplegar: `php artisan queue:restart`, o el worker de guías sigue con el
+ * código viejo hasta que termine.
  */
-Schedule::command('queue:work --queue=guias,default --stop-when-empty --max-time=55 --tries=1')
-    ->everyMinute()
-    ->withoutOverlapping(3)
-    ->runInBackground();
 
 // §6 diseño Dropi — libera locks vencidos del alistador cada 2 min.
 Schedule::command('dropi:liberar-locks')->everyTwoMinutes()->withoutOverlapping();
