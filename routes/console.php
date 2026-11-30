@@ -32,23 +32,11 @@ Schedule::command('queue:work --queue=siigo,default --stop-when-empty --max-time
  * Las guías y el reporte del corte, en su propio worker (26-nov-2026): el de
  * arriba se caía cada minuto con un trabajo de SIIGO de 255 intentos y las
  * guías de las 9:19 no arrancaron en 8 minutos. Cada guía puede tardar hasta
- * 80 s esperando a Dropi.
- *
- * Vive hasta 5 minutos (30-nov-2026) y no uno. Hostinger lanza el cron con
- * `flock -w 1 … schedule:run`: si el schedule:run anterior sigue vivo (lo
- * alarga `dropi:web-sync ventana`, que corre en primer plano y pasa del
- * minuto), ese minuto NO corre nada, tampoco este worker. Con un worker de un
- * minuto las guías salían un minuto sí y otro no (~3,4/min; el corte de 350
- * del lunes iba para hora y media). Ahora el worker sigue vivo entre cron y
- * cron; el minuto que logra correr lo encuentra trabajando y no lanza otro.
- * El candado (7 min) cubre los 290 s más la guía que esté haciendo (80 s).
- *
- * Al desplegar: `php artisan queue:restart`, o el worker sigue con el código
- * viejo hasta que termine.
+ * 80 s esperando a Dropi; el candado de 3 min cubre la que quede corriendo.
  */
-Schedule::command('queue:work --queue=guias,default --stop-when-empty --max-time=290 --tries=1')
+Schedule::command('queue:work --queue=guias,default --stop-when-empty --max-time=55 --tries=1')
     ->everyMinute()
-    ->withoutOverlapping(7)
+    ->withoutOverlapping(3)
     ->runInBackground();
 
 // §6 diseño Dropi — libera locks vencidos del alistador cada 2 min.
