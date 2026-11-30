@@ -22,6 +22,8 @@ class ProductoVariante extends Model
 
     protected $casts = [
         'stock_minimo' => 'integer',
+        'precio_dropi' => 'decimal:2',
+        'precio_sugerido_dropi' => 'decimal:2',
     ];
 
     protected static function booted(): void

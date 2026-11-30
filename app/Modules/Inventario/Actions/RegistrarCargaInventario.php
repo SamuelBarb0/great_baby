@@ -111,7 +111,7 @@ class RegistrarCargaInventario
         $movs = InventarioMovimiento::query()
             ->where('referencia_tipo', CargaInventario::class)
             ->where('referencia_id', $carga->id)
-            ->get(['id', 'producto_id', 'cantidad', 'costo_unit']);
+            ->get(['id', 'producto_id', 'variante_id', 'cantidad', 'costo_unit']);
 
         $productos = Producto::query()
             ->whereIn('id', $movs->pluck('producto_id')->filter()->unique())
@@ -128,11 +128,15 @@ class RegistrarCargaInventario
         $porCuenta = [];
         $porCuentaErp = [];
         $totalValor = 0.0;
-        $sinCosto = 0;
+        // Por referencia y no por fila: la valorización posterior de una carga
+        // que entró sin costo (ValorizarInventarioDropi) le cuelga un par de
+        // filas a cada referencia, y la carga sigue teniendo las mismas.
+        $valorPorSujeto = [];
         foreach ($movs as $m) {
+            $sujeto = ($m->variante_id ? 'v' : 'p').':'.($m->variante_id ?: $m->producto_id);
             $valor = round(abs((float) $m->cantidad) * (float) ($m->costo_unit ?? 0), 2);
+            $valorPorSujeto[$sujeto] = ($valorPorSujeto[$sujeto] ?? 0) + $valor;
             if ($valor <= 0) {
-                $sinCosto++;
                 continue;
             }
             // Dropi: la hoja de inventario de la familia del producto, la misma
@@ -154,8 +158,8 @@ class RegistrarCargaInventario
         $carga->update([
             'total_unidades' => (float) $movs->sum(fn ($m) => (float) $m->cantidad),
             'total_valor' => $totalValor,
-            'referencias' => $movs->count(),
-            'referencias_sin_costo' => $sinCosto,
+            'referencias' => count($valorPorSujeto),
+            'referencias_sin_costo' => count(array_filter($valorPorSujeto, fn ($v) => $v <= 0)),
         ]);
 
         $yaAsentada = MovimientoContable::query()
@@ -166,7 +170,9 @@ class RegistrarCargaInventario
             return $carga;
         }
 
-        $fecha = now('America/Bogota')->toDateString();
+        // La fecha de la carga, no la de hoy: si el costo llega días después
+        // (ValorizarInventarioDropi), el inventario entra el día que entró.
+        $fecha = ($carga->created_at ?? now())->copy()->timezone('America/Bogota')->toDateString();
         $motivo = $carga->motivo;
         $cc = setting('contable.centro_costo_default');
         $base = [

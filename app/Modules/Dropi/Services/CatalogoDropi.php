@@ -27,8 +27,8 @@ use Illuminate\Support\Sleep;
  *      la misma acción que la pantalla «Productos sin vincular», que además
  *      reasigna los ítems de pedidos que esperaban y libera los que ya tienen stock.
  *
- * Lo que NO hace: traer stock (la verdad es el kardex del ERP) ni precios
- * (manda el ERP). Esos datos de Dropi sólo se muestran. Crear productos lo hace
+ * Lo que NO hace: traer stock (la verdad es el kardex del ERP). Los precios
+ * sí se guardan en la ficha desde el 29-nov-2026 (SincronizarPreciosDropi). Crear productos lo hace
  * aparte CrearProductosNuevosDropi, y sólo para las llaves «nuevo» que ya
  * frenan pedidos.
  */
@@ -94,7 +94,11 @@ class CatalogoDropi
         Storage::disk('local')->put(self::FOTO, json_encode($foto, JSON_UNESCAPED_UNICODE));
         \Illuminate\Support\Facades\Cache::forget(self::CACHE_BADGE);
 
-        return ['productos' => count($productos), 'leido_at' => $foto['leido_at']];
+        // 29-nov-2026 · los precios de Dropi sí pasan a la ficha (Samuel), y con
+        // ellos el costo que estaba en cero. El stock sigue sin traerse.
+        $precios = app(\App\Modules\Dropi\Actions\SincronizarPreciosDropi::class)->handle($foto);
+
+        return ['productos' => count($productos), 'leido_at' => $foto['leido_at'], 'precios' => $precios];
     }
 
     /** Una página, esperando lo que Dropi pida si responde «Too Many Attempts». */

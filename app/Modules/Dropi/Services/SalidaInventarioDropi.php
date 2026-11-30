@@ -38,6 +38,13 @@ class SalidaInventarioDropi
 
     public const REVERSO = 'dropi_pedido_egreso_reverso';
 
+    /**
+     * Costo puesto después a un pedido que salió en $0 (29-nov-2026). Va en par
+     * —entra sin costo y sale con costo— porque el kardex no se edita: las
+     * unidades no cambian y el pedido queda con el costo con que debió salir.
+     */
+    public const AJUSTE_COSTO = 'dropi_pedido_costo';
+
     /** Unidades que el pedido tiene hoy fuera del kardex (egresos − reversos). */
     public static function unidadesFuera(int $pedidoId): int
     {
@@ -295,14 +302,110 @@ class SalidaInventarioDropi
     }
 
     /**
+     * Pone el costo que le faltó a un pedido que salió en $0 (29-nov-2026).
+     *
+     * Pasaba con el inventario inicial de Dropi: entró sin costo, así que cada
+     * empaque escribió el egreso y el costo de ventas en cero. Cuando esa
+     * mercancía ya tiene costo (ValorizarInventarioDropi), esto le pone al
+     * pedido el costo promedio de su bodega, con:
+     *
+     *   · un par en el kardex (entra sin costo, sale con costo): las unidades
+     *     no cambian y `costosDeSalida()` ya devuelve el costo real, así que
+     *     una devolución futura reversa lo que de verdad se causó;
+     *   · el asiento de costo de ventas con la fecha en que salió.
+     *
+     * Idempotente: lo que ya se ajustó no se vuelve a ajustar. Lo que sigue sin
+     * costo conocido se queda como está. Debe llamarse dentro de una transacción.
+     *
+     * @return array{unidades: int, valor: float, sin_costo: list<string>}
+     */
+    public function causarCostoPendiente(DropiPedido $pedido, ?int $userId = null): array
+    {
+        $out = ['unidades' => 0, 'valor' => 0.0, 'sin_costo' => []];
+
+        $sinCosto = InventarioMovimiento::query()
+            ->whereIn('referencia_tipo', [self::EGRESO, self::REVERSO])
+            ->where('referencia_id', $pedido->id)
+            ->where(fn ($q) => $q->whereNull('costo_unit')->orWhere('costo_unit', '<=', 0))
+            ->selectRaw('variante_id, producto_id, ubicacion_id, -SUM(cantidad) AS unidades, MIN(created_at) AS desde')
+            ->groupBy('variante_id', 'producto_id', 'ubicacion_id')
+            ->toBase()->get();
+        if ($sinCosto->isEmpty()) {
+            return $out;
+        }
+
+        $yaAjustado = InventarioMovimiento::query()
+            ->where('referencia_tipo', self::AJUSTE_COSTO)
+            ->where('referencia_id', $pedido->id)
+            ->where('cantidad', '>', 0)
+            ->selectRaw('variante_id, producto_id, ubicacion_id, SUM(cantidad) AS unidades')
+            ->groupBy('variante_id', 'producto_id', 'ubicacion_id')
+            ->toBase()->get()
+            ->keyBy(fn ($r) => "{$r->variante_id}|{$r->producto_id}|{$r->ubicacion_id}");
+
+        $asiento = [];
+        $fecha = null;
+        foreach ($sinCosto as $r) {
+            $varianteId = $r->variante_id ? (int) $r->variante_id : null;
+            $productoId = $r->producto_id ? (int) $r->producto_id : null;
+            $ubicacionId = (int) $r->ubicacion_id;
+            $n = (int) $r->unidades - (int) ($yaAjustado->get("{$r->variante_id}|{$r->producto_id}|{$r->ubicacion_id}")?->unidades ?? 0);
+            if ($n <= 0) {
+                continue;
+            }
+
+            // Mismo costo con que sale hoy un empaque: la bodega y sus estantes.
+            $sede = (int) (InventarioUbicacion::whereKey($ubicacionId)->value('bodega_id') ?: $ubicacionId);
+            $sujeto = ['variante_id' => $varianteId, 'producto_id' => $varianteId ? null : $productoId];
+            $clave = CostoPromedio::clave($varianteId, $varianteId ? null : $productoId);
+            $costo = (float) (CostoPromedio::porUbicaciones([$sujeto], InventarioUbicacion::laSedeYSusPosiciones($sede))[$clave] ?? 0);
+
+            $producto = $varianteId ? ProductoVariante::with('producto')->find($varianteId)?->producto : Producto::find($productoId);
+            if ($costo <= 0) {
+                $out['sin_costo'][] = $producto?->referencia ?? "#{$productoId}";
+
+                continue;
+            }
+
+            foreach ([[$n, null], [-$n, $costo]] as [$cantidad, $costoUnit]) {
+                InventarioMovimiento::create([
+                    'variante_id' => $varianteId,
+                    'producto_id' => $productoId,
+                    'ubicacion_id' => $ubicacionId,
+                    'tipo' => 'ajuste_costo',
+                    'cantidad' => $cantidad,
+                    'costo_unit' => $costoUnit,
+                    'referencia_tipo' => self::AJUSTE_COSTO,
+                    'referencia_id' => $pedido->id,
+                    'user_id' => $userId,
+                    'notas' => "Costo que le faltó al empaque de la guía {$pedido->guia} (salió en \$0)",
+                ]);
+            }
+
+            $valor = round($costo * $n, 2);
+            $asiento[] = ['producto' => $producto, 'sku' => null, 'valor' => $valor];
+            $out['unidades'] += $n;
+            $out['valor'] += $valor;
+            $desde = \Illuminate\Support\Carbon::parse($r->desde)->timezone('America/Bogota')->toDateString();
+            $fecha = $fecha === null || $desde < $fecha ? $desde : $fecha;
+        }
+
+        $this->asentar($pedido, $asiento, $userId, reverso: false, fecha: $fecha ?? now('America/Bogota')->toDateString(), nota: ' · costo que faltó');
+        $out['valor'] = round($out['valor'], 2);
+
+        return $out;
+    }
+
+    /**
      * Lo que el pedido tiene fuera, por sujeto y bodega, con su valor a costo.
      *
      * @return \Illuminate\Support\Collection<int, object{variante_id:?int, producto_id:?int, ubicacion_id:int, unidades:int, valor:float}>
      */
     private static function netoPorSujeto(int $pedidoId)
     {
+        // El ajuste de costo suma cero unidades y el valor que le faltaba.
         return InventarioMovimiento::query()
-            ->whereIn('referencia_tipo', [self::EGRESO, self::REVERSO])
+            ->whereIn('referencia_tipo', [self::EGRESO, self::REVERSO, self::AJUSTE_COSTO])
             ->where('referencia_id', $pedidoId)
             ->selectRaw('variante_id, producto_id, ubicacion_id,
                 -SUM(cantidad) AS unidades,
@@ -408,10 +511,10 @@ class SalidaInventarioDropi
      *
      * @param  list<array{producto:mixed, sku:?string, valor:float}>  $asiento
      */
-    private function asentar(DropiPedido $pedido, array $asiento, ?int $userId, bool $reverso): void
+    private function asentar(DropiPedido $pedido, array $asiento, ?int $userId, bool $reverso, ?string $fecha = null, string $nota = ''): void
     {
         if (! $asiento) {
-            if (! $reverso) {
+            if (! $reverso && $fecha === null) {
                 Log::warning('[dropi] sin costo conocido: no se causó el costo de ventas', [
                     'pedido_id' => $pedido->id, 'guia' => $pedido->guia,
                 ]);
@@ -420,7 +523,7 @@ class SalidaInventarioDropi
             return;
         }
 
-        $fecha = now('America/Bogota')->toDateString();
+        $fecha ??= now('America/Bogota')->toDateString();
         $lineas = [];
         foreach ($asiento as $a) {
             $producto = $a['producto'];
@@ -433,16 +536,16 @@ class SalidaInventarioDropi
                 'fecha' => $fecha, 'cuenta_puc' => $ctaCosto,
                 'debe' => $reverso ? 0 : $valor, 'haber' => $reverso ? $valor : 0,
                 'origen_type' => DropiPedido::class, 'origen_id' => $pedido->id,
-                'descripcion' => ($reverso ? 'Reverso costo de venta ' : 'Costo de venta ')
-                    ."{$ref} · Dropi guía {$pedido->guia}",
+                'descripcion' => mb_substr(($reverso ? 'Reverso costo de venta ' : 'Costo de venta ')
+                    ."{$ref} · Dropi guía {$pedido->guia}{$nota}", 0, 255),
                 'user_id' => $userId,
             ];
             $lineas[] = [
                 'fecha' => $fecha, 'cuenta_puc' => $ctaInv,
                 'debe' => $reverso ? $valor : 0, 'haber' => $reverso ? 0 : $valor,
                 'origen_type' => DropiPedido::class, 'origen_id' => $pedido->id,
-                'descripcion' => ($reverso ? 'Reingreso inventario ' : 'Salida inventario ')
-                    ."{$ref} · Dropi guía {$pedido->guia}",
+                'descripcion' => mb_substr(($reverso ? 'Reingreso inventario ' : 'Salida inventario ')
+                    ."{$ref} · Dropi guía {$pedido->guia}{$nota}", 0, 255),
                 'user_id' => $userId,
             ];
         }

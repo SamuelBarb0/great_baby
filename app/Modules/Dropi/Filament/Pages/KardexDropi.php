@@ -238,13 +238,22 @@ class KardexDropi extends Page
     {
         $grupos = self::alcance(InventarioMovimiento::query())
             ->where('created_at', '>=', $this->desde())
-            ->selectRaw('referencia_tipo, cantidad > 0 AS entra, SUM(cantidad) AS unidades, SUM(cantidad * COALESCE(costo_unit, 0)) AS costo')
-            ->groupBy('referencia_tipo', 'entra')
+            ->selectRaw("referencia_tipo, cantidad > 0 AS entra, tipo = 'ajuste_costo' AS ajuste, SUM(cantidad) AS unidades, SUM(cantidad * COALESCE(costo_unit, 0)) AS costo")
+            ->groupBy('referencia_tipo', 'entra', 'ajuste')
             ->get();
 
         $r = ['salieron' => 0, 'salieron_costo' => 0.0, 'entraron' => 0, 'volvieron' => 0, 'otras_salidas' => 0];
         foreach ($grupos as $g) {
             $unidades = (int) $g->unidades;
+            // Un ajuste de costo no mueve mercancía: sólo el costo que le faltó
+            // a lo que salió por pedidos (SalidaInventarioDropi::AJUSTE_COSTO).
+            if ($g->ajuste) {
+                if ($g->referencia_tipo === SalidaInventarioDropi::AJUSTE_COSTO) {
+                    $r['salieron_costo'] -= (float) $g->costo;
+                }
+
+                continue;
+            }
             match (true) {
                 $g->referencia_tipo === SalidaInventarioDropi::EGRESO && ! $g->entra => [$r['salieron'] -= $unidades, $r['salieron_costo'] -= (float) $g->costo],
                 in_array($g->referencia_tipo, self::VUELVEN, true) && (bool) $g->entra => $r['volvieron'] += $unidades,
@@ -346,6 +355,7 @@ class KardexDropi extends Page
         return match ($m->referencia_tipo ? class_basename($m->referencia_tipo) : null) {
             SalidaInventarioDropi::EGRESO => ['Salió por pedido Dropi', 'Guía ' . $guia($id), $verPedido($id)],
             SalidaInventarioDropi::REVERSO => ['Volvió: se desempacó el pedido', 'Guía ' . $guia($id), $verPedido($id)],
+            SalidaInventarioDropi::AJUSTE_COSTO => ['Ajuste de costo: el pedido había salido en $0', 'Guía ' . $guia($id), $verPedido($id)],
             'devolucion' => ['Devolución del cliente', 'Guía ' . $guia($id), $verPedido($id)],
             'DropiDevolucion' => (function () use ($id, $guia, $verPedido) {
                 $pedido = \App\Modules\Dropi\Models\DropiDevolucion::whereKey($id)->value('pedido_id');
@@ -353,10 +363,11 @@ class KardexDropi extends Page
                 return ['Devolución del cliente', 'Guía ' . $guia($pedido), $verPedido($pedido)];
             })(),
             'RecepcionCompra' => ['Entró por compra', \App\Modules\Compras\Models\RecepcionCompra::whereKey($id)->value('numero') ?? "Recepción #{$id}", "/app/compras/recepcion/{$id}"],
-            'CargaInventario' => (function () use ($id) {
+            'CargaInventario' => (function () use ($id, $m) {
                 $c = \App\Modules\Inventario\Models\CargaInventario::find($id);
+                $que = $c?->motivo?->label() ?? 'Carga de inventario';
 
-                return [$c?->motivo?->label() ?? 'Carga de inventario', $c?->numero ?? "Carga #{$id}", "/app/inventario/cargas/{$id}"];
+                return [$m->tipo === 'ajuste_costo' ? "Ajuste de costo · {$que}" : $que, $c?->numero ?? "Carga #{$id}", "/app/inventario/cargas/{$id}"];
             })(),
             'Traslado' => [$m->cantidad > 0 ? 'Llegó por traslado' : 'Salió por traslado', "Traslado #{$id}", "/app/inventario/traslados/{$id}"],
             'TomaFisica' => ['Ajuste por conteo físico', "Conteo #{$id}", "/app/inventario/conteos/{$id}"],

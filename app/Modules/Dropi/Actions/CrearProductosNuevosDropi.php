@@ -98,6 +98,9 @@ class CrearProductosNuevosDropi
 
         if (! $simular && $out['creados']) {
             Cache::forget(CatalogoDropi::CACHE_BADGE);
+            // El producto nace con el precio de Dropi y con costo: si no, la
+            // primera carga de stock entra en $0 (29-nov-2026).
+            app(SincronizarPreciosDropi::class)->handle();
         }
 
         return $out;
@@ -124,6 +127,7 @@ class CrearProductosNuevosDropi
 
         $r = $this->crear($grupo);
         Cache::forget(CatalogoDropi::CACHE_BADGE);
+        app(SincronizarPreciosDropi::class)->handle();
 
         return $r;
     }

@@ -61,6 +61,10 @@ class Producto extends Model implements AuditableContract, HasMedia
 
     protected $casts = [
         'precio_proveedor' => 'decimal:2',
+        // 29-nov-2026 · precios de Dropi por unidad del ERP (SincronizarPreciosDropi).
+        'precio_dropi' => 'decimal:2',
+        'precio_sugerido_dropi' => 'decimal:2',
+        'precios_dropi_at' => 'datetime',
         'activo' => 'boolean',
         'requiere_talla' => 'boolean',
         'es_set' => 'boolean',
