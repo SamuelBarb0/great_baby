@@ -70,6 +70,7 @@ class EstacionEmpaque extends Page
             $this->pedidoActivoId = $registro->pedido_id;
         }
         $this->enTurno = (bool) session(self::TURNO, false);
+        $this->soloProducto = session(self::SOLO_PRODUCTO) ?: null;
     }
 
     /**
@@ -100,10 +101,38 @@ class EstacionEmpaque extends Page
         session()->forget(self::TURNO);
     }
 
+    /**
+     * «🎯 Empacar solo» (30-nov-2026, la señora Lahida: con 105 celulares en un
+     * corte, empacarlos seguidos): «Siguiente», el turno y la lista de próximos
+     * sólo traen pedidos que llevan ese producto, hasta quitarlo. Se guarda en
+     * la sesión del operario, para que no se pierda al recargar.
+     */
+    public ?int $soloProducto = null;
+
+    private const SOLO_PRODUCTO = 'empaque.solo_producto';
+
+    public function filtrarProducto(mixed $productoId): void
+    {
+        $this->soloProducto = (int) $productoId ?: null;
+        $this->soloProducto ? session([self::SOLO_PRODUCTO => $this->soloProducto]) : session()->forget(self::SOLO_PRODUCTO);
+    }
+
+    /** La cola de la estación, con el producto escogido si hay uno. */
+    private function cola(): ColaDeEmpaque
+    {
+        return app(ColaDeEmpaque::class)->soloProducto($this->soloProducto);
+    }
+
+    /** @return \Illuminate\Support\Collection<int, array{id:int, nombre:string, pedidos:int}> */
+    public function productosEnCola(): \Illuminate\Support\Collection
+    {
+        return app(ColaDeEmpaque::class)->productosEnCola((int) auth()->id());
+    }
+
     /** @return array{en_cola: int, sin_imprimir: int} */
     public function getColaInfoProperty(): array
     {
-        $cola = app(ColaDeEmpaque::class);
+        $cola = $this->cola();
 
         return ['en_cola' => $cola->contar((int) auth()->id()), 'sin_imprimir' => $cola->sinImprimir()];
     }
@@ -208,7 +237,9 @@ class EstacionEmpaque extends Page
             $abierto = $this->abrirSiguiente();
             $sig = $abierto
                 ? ' Siguiente: ' . DropiPedido::find($this->pedidoActivoId)?->guia . '.'
-                : ' No quedan guías impresas: el siguiente llega solo cuando Aracely imprima.';
+                : ($this->soloProducto
+                    ? ' No quedan pedidos con el producto escogido: quita «🎯 Empacar solo» para seguir con la pila.'
+                    : ' No quedan guías impresas: el siguiente llega solo cuando Aracely imprima.');
 
             $this->dispatch('empaque-scan', sonido: ($guia['error'] ?? false) ? 'warn' : 'ok', mensaje: '✅ ' . $res['msg'] . ($guia['texto'] ?? '') . $sig);
         } catch (\Throwable $e) {
@@ -306,7 +337,9 @@ class EstacionEmpaque extends Page
         $this->enTurno = true;
         session([self::TURNO => true]);
         if (! $this->abrirSiguiente()) {
-            $this->dispatch('empaque-scan', sonido: 'warn', mensaje: 'Todavía no hay guías impresas para empacar: llegan solas cuando Aracely imprima.');
+            $this->dispatch('empaque-scan', sonido: 'warn', mensaje: $this->soloProducto
+                ? 'No quedan pedidos con el producto escogido: quita «🎯 Empacar solo» para seguir con la pila.'
+                : 'Todavía no hay guías impresas para empacar: llegan solas cuando Aracely imprima.');
 
             return;
         }
@@ -316,7 +349,7 @@ class EstacionEmpaque extends Page
     /** Abre el siguiente libre de la cola; false si no queda ninguno. */
     private function abrirSiguiente(): bool
     {
-        $cola = app(ColaDeEmpaque::class);
+        $cola = $this->cola();
         $operario = (int) auth()->id();
         // Si otro lo toma en el mismo instante, ProcesarEscaneoEmpaque lo rechaza: se prueba con el que sigue.
         $intentados = [];
@@ -468,7 +501,7 @@ class EstacionEmpaque extends Page
     public function proximosPedidos(int $limit = 5): array
     {
         // El corte en trabajo, en el orden de la pila de stickers (ColaDeEmpaque).
-        return app(ColaDeEmpaque::class)->pedidos((int) auth()->id(), $limit + 1)
+        return $this->cola()->pedidos((int) auth()->id(), $limit + 1)
             ->reject(fn ($p) => $p->id === $this->pedidoActivoId)
             ->take($limit)
             ->load('corte:id,numero,fecha')

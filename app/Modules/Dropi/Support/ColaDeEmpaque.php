@@ -33,6 +33,40 @@ class ColaDeEmpaque
     private const CON_ITEMS = ['items.variante.producto', 'items.producto'];
 
     /**
+     * Sólo los pedidos que llevan este producto del ERP, con todos sus colores
+     * (30-nov-2026, la señora Lahida: con 105 celulares en un corte, empacarlos
+     * seguidos sin buscarlos). Null = toda la cola.
+     */
+    private ?int $productoId = null;
+
+    /** La misma cola, limitada a los pedidos que llevan este producto (null = todos). */
+    public function soloProducto(?int $productoId): static
+    {
+        $cola = clone $this;
+        $cola->productoId = $productoId ?: null;
+
+        return $cola;
+    }
+
+    /**
+     * Los productos que hay en la cola de la estación, de más a menos pedidos,
+     * para escoger cuál empacar seguido. No mira el filtro de producto.
+     *
+     * @return Collection<int, array{id:int, nombre:string, pedidos:int}>
+     */
+    public function productosEnCola(?int $operarioId = null): Collection
+    {
+        $pedidos = (clone $this)->soloProducto(null)->deLaEstacion($operarioId)->select('id');
+        $conteo = \App\Modules\Dropi\Models\DropiPedidoItem::query()
+            ->whereIn('pedido_id', $pedidos)->whereNotNull('producto_id')
+            ->selectRaw('producto_id, count(distinct pedido_id) as pedidos')
+            ->groupBy('producto_id')->orderByDesc('pedidos')->pluck('pedidos', 'producto_id');
+        $nombres = \App\Modules\Dropi\Models\Producto::whereIn('id', $conteo->keys())->pluck('nombre', 'id');
+
+        return $conteo->map(fn ($n, $id) => ['id' => (int) $id, 'nombre' => (string) ($nombres[$id] ?? "Producto {$id}"), 'pedidos' => (int) $n])->values();
+    }
+
+    /**
      * La cola, o sus primeros `$limite`.
      *
      * @return Collection<int, DropiPedido>  con items
@@ -120,7 +154,8 @@ class ColaDeEmpaque
 
         // El orden de la pila (orden_empaque) ya pone primero el corte más viejo:
         //   se imprimió antes.
-        return $this->base($operarioId)->whereIn('corte_id', $cortes ?: [0]);
+        return $this->base($operarioId)->whereIn('corte_id', $cortes ?: [0])
+            ->when($this->productoId, fn ($q, $id) => $q->whereHas('items', fn ($i) => $i->where('producto_id', $id)));
     }
 
     /** Lo que se puede empacar: impreso, despachable, fuera de un corte cerrado y sin otro empacador encima. */

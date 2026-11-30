@@ -710,3 +710,25 @@ it('el avance lista los primeros 20 por empacar de cada corte y cuenta el resto;
         ->assertSee("Empacar →", false)
         ->assertSeeText('ER-L22');
 });
+
+it('«🎯 Empacar solo» un producto: «Siguiente» sólo abre pedidos que lo llevan, hasta quitarlo (30-nov-2026)', function () {
+    $tapete = erPedido('ER-SP1', 'ER-TAP', '2026-11-24 08:00');
+    $volante1 = erPedido('ER-SP2', 'ER-VOL', '2026-11-24 09:00');
+    $volante2 = erPedido('ER-SP3', 'ER-VOL', '2026-11-24 10:00');
+    // Impresos desde el ERP, con su lugar en la pila: el tapete primero.
+    foreach ([$tapete, $volante1, $volante2] as $i => $p) {
+        DropiPedido::whereKey($p->id)->update(['orden_empaque' => $i + 1]);
+    }
+    $idVolante = Producto::where('referencia', 'ER-VOL')->value('id');
+
+    $this->actingAs($this->empacador);
+    $estacion = Livewire::test(EstacionEmpaque::class);
+    expect($estacion->instance()->productosEnCola()->firstWhere('id', $idVolante)['pedidos'])->toBe(2);
+
+    $estacion->call('filtrarProducto', $idVolante)->assertSee('🎯 Empacar solo')
+        ->call('siguientePedido')->assertSet('pedidoActivoId', $volante1->id)
+        ->call('dejarParaDespues')->call('siguientePedido')->assertSet('pedidoActivoId', $volante2->id);
+    expect(session('empaque.solo_producto'))->toBe($idVolante);
+
+    $estacion->call('cancelarPedido')->call('filtrarProducto', null)->call('siguientePedido')->assertSet('pedidoActivoId', $tapete->id);
+});

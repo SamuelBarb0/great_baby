@@ -26,6 +26,28 @@
          trabajo —escáner y pedido abierto—, a la derecha el panel con pestañas. --}}
     <div class="estacion-layout">
     <div class="estacion-trabajo" style="min-width:0;">
+    {{-- Empacar un solo producto seguido (30-nov-2026, la señora Lahida: con 105
+         celulares en un corte, que «Siguiente» y el turno sólo traigan esos). --}}
+    @php $productosCola = $this->productosEnCola(); @endphp
+    @if($productosCola->isNotEmpty() || $soloProducto)
+        <div data-gb-propio-foco style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;margin-bottom:.75rem;padding:.6rem .8rem;border-radius:.75rem;
+                    background:{{ $soloProducto ? 'rgba(245,158,11,.15)' : 'rgba(255,255,255,.03)' }};border:1px solid {{ $soloProducto ? 'rgba(245,158,11,.6)' : 'rgba(156,163,175,.3)' }};">
+            <label for="solo-producto" style="font-weight:700;color:#e5e7eb;">🎯 Empacar solo:</label>
+            <select id="solo-producto" wire:change="filtrarProducto($event.target.value)"
+                    style="flex:1;min-width:14rem;min-height:44px;padding:.4rem .6rem;font-size:1rem;background:#0f172a;color:#f1f5f9;border:1px solid rgba(148,163,184,.45);border-radius:.5rem;">
+                <option value="" @selected(! $soloProducto)>Todos los productos (la pila completa)</option>
+                @foreach($productosCola as $op)
+                    <option value="{{ $op['id'] }}" @selected($soloProducto === $op['id'])>{{ $op['nombre'] }} · {{ $op['pedidos'] }} {{ $op['pedidos'] === 1 ? 'pedido' : 'pedidos' }}</option>
+                @endforeach
+            </select>
+            @if($soloProducto)
+                <button type="button" wire:click="filtrarProducto(null)"
+                        style="min-height:44px;padding:.4rem .9rem;border-radius:.5rem;border:1px solid rgba(156,163,175,.5);background:transparent;color:#e5e7eb;font-weight:700;cursor:pointer;">
+                    ✕ Quitar
+                </button>
+            @endif
+        </div>
+    @endif
     {{-- Panel superior: escáner --}}
     <div class="estacion-panel-top">
 
