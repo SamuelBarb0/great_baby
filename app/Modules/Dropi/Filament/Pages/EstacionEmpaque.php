@@ -91,7 +91,7 @@ class EstacionEmpaque extends Page
             return;
         }
         if ($this->abrirSiguiente()) {
-            $this->dispatch('empaque-scan', sonido: 'ok', mensaje: '📦 Llegó un pedido: ' . (DropiPedido::find($this->pedidoActivoId)?->guia ?? ''));
+            $this->dispatch('empaque-scan', sonido: 'ok', mensaje: $this->tomarAvisoFiltro() . '📦 Llegó un pedido: ' . (DropiPedido::find($this->pedidoActivoId)?->guia ?? ''));
         }
     }
 
@@ -236,7 +236,7 @@ class EstacionEmpaque extends Page
             //   (24-nov-2026: «entre menos clics, mejor»; son 300 a 800 paquetes).
             $abierto = $this->abrirSiguiente();
             $sig = $abierto
-                ? ' Siguiente: ' . DropiPedido::find($this->pedidoActivoId)?->guia . '.'
+                ? ' ' . $this->tomarAvisoFiltro() . 'Siguiente: ' . DropiPedido::find($this->pedidoActivoId)?->guia . '.'
                 : ($this->soloProducto
                     ? ' No quedan pedidos con el producto escogido: quita «🎯 Empacar solo» para seguir con la pila.'
                     : ' No quedan guías impresas: el siguiente llega solo cuando Aracely imprima.');
@@ -343,13 +343,43 @@ class EstacionEmpaque extends Page
 
             return;
         }
-        $this->dispatch('empaque-scan', sonido: 'ok', mensaje: $this->ultimoResultado['mensaje'] ?? '');
+        $this->dispatch('empaque-scan', sonido: 'ok', mensaje: $this->tomarAvisoFiltro() . ($this->ultimoResultado['mensaje'] ?? ''));
     }
 
     /** Abre el siguiente libre de la cola; false si no queda ninguno. */
     private function abrirSiguiente(): bool
     {
-        $cola = $this->cola();
+        if ($this->abrirPrimeroDe($this->cola())) {
+            return true;
+        }
+
+        // Se acabaron los pedidos del producto escogido (30-nov-2026, Samuel: «que
+        //   continúe normal con los pedidos»): se quita el filtro y sigue la pila.
+        if ($this->soloProducto && $this->cola()->contar((int) auth()->id()) === 0) {
+            $nombre = \App\Modules\Dropi\Models\Producto::whereKey($this->soloProducto)->value('nombre');
+            $this->filtrarProducto(null);
+            $this->avisoFiltro = "Se acabaron los pedidos de {$nombre}: sigo con la pila completa. ";
+
+            return $this->abrirPrimeroDe($this->cola());
+        }
+
+        return false;
+    }
+
+    /** Lo que se le dice al operario cuando el filtro de producto se quitó solo; se lee una vez. */
+    private ?string $avisoFiltro = null;
+
+    private function tomarAvisoFiltro(): string
+    {
+        $aviso = $this->avisoFiltro ?? '';
+        $this->avisoFiltro = null;
+
+        return $aviso;
+    }
+
+    /** Abre el primero libre de esta cola; false si no queda ninguno que se deje abrir. */
+    private function abrirPrimeroDe(ColaDeEmpaque $cola): bool
+    {
         $operario = (int) auth()->id();
         // Si otro lo toma en el mismo instante, ProcesarEscaneoEmpaque lo rechaza: se prueba con el que sigue.
         $intentados = [];
@@ -599,7 +629,7 @@ class EstacionEmpaque extends Page
 
         $abierto = $this->enTurno && $this->abrirSiguiente();
         $this->dispatch('empaque-scan', sonido: 'ok', mensaje: "⏭ Pedido {$guia} al final de la fila."
-            . ($abierto ? ' Siguiente: ' . DropiPedido::find($this->pedidoActivoId)?->guia . '.' : ''));
+            . ($abierto ? ' ' . $this->tomarAvisoFiltro() . 'Siguiente: ' . DropiPedido::find($this->pedidoActivoId)?->guia . '.' : ''));
     }
 
     public function pedidoActivo(): ?DropiPedido

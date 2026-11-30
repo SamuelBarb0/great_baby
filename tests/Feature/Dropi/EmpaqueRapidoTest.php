@@ -730,5 +730,12 @@ it('«🎯 Empacar solo» un producto: «Siguiente» sólo abre pedidos que lo l
         ->call('dejarParaDespues')->call('siguientePedido')->assertSet('pedidoActivoId', $volante2->id);
     expect(session('empaque.solo_producto'))->toBe($idVolante);
 
-    $estacion->call('cancelarPedido')->call('filtrarProducto', null)->call('siguientePedido')->assertSet('pedidoActivoId', $tapete->id);
+    // Se acaban los volantes: el siguiente es el tapete, el filtro se quita solo y se avisa (30-nov-2026).
+    DropiPedido::whereKey($volante1->id)->update(['estado' => EstadoPedidoDropi::Empacado->value]);
+    $estacion->call('cancelarPedido');
+    DropiPedido::whereKey($volante2->id)->update(['estado' => EstadoPedidoDropi::Empacado->value]);
+    $estacion->call('siguientePedido')
+        ->assertSet('pedidoActivoId', $tapete->id)->assertSet('soloProducto', null)
+        ->assertDispatched('empaque-scan', fn ($evento, $p) => str_contains($p['mensaje'], 'Se acabaron los pedidos de Volante: sigo con la pila completa.'));
+    expect(session('empaque.solo_producto'))->toBeNull();
 });
