@@ -620,13 +620,14 @@ it('lo que quedó de cortes anteriores sale aparte, con cuántos y qué producto
         ->assertSeeInOrder(['ER-Q1', 'Empacar →', 'ER-Q2', 'ER-Q3'])
         ->assertSee("empaque-abrir-pedido', { pedidoId: {$v2->id} }", false);
 
-    // «Empacar →» abre ese pedido; con uno abierto, no se cambia por otro.
+    // «Empacar →» abre ese pedido; con uno abierto sin nada escaneado, cambia
+    //   al otro (30-nov-2026) y el que se suelta deja de estar en curso.
     Livewire::test(EstacionEmpaque::class)
+        ->dispatch('empaque-abrir-pedido', pedidoId: $v1->id)
+        ->assertSet('pedidoActivoId', $v1->id)
         ->dispatch('empaque-abrir-pedido', pedidoId: $v2->id)
-        ->assertSet('pedidoActivoId', $v2->id)
-        ->dispatch('empaque-abrir-pedido', pedidoId: $v3->id)
-        ->assertSet('pedidoActivoId', $v2->id)
-        ->assertDispatched('empaque-scan', sonido: 'warn', mensaje: 'Termina o deja para después el pedido que tienes abierto.');
+        ->assertSet('pedidoActivoId', $v2->id);
+    expect(EmpaqueRegistro::where('pedido_id', $v1->id)->where('estado', 'en_curso')->exists())->toBeFalse();
 
     // Empacándose, ya no ofrece «Empacar →» para ese pedido.
     Livewire::test(\App\Livewire\AvanceCorteEmpaque::class)
@@ -648,4 +649,64 @@ it('un corte anterior de hace más de 15 días ya no se lista (28-nov-2026)', fu
 
     $this->actingAs($this->empacador);
     Livewire::test(\App\Livewire\AvanceCorteEmpaque::class)->assertDontSeeText('Quedaron de cortes anteriores');
+});
+
+it('«Empacar →» con productos ya escaneados en el abierto: el primer toque avisa y el segundo cambia, sin perder el lugar en la pila (30-nov-2026)', function () {
+    $a = erPedido('ER-CB1', 'ER-VOL', '2026-11-24 08:00');
+    $b = erPedido('ER-CB2', 'ER-TAP', '2026-11-24 09:00');
+    // Dos unidades: un escaneo no lo completa (si no, se confirmaría solo).
+    $a->items()->update(['cantidad' => 2]);
+    $orden = DropiPedido::whereKey($a->id)->value('orden_empaque');
+
+    $this->actingAs($this->empacador);
+    $estacion = Livewire::test(EstacionEmpaque::class)
+        ->dispatch('empaque-abrir-pedido', pedidoId: $a->id)->assertSet('pedidoActivoId', $a->id)
+        ->set('codigo', 'ER-VOL')->call('escanear');
+    expect((int) $a->items()->sum('cantidad_pickeada'))->toBe(1);
+
+    $estacion->dispatch('empaque-abrir-pedido', pedidoId: $b->id)
+        ->assertSet('pedidoActivoId', $a->id)
+        ->assertDispatched('empaque-scan', sonido: 'warn', mensaje: 'Tienes 1 producto escaneado en la guía ER-CB1. Toca «Empacar →» otra vez para dejarlo y abrir ER-CB2.');
+
+    $estacion->dispatch('empaque-abrir-pedido', pedidoId: $b->id)->assertSet('pedidoActivoId', $b->id);
+
+    // El que se soltó: sin empaque en curso, lo escaneado en cero y en el mismo lugar de la pila.
+    expect(EmpaqueRegistro::where('pedido_id', $a->id)->where('estado', 'en_curso')->exists())->toBeFalse()
+        ->and((int) $a->items()->sum('cantidad_pickeada'))->toBe(0)
+        ->and(DropiPedido::whereKey($a->id)->value('orden_empaque'))->toBe($orden);
+});
+
+it('«Empacar →» hacia un pedido que empaca otro operario no suelta el tuyo (30-nov-2026)', function () {
+    $mio = erPedido('ER-CC1', 'ER-VOL', '2026-11-24 08:00');
+    $ajeno = erPedido('ER-CC2', 'ER-TAP', '2026-11-24 09:00');
+
+    $this->actingAs($this->otro);
+    Livewire::test(EstacionEmpaque::class)->dispatch('empaque-abrir-pedido', pedidoId: $ajeno->id)->assertSet('pedidoActivoId', $ajeno->id);
+
+    $this->actingAs($this->empacador);
+    Livewire::test(EstacionEmpaque::class)
+        ->dispatch('empaque-abrir-pedido', pedidoId: $mio->id)->assertSet('pedidoActivoId', $mio->id)
+        ->dispatch('empaque-abrir-pedido', pedidoId: $ajeno->id)
+        ->assertSet('pedidoActivoId', $mio->id)
+        ->assertDispatched('empaque-scan', sonido: 'error', mensaje: 'Pedido ER-CC2 lo está empacando otro operario.');
+
+    expect(EmpaqueRegistro::where('pedido_id', $mio->id)->where('estado', 'en_curso')->value('operario_id'))->toBe($this->empacador->id);
+});
+
+it('el avance lista los primeros 20 por empacar de cada corte y cuenta el resto; la búsqueda los encuentra todos (30-nov-2026)', function () {
+    $lote = \App\Modules\Dropi\Models\DropiLoteImpresion::value('id');
+    foreach (range(1, 23) as $i) {
+        $p = erPedido(sprintf('ER-L%02d', $i), 'ER-VOL', '2026-11-24 08:' . sprintf('%02d', $i));
+        DropiPedido::whereKey($p->id)->update(['lote_impresion_id' => $lote, 'orden_empaque' => $i]);
+    }
+
+    $this->actingAs($this->empacador);
+    Livewire::test(\App\Livewire\AvanceCorteEmpaque::class)
+        ->assertSeeText('Por empacar · 23')
+        ->assertSeeText('ER-L20')
+        ->assertDontSeeText('ER-L21')
+        ->assertSeeText('y 3 más en la pila · búscalos arriba')
+        ->set('buscar', 'ER-L22')
+        ->assertSee("Empacar →", false)
+        ->assertSeeText('ER-L22');
 });

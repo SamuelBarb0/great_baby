@@ -29,6 +29,14 @@ class AvanceCorteEmpaque extends Component
     /** Cuántos empacados se listan sin buscar; el resto se cuenta. */
     public const EMPACADOS_VISIBLES = 15;
 
+    /**
+     * Cuántos «por empacar» se listan por corte sin buscar; el resto se cuenta
+     * (30-nov-2026: con dos cortes de ~370 el refresco de cada 5 s mandaba
+     * ~600 KB y el navegador de la estación se trababa redibujándolo, y
+     * «Empacar →» tardaba o no entraba). Se empaca de la pila, no de esta lista.
+     */
+    public const FALTAN_VISIBLES = 20;
+
     /** Cuántos resultados de la búsqueda se muestran. */
     public const RESULTADOS = 6;
 

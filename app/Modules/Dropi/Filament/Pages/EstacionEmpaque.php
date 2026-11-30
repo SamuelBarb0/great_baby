@@ -217,24 +217,84 @@ class EstacionEmpaque extends Page
     }
 
     /**
+     * El pedido al que se pidió cambiar con «Empacar →» teniendo otro abierto
+     * con productos ya escaneados: el segundo toque en el mismo confirma.
+     */
+    public ?int $cambioPendiente = null;
+
+    /**
      * «Empacar →» en la lista del corte o de los cortes anteriores (28-nov-2026):
      * abre ese pedido como si se hubiera escaneado su guía, con las mismas
      * reglas (quién lo tiene, si ya está empacado…).
+     *
+     * Con otro pedido abierto, cambia a este (30-nov-2026: «si quiero entrar a
+     * otro pedido pero tengo uno abierto, no me deja»). El abierto se suelta como
+     * con «Cancelar» y conserva su lugar en la pila. Si ya tiene productos
+     * escaneados, el primer toque avisa y el segundo cambia: un clic sin querer
+     * no borra lo escaneado.
      */
     #[\Livewire\Attributes\On('empaque-abrir-pedido')]
     public function abrirPedido(int $pedidoId): void
     {
-        if ($this->pedidoActivoId) {
-            $this->dispatch('empaque-scan', sonido: 'warn', mensaje: 'Termina o deja para después el pedido que tienes abierto.');
-
-            return;
-        }
         $pedido = DropiPedido::find($pedidoId);
         if (! $pedido) {
             return;
         }
+        if ($this->pedidoActivoId === $pedidoId) {
+            $this->dispatch('empaque-scan', sonido: 'warn', mensaje: "El pedido {$pedido->guia} ya lo tienes abierto.");
+
+            return;
+        }
+
+        if ($this->pedidoActivoId) {
+            // Si el nuevo lo tiene otro operario, el tuyo no se suelta.
+            if (EmpaqueRegistro::where('pedido_id', $pedidoId)->where('estado', 'en_curso')->where('operario_id', '!=', auth()->id())->exists()) {
+                $this->dispatch('empaque-scan', sonido: 'error', mensaje: "Pedido {$pedido->guia} lo está empacando otro operario.");
+
+                return;
+            }
+
+            // Lo escaneado se cuenta en el empaque en curso: `pickeado_por` sólo se
+            //   llena cuando la línea se completa, y un 1 de 2 también se perdería.
+            $escaneados = (int) EmpaqueRegistro::where('pedido_id', $this->pedidoActivoId)->where('estado', 'en_curso')
+                ->where('operario_id', auth()->id())->value('items_escaneados');
+            if ($escaneados > 0 && $this->cambioPendiente !== $pedidoId) {
+                $this->cambioPendiente = $pedidoId;
+                $actual = DropiPedido::find($this->pedidoActivoId)?->guia;
+                $this->dispatch('empaque-scan', sonido: 'warn', mensaje: "Tienes {$escaneados} " . ($escaneados === 1 ? 'producto escaneado' : 'productos escaneados')
+                    . " en la guía {$actual}. Toca «Empacar →» otra vez para dejarlo y abrir {$pedido->guia}.");
+
+                return;
+            }
+
+            $this->soltarPedidoActivo();
+        }
+
+        $this->cambioPendiente = null;
         $this->codigo = (string) $pedido->guia;
         $this->escanear();
+    }
+
+    /**
+     * Suelta el pedido abierto como «Cancelar», pero sin pausar el turno ni
+     * moverlo de la pila: su empaque queda anulado y lo escaneado vuelve a cero.
+     * Todo el pedido, también lo escaneado a medias (sin `pickeado_por`): el
+     * empaque en curso era de este operario, nadie más lo estaba escaneando.
+     */
+    private function soltarPedidoActivo(): void
+    {
+        $pedidoId = $this->pedidoActivoId;
+        DB::transaction(function () use ($pedidoId) {
+            $soltados = EmpaqueRegistro::where('pedido_id', $pedidoId)->where('estado', 'en_curso')->where('operario_id', auth()->id())
+                ->update(['estado' => 'anulado', 'fin_at' => now()]);
+            if ($soltados > 0) {
+                \App\Modules\Dropi\Models\DropiPedidoItem::where('pedido_id', $pedidoId)
+                    ->update(['cantidad_pickeada' => 0, 'pickeado_at' => null, 'pickeado_por' => null]);
+            }
+        });
+        $this->pedidoActivoId = null;
+        $this->ultimoResultado = null;
+        $this->registroCache = null;
     }
 
     /** «▶ Siguiente pedido»: abre el primero libre de la cola, sin escanear la guía. */
