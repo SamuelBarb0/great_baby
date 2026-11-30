@@ -739,3 +739,19 @@ it('«🎯 Empacar solo» un producto: «Siguiente» sólo abre pedidos que lo l
         ->assertDispatched('empaque-scan', fn ($evento, $p) => str_contains($p['mensaje'], 'Se acabaron los pedidos de Volante: sigo con la pila completa.'));
     expect(session('empaque.solo_producto'))->toBeNull();
 });
+
+it('escoger un producto con un pedido abierto que no lo lleva cambia a uno que sí (30-nov-2026)', function () {
+    $tapete = erPedido('ER-SQ1', 'ER-TAP', '2026-11-24 08:00');
+    $volante = erPedido('ER-SQ2', 'ER-VOL', '2026-11-24 09:00');
+    foreach ([$tapete, $volante] as $i => $p) {
+        DropiPedido::whereKey($p->id)->update(['orden_empaque' => $i + 1]);
+    }
+
+    $this->actingAs($this->empacador);
+    Livewire::test(EstacionEmpaque::class)
+        ->call('siguientePedido')->assertSet('pedidoActivoId', $tapete->id)
+        ->call('filtrarProducto', Producto::where('referencia', 'ER-VOL')->value('id'))
+        ->assertSet('pedidoActivoId', $volante->id);
+
+    expect(EmpaqueRegistro::where('pedido_id', $tapete->id)->where('estado', 'en_curso')->exists())->toBeFalse();
+});

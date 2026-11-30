@@ -115,6 +115,32 @@ class EstacionEmpaque extends Page
     {
         $this->soloProducto = (int) $productoId ?: null;
         $this->soloProducto ? session([self::SOLO_PRODUCTO => $this->soloProducto]) : session()->forget(self::SOLO_PRODUCTO);
+
+        // El pedido abierto no lleva ese producto (30-nov-2026, Samuel: «que cambie el
+        //   pedido que está por uno que tenga ese producto»): se suelta y se abre el
+        //   primero que lo lleva. Con productos ya escaneados no se suelta solo.
+        if (! $this->soloProducto || ! $this->pedidoActivoId) {
+            return;
+        }
+        $lleva = \App\Modules\Dropi\Models\DropiPedidoItem::where('pedido_id', $this->pedidoActivoId)
+            ->where('producto_id', $this->soloProducto)->exists();
+        if ($lleva) {
+            return;
+        }
+        $escaneados = (int) EmpaqueRegistro::where('pedido_id', $this->pedidoActivoId)->where('estado', 'en_curso')
+            ->where('operario_id', auth()->id())->value('items_escaneados');
+        $actual = DropiPedido::find($this->pedidoActivoId)?->guia;
+        if ($escaneados > 0) {
+            $this->dispatch('empaque-scan', sonido: 'warn', mensaje: "La guía {$actual} ya tiene productos escaneados: termínala o déjala para después, y sigue con el producto escogido.");
+
+            return;
+        }
+
+        $this->soltarPedidoActivo();
+        $this->dispatch('empaque-scan', sonido: $this->abrirSiguiente() ? 'ok' : 'warn',
+            mensaje: $this->pedidoActivoId
+                ? "Dejé la guía {$actual} en la pila. " . $this->tomarAvisoFiltro() . 'Abierto: ' . DropiPedido::find($this->pedidoActivoId)?->guia . '.'
+                : "Dejé la guía {$actual} en la pila; no queda ningún pedido para abrir.");
     }
 
     /** La cola de la estación, con el producto escogido si hay uno. */
