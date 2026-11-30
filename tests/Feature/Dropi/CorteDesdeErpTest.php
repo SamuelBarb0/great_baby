@@ -102,6 +102,20 @@ it('sin stock en el ERP también se genera la guía mientras no se exija; con la
     expect(GenerarGuiasEnBloqueJob::avance(9))->toMatchArray(['total' => 2, 'hechas' => 1, 'saltadas' => 1]);
 });
 
+it('las guías del corte van en modo rápido; con la regla apagada, como antes', function () {
+    $p = cdePedido('121', 'PENDIENTE');
+    cdeDropiDice();
+
+    $generar = $this->mock(GenerarGuiaDropi::class);
+    $generar->shouldReceive('handle')->once()->withArgs(fn (DropiPedido $x, $user, $rapido) => $x->id === $p->id && $rapido === true)->andReturn([]);
+    GenerarGuiasEnBloqueJob::lanzar([$p->id], 7);
+
+    \App\Support\Reglas::set('dropi.guias_rapidas_corte', '0');
+    $generar = $this->mock(GenerarGuiaDropi::class);
+    $generar->shouldReceive('handle')->once()->withArgs(fn (DropiPedido $x, $user, $rapido) => $rapido === false)->andReturn([]);
+    GenerarGuiasEnBloqueJob::lanzar([$p->id], 8);
+});
+
 it('si Dropi rechaza una guía, las demás siguen y el error queda en el avance', function () {
     $malo = cdePedido('201', 'PENDIENTE');
     $bueno = cdePedido('202', 'PENDIENTE');

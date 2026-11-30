@@ -208,7 +208,8 @@ class GenerarGuiasEnBloqueJob implements ShouldQueue
         }
 
         try {
-            $g = $generar->handle($p, $this->userId);
+            // Guías rápidas (30-nov-2026): guía y sticker salen de la respuesta de Dropi, sin dos llamadas más.
+            $g = $generar->handle($p, $this->userId, rapido: (bool) setting('dropi.guias_rapidas_corte', true));
             $this->anotar(fn (array $a) => ['hechas' => $a['hechas'] + 1] + $a);
             $this->resultado($p, 'generada', null, $g['guia'] ?? $p->fresh()?->guia);
         } catch (\Throwable $e) {

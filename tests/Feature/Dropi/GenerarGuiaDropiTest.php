@@ -108,6 +108,64 @@ it('no pide una segunda guía a un pedido que ya la tiene: sólo trae su sticker
     Http::assertNotSent(fn (Request $req) => $req->method() === 'PUT');
 });
 
+describe('guías rápidas del corte (30-nov-2026: 2 llamadas por guía en vez de 4)', function () {
+    it('toma guía, transportadora y sticker de la respuesta, sin volver a traer el pedido ni buscar en la lista', function () {
+        $pedido = ggdPedido(EstadoPedidoDropi::Pending);
+        ggdDropiDaLaGuia();
+
+        $r = GenerarGuiaDropi::make()->handle($pedido, null, rapido: true);
+
+        expect($r['generada'])->toBeTrue()
+            ->and($r['guia'])->toBe('240099990001')
+            ->and($r['sticker_url'])->toBe('https://stickers.test/' . GGD_RUTA);
+        $pedido->refresh();
+        expect($pedido->guia)->toBe('240099990001')
+            ->and($pedido->transportadora)->toBe('INTERRAPIDISIMO')
+            ->and($pedido->sticker_path)->toBe(GGD_RUTA)
+            ->and($pedido->estado)->toBe(EstadoPedidoDropi::Pending);
+        Http::assertSentCount(1);
+        Http::assertSent(fn (Request $req) => $req->method() === 'PUT' && $req['status'] === 'GUIA_GENERADA');
+        // La huella queda vacía: el sync lo trae completo en su siguiente vuelta.
+        expect(\Illuminate\Support\Facades\DB::table('dropi_web_huellas')->where('dropi_orden_id', GGD_ORDEN)->value('huella'))->toBe('');
+    });
+
+    it('ENVIA guarda el sticker en la carpeta de Servientrega', function () {
+        $pedido = ggdPedido(EstadoPedidoDropi::Pending);
+        Http::fake(['legacy.test/orders/myorders/' . GGD_ORDEN => Http::response(['isSuccess' => true, 'order' => [
+            'shipping_guide' => '064109479070', 'shipping_company' => 'ENVIA', 'sticker' => 'ORDEN-90719548-GUIA-064109479070.pdf']])]);
+
+        GenerarGuiaDropi::make()->handle($pedido, null, rapido: true);
+
+        expect($pedido->fresh()->sticker_path)->toBe('colombia/guias/servientrega/ORDEN-90719548-GUIA-064109479070.pdf')
+            ->and($pedido->fresh()->transportadora)->toBe('ENVIA');
+        Http::assertSentCount(1);
+    });
+
+    it('con una transportadora que no conoce, busca el sticker en la lista como siempre', function () {
+        $pedido = ggdPedido(EstadoPedidoDropi::Pending);
+        $conGuia = ggdOrden(['status' => 'GUIA_GENERADA', 'shipping_guide' => '777000111', 'shipping_company' => 'NUEVA']);
+        Http::fake([
+            'legacy.test/orders/myorders/' . GGD_ORDEN => Http::response(['isSuccess' => true, 'order' => [
+                'shipping_guide' => '777000111', 'shipping_company' => 'NUEVA', 'sticker' => 'ORDEN-90719548-GUIA-777000111.pdf']]),
+            'bff.test/orders/myorders/v2*' => Http::response(['is_succesfull' => true, 'data' => ['objects' => [$conGuia + ['guia_urls3' => 'colombia/guias/nueva/ORDEN-90719548-GUIA-777000111.pdf']]]]),
+        ]);
+
+        GenerarGuiaDropi::make()->handle($pedido, null, rapido: true);
+
+        expect($pedido->fresh()->sticker_path)->toBe('colombia/guias/nueva/ORDEN-90719548-GUIA-777000111.pdf');
+        Http::assertSent(fn (Request $req) => $req->method() === 'GET' && str_contains($req->url(), 'textToSearch'));
+    });
+
+    it('sin el modo rápido (empaque, panel) sigue volviendo a traer el pedido', function () {
+        $pedido = ggdPedido(EstadoPedidoDropi::Pending);
+        ggdDropiDaLaGuia();
+
+        GenerarGuiaDropi::make()->handle($pedido);
+
+        Http::assertSent(fn (Request $req) => $req->method() === 'GET' && str_contains($req->url(), 'myorders/v2/' . GGD_ORDEN));
+    });
+});
+
 it('la sincronización guarda el sticker de los pedidos que ya tenían guía', function () {
     $pedido = ggdPedido(EstadoPedidoDropi::Pending);
 

@@ -72,9 +72,37 @@ class GenerarGuiaDropi
     }
 
     /**
+     * Carpeta del sticker en el almacenamiento de Dropi, por transportadora
+     * (`guia_urls3` = colombia/guias/{carpeta}/{sticker}). Medido en prod el
+     * 30-nov-2026 sobre 2.544 stickers: siempre la misma por transportadora, y
+     * ENVIA guarda en la de Servientrega.
+     */
+    public const CARPETAS_STICKER = [
+        'COORDINADORA' => 'coordinadora',
+        'ENVIA' => 'servientrega',
+        'INTERRAPIDISIMO' => 'interrapidisimo',
+        'TCC' => 'tcc',
+    ];
+
+    /** La ruta del sticker armada con lo que responde Dropi al generar la guía; null si la transportadora no se conoce. */
+    public static function rutaSticker(?string $transportadora, ?string $sticker): ?string
+    {
+        $carpeta = self::CARPETAS_STICKER[strtoupper(trim((string) $transportadora))] ?? null;
+        $sticker = trim((string) $sticker);
+
+        return $carpeta && $sticker !== '' && ! str_contains($sticker, '/') ? "colombia/guias/{$carpeta}/{$sticker}" : null;
+    }
+
+    /**
+     * $rapido (las guías del corte, 30-nov-2026): con lo que Dropi responde al
+     * generar la guía basta —guía, transportadora y sticker—, sin volver a
+     * traer el pedido ni buscar el sticker en la lista. Son 2 llamadas por guía
+     * en vez de 4 (~4,6 s en vez de ~9 s). Si la transportadora no está en
+     * CARPETAS_STICKER, el sticker se busca en la lista como siempre.
+     *
      * @return array{guia: ?string, transportadora: ?string, sticker_url: ?string, generada: bool}
      */
-    public function handle(DropiPedido $pedido, ?int $userId = null): array
+    public function handle(DropiPedido $pedido, ?int $userId = null, bool $rapido = false): array
     {
         if (! $pedido->dropi_orden_id) {
             throw new \DomainException('Este pedido no tiene número de orden de Dropi.');
@@ -92,12 +120,12 @@ class GenerarGuiaDropi
             $generada = false;
 
             if (! $pedido->tieneGuiaReal()) {
-                $r = ActualizarEstatusEnDropi::make()->handle($pedido, 'GUIA_GENERADA', null, $userId);
+                $r = ActualizarEstatusEnDropi::make()->handle($pedido, 'GUIA_GENERADA', null, $userId, traerDespues: ! $rapido);
                 $generada = true;
                 $pedido->refresh();
 
-                // Si volver a traer el pedido falló, la guía igual quedó en
-                //   Dropi: se toma la de su respuesta (el sync la confirma).
+                // Sin volver a traer el pedido (o si eso falló), la guía igual
+                //   quedó en Dropi: se toma la de su respuesta (el sync la confirma).
                 $guia = strtoupper(trim((string) ($r['shipping_guide'] ?? '')));
                 if (! $pedido->tieneGuiaReal() && $guia !== ''
                     && ! DropiPedido::withTrashed()->where('guia', $guia)->exists()) {
@@ -105,6 +133,12 @@ class GenerarGuiaDropi
                         'guia' => $guia,
                         'transportadora' => $r['shipping_company'] ?? null,
                     ]))->save();
+                }
+
+                // El sticker sólo si es de la guía que quedó guardada.
+                if ($rapido && ! $pedido->sticker_path && $guia !== '' && strtoupper((string) $pedido->guia) === $guia
+                    && ($ruta = self::rutaSticker($r['shipping_company'] ?? $pedido->transportadora, $r['sticker'] ?? null))) {
+                    $pedido->forceFill(['sticker_path' => mb_substr($ruta, 0, 255)])->save();
                 }
             }
 

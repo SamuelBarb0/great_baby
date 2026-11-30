@@ -37,9 +37,14 @@ class ActualizarEstatusEnDropi
     ) {}
 
     /**
+     * $traerDespues: volver a traer el pedido de Dropi al terminar (una llamada
+     * más, ~0,7 s). Las guías del corte no lo necesitan (30-nov-2026): la
+     * respuesta ya trae guía, transportadora y sticker, y la huella vacía hace
+     * que el sync lo traiga completo igual.
+     *
      * @return array{shipping_guide: ?string, shipping_company: ?string, sticker: ?string}
      */
-    public function handle(DropiPedido $pedido, string $estatus, ?string $motivo = null, ?int $userId = null): array
+    public function handle(DropiPedido $pedido, string $estatus, ?string $motivo = null, ?int $userId = null, bool $traerDespues = true): array
     {
         if (! array_key_exists($estatus, self::OPCIONES)) {
             throw new \InvalidArgumentException("Estatus no permitido: {$estatus}");
@@ -82,6 +87,10 @@ class ActualizarEstatusEnDropi
             ['dropi_orden_id' => (int) $pedido->dropi_orden_id],
             ['estatus_dropi' => $estatus, 'huella' => ''],
         );
+
+        if (! $traerDespues) {
+            return $resultado;
+        }
 
         // Traer el pedido ya cambiado (guía nueva, estado) sin esperar al sync.
         //   Si esto falla, el cambio en Dropi ya quedó hecho: el sync lo recoge.

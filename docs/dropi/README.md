@@ -831,7 +831,8 @@ stateDiagram-v2
 | Login | `POST auth/core/login` | BFF |
 | Lista de pedidos | `GET orders/myorders/v2?result_number&start&…filtros` | BFF |
 | Detalle de pedido | `GET orders/myorders/v2/{id}?warranty=false` | BFF |
-| Cambiar estatus | `PUT orders/myorders/{id}` (`status`, `reasonComment`) | Legacy |
+| Cambiar estatus | `PUT orders/myorders/{id}` (`status`, `reasonComment`). La respuesta trae `order.shipping_guide`, `order.shipping_company` y `order.sticker` (el nombre del PDF); con GUIA_GENERADA el corte arma la ruta del sticker con eso (`GenerarGuiaDropi::rutaSticker`, regla `dropi.guias_rapidas_corte`) | Legacy |
+| Cambiar estatus masivo (no lo usa el ERP) | `POST orders/myorder/masive` con `[{id, status, reasonComment}]`. Responde `objects` (cada pedido completo) y `error_guias_generadas: [{order_id, error}]`. Probado el 30-nov-2026: 3 guías en 11,6 s; Dropi tarda lo mismo por guía que uno por uno | Legacy |
 | Etiquetas de la cuenta | `GET tags/showtagsselect` | Legacy |
 | Crear etiqueta | `POST tags/addtag` | Legacy |
 | Poner etiqueta | `POST tags/createorderstags` | Legacy |
