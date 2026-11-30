@@ -72,7 +72,8 @@ class CatalogoProductosDropi extends Page implements HasTable
                         ->orWhereIn('id', self::idsPorCodigo($search))))
                     ->description(fn (Producto $record) => $this->nombreEnDropi($record)),
                 TextColumn::make('categoriaMaestra.nombre')->label('Categoría')->badge()->toggleable(),
-                TextColumn::make('precio_proveedor')->label('Costo')->money('COP')->alignEnd()->sortable(),
+                // 29-nov-2026 (Samuel): aquí sólo los precios que trae Dropi. El
+                //   costo no viene de Dropi; sigue en la ficha del producto.
                 // Por unidad del ERP, desde la foto del catálogo (SincronizarPreciosDropi).
                 TextColumn::make('precio_dropi')->label('Precio dropshipper')->money('COP')->alignEnd()->sortable()->placeholder('—'),
                 TextColumn::make('precio_sugerido_dropi')->label('Sugerido')->money('COP')->alignEnd()->sortable()->placeholder('—')->toggleable(),

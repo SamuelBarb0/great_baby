@@ -227,6 +227,22 @@ it('lo que no tiene ningún costo se deja como está y se avisa', function () {
         ->and(InventarioMovimiento::count())->toBe($movs);
 });
 
+it('«Buscar producto» muestra sólo los precios que trae Dropi, sin el costo', function () {
+    $p = Producto::create(['referencia' => 'PROM-1', 'nombre' => 'Cojín', 'desglose_stock' => false, 'precio_proveedor' => 99999]);
+    $p->forceFill(['dropi_sku' => '747624', 'precio_dropi' => 107000, 'precio_sugerido_dropi' => 159000])->save();
+
+    $admin = App\Models\User::factory()->create();
+    $admin->assignRole(Spatie\Permission\Models\Role::firstOrCreate(['name' => 'Aracely', 'guard_name' => 'web']));
+    $this->actingAs($admin);
+    Filament\Facades\Filament::setCurrentPanel('admin');
+
+    Livewire\Livewire::test(App\Modules\Dropi\Filament\Pages\CatalogoProductosDropi::class)
+        ->assertTableColumnDoesNotExist('precio_proveedor')
+        ->assertTableColumnDoesNotExist('costo_promedio')
+        ->assertTableColumnStateSet('precio_dropi', 107000, $p)
+        ->assertTableColumnStateSet('precio_sugerido_dropi', 159000, $p);
+});
+
 it('no valoriza una compra a precio de Dropi', function () {
     $p = Producto::create(['referencia' => 'COMPRA-DROPI', 'nombre' => 'Comprado', 'desglose_stock' => false]);
     $p->forceFill(['precio_dropi' => 10000])->save();
