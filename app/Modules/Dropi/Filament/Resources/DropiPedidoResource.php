@@ -301,9 +301,10 @@ class DropiPedidoResource extends Resource
                         return $chips;
                     }),
             ])
-            // Los filtros arriba de la tabla y al instante (25-nov-2026), pero plegados
-            //   (27-nov-2026: nueve filtros abiertos tapaban el trabajo del día).
-            ->filtersLayout(\Filament\Tables\Enums\FiltersLayout::AboveContentCollapsible)
+            // Los filtros arriba de la tabla, a la vista y al instante (25-nov-2026). Se
+            //   plegaron el 27-nov y quedaron detrás de un embudo que nadie veía: el
+            //   30-nov Aracely los dio por perdidos y volvieron a estar abiertos.
+            ->filtersLayout(\Filament\Tables\Enums\FiltersLayout::AboveContent)
             ->filtersFormColumns(4)
             ->deferFilters(false)
             // Todo lo de la fila en un solo menú gris (27-nov-2026: un botón naranja por
