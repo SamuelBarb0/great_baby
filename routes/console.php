@@ -33,8 +33,14 @@ Schedule::command('queue:work --queue=siigo,default --stop-when-empty --max-time
  * arriba se caía cada minuto con un trabajo de SIIGO de 255 intentos y las
  * guías de las 9:19 no arrancaron en 8 minutos. Cada guía puede tardar hasta
  * 80 s esperando a Dropi; el candado de 3 min cubre la que quede corriendo.
+ *
+ * `--max-time=40` y no 55 (30-nov-2026): el worker suelta el candado cuando
+ * TERMINA, no cuando vence el tiempo. Con 55 s más la guía que estaba haciendo
+ * (~9 s) salía pasado el minuto, el minuto siguiente lo encontraba ocupado y
+ * no arrancaba: trabajaba un minuto sí y otro no (~3,4 guías/min; el corte de
+ * 350 del lunes tardó más de hora y media). Con 40 sale antes del minuto.
  */
-Schedule::command('queue:work --queue=guias,default --stop-when-empty --max-time=55 --tries=1')
+Schedule::command('queue:work --queue=guias,default --stop-when-empty --max-time=40 --tries=1')
     ->everyMinute()
     ->withoutOverlapping(3)
     ->runInBackground();
