@@ -41,6 +41,40 @@ class EstacionEmpaque extends Page
 
     public ?array $ultimoResultado = null;
 
+    /** Pestaña de arriba: «empaque» o «no_salio» (Lo que no salió del corte, 1-dic-2026). */
+    public string $pestana = 'empaque';
+
+    /** El corte que se mira en «Lo que no salió del corte» (null = el más nuevo con faltantes). */
+    public ?int $corteNoSalio = null;
+
+    public function verPestana(string $pestana): void
+    {
+        $this->pestana = in_array($pestana, ['empaque', 'no_salio'], true) ? $pestana : 'empaque';
+    }
+
+    public function escogerCorteNoSalio(int $corteId): void
+    {
+        $this->corteNoSalio = $corteId;
+    }
+
+    /** «Empacar →» desde el informe: vuelve a la pestaña de empaque con ese pedido abierto. */
+    public function empacarDesdeInforme(int $pedidoId): void
+    {
+        $this->pestana = 'empaque';
+        $this->abrirPedido($pedidoId);
+    }
+
+    /** Lo que muestra la pestaña «Lo que no salió del corte». */
+    public function noSalio(): array
+    {
+        $servicio = app(\App\Modules\Dropi\Support\NoSalioDelCorte::class);
+        $cortes = $servicio->cortes();
+        $corteId = $this->corteNoSalio
+            ?? ($cortes->first(fn ($c) => $c['faltan'] > 0) ?? $cortes->first())['id'] ?? null;
+
+        return ['cortes' => $cortes, 'corteId' => $corteId] + ($corteId ? $servicio->delCorte($corteId) : ['corte' => null, 'filas' => collect(), 'resumen' => []]);
+    }
+
     public static function canAccess(): bool
     {
         // Antes era `hasAnyRole(['Alistador'])`: la casilla «Estación de

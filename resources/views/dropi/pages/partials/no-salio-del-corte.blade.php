@@ -1,0 +1,94 @@
+{{-- «Lo que no salió del corte» (bodega, 1-dic-2026): los pedidos del corte que no
+     se empacaron, con el porqué, para no buscarlos uno por uno. Se imprime o se
+     baja en Excel para pasárselo a Aracely. --}}
+@php
+    $tonos = [
+        'rojo' => ['#fca5a5', 'rgba(239,68,68,.12)'], 'ambar' => ['#fcd34d', 'rgba(245,158,11,.12)'],
+        'azul' => ['#93c5fd', 'rgba(59,130,246,.12)'], 'gris' => ['#cbd5e1', 'rgba(148,163,184,.12)'],
+    ];
+    $tonoDe = fn (string $motivo) => $ns['filas']->firstWhere('motivo', $motivo)['tono'] ?? 'gris';
+@endphp
+<div style="display:grid;gap:1rem;">
+    <div style="display:flex;flex-wrap:wrap;gap:.75rem;align-items:end;justify-content:space-between;">
+        <div>
+            <label for="corte-no-salio" style="display:block;font-size:.8rem;opacity:.75;margin-bottom:.25rem;">Corte</label>
+            <select id="corte-no-salio" wire:change="escogerCorteNoSalio($event.target.value)"
+                    style="min-height:44px;min-width:18rem;padding:.4rem .7rem;font-size:1rem;border-radius:.5rem;border:1px solid rgba(148,163,184,.45);background:transparent;color:inherit;">
+                @foreach ($ns['cortes'] as $c)
+                    <option value="{{ $c['id'] }}" @selected($c['id'] === $ns['corteId']) style="color:#111827;">
+                        {{ $c['etiqueta'] }} — {{ $c['faltan'] === 0 ? 'salió todo' : "no salieron {$c['faltan']}" }}
+                    </option>
+                @endforeach
+            </select>
+        </div>
+        @if ($ns['corteId'] && $ns['filas']->isNotEmpty())
+            <div style="display:flex;gap:.5rem;">
+                <x-filament::button tag="a" color="gray" icon="heroicon-o-printer" target="_blank"
+                    :href="route('dropi.no-salio.pdf', $ns['corteId'])">Imprimir / PDF</x-filament::button>
+                <x-filament::button tag="a" color="gray" icon="heroicon-o-table-cells"
+                    :href="route('dropi.no-salio.excel', $ns['corteId'])">Excel</x-filament::button>
+            </div>
+        @endif
+    </div>
+
+    @if (! $ns['corteId'])
+        <p style="opacity:.8;">Todavía no hay cortes.</p>
+    @elseif ($ns['filas']->isEmpty())
+        <div style="padding:1rem;border-radius:.75rem;background:rgba(22,163,74,.1);border:1px solid rgba(22,163,74,.4);color:#86efac;font-weight:700;font-size:1.05rem;">
+            ✔ De {{ $ns['corte']?->etiqueta() }} salió todo.
+        </div>
+    @else
+        <div style="display:flex;flex-wrap:wrap;gap:.6rem;">
+            <div style="padding:.6rem .9rem;border-radius:.6rem;border:1px solid rgba(148,163,184,.35);">
+                <div style="font-size:.75rem;opacity:.75;">No salieron</div>
+                <div style="font-size:1.4rem;font-weight:800;">{{ $ns['filas']->count() }}</div>
+            </div>
+            @foreach ($ns['resumen'] as $motivo => $n)
+                @php [$fg, $bg] = $tonos[$tonoDe($motivo)]; @endphp
+                <div style="padding:.6rem .9rem;border-radius:.6rem;background:{{ $bg }};">
+                    <div style="font-size:.75rem;color:{{ $fg }};">{{ $motivo }}</div>
+                    <div style="font-size:1.4rem;font-weight:800;color:{{ $fg }};">{{ $n }}</div>
+                </div>
+            @endforeach
+        </div>
+
+        <div style="overflow-x:auto;border:1px solid rgba(148,163,184,.3);border-radius:.75rem;">
+            <table style="width:100%;border-collapse:collapse;font-size:.95rem;">
+                <thead style="background:rgba(148,163,184,.12);">
+                    <tr>
+                        <th style="text-align:left;padding:.6rem;">Guía</th>
+                        <th style="text-align:left;padding:.6rem;">Orden</th>
+                        <th style="text-align:left;padding:.6rem;">Cliente</th>
+                        <th style="text-align:left;padding:.6rem;">Productos</th>
+                        <th style="text-align:left;padding:.6rem;">Por qué no salió</th>
+                        <th style="padding:.6rem;"></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach ($ns['filas'] as $f)
+                        @php [$fg, $bg] = $tonos[$f['tono']]; @endphp
+                        <tr wire:key="ns-{{ $f['id'] }}" style="border-top:1px solid rgba(148,163,184,.2);">
+                            <td style="padding:.55rem .6rem;font-family:ui-monospace,monospace;font-weight:700;">{{ $f['guia'] ?? '—' }}</td>
+                            <td style="padding:.55rem .6rem;font-family:ui-monospace,monospace;">{{ $f['orden'] }}</td>
+                            <td style="padding:.55rem .6rem;">{{ $f['cliente'] }}<div style="font-size:.8rem;opacity:.7;">{{ $f['ciudad'] }}</div></td>
+                            <td style="padding:.55rem .6rem;">{{ $f['productos'] }}</td>
+                            <td style="padding:.55rem .6rem;">
+                                <span style="display:inline-block;padding:.2rem .55rem;border-radius:.4rem;background:{{ $bg }};color:{{ $fg }};font-weight:700;">{{ $f['motivo'] }}</span>
+                                @if ($f['estado_dropi'])<div style="font-size:.8rem;opacity:.7;margin-top:.2rem;">En Dropi: {{ $f['estado_dropi'] }}</div>@endif
+                            </td>
+                            <td style="padding:.55rem .6rem;text-align:right;white-space:nowrap;">
+                                @if ($f['accion'] === 'empacar')
+                                    <button type="button" wire:click="empacarDesdeInforme({{ $f['id'] }})"
+                                            style="min-height:40px;padding:.35rem .8rem;border-radius:.5rem;border:none;background:#d97706;color:#111827;font-weight:800;cursor:pointer;">Empacar →</button>
+                                @elseif ($f['accion'] === 'vincular')
+                                    <a href="{{ \App\Modules\Dropi\Filament\Pages\ProductosDeDropi::getUrl() }}" target="_blank"
+                                       style="display:inline-block;min-height:40px;line-height:40px;padding:0 .8rem;border-radius:.5rem;background:#dc2626;color:#fff;font-weight:800;text-decoration:none;">Vincular →</a>
+                                @endif
+                            </td>
+                        </tr>
+                    @endforeach
+                </tbody>
+            </table>
+        </div>
+    @endif
+</div>

@@ -22,9 +22,25 @@
             .estacion-camara-texto { display: none; }
         }
     </style>
+    {{-- Pestañas de arriba (1-dic-2026, bodega): «Empaque» y «Lo que no salió del
+         corte», aparte, para que el informe no se meta en lo que se está empacando.
+         El empaque sólo se oculta: el escáner y el pedido abierto siguen ahí. --}}
+    <div role="tablist" style="display:flex;gap:.4rem;margin-bottom:.75rem;flex-wrap:wrap;">
+        @foreach (['empaque' => '📦 Empaque', 'no_salio' => '🧾 Lo que no salió del corte'] as $clave => $titulo)
+            <button type="button" role="tab" aria-selected="{{ $pestana === $clave ? 'true' : 'false' }}" wire:click="verPestana('{{ $clave }}')"
+                    style="min-height:44px;padding:.5rem 1.1rem;border-radius:.6rem;font-weight:700;font-size:1rem;cursor:pointer;border:1px solid {{ $pestana === $clave ? '#f59e0b' : 'rgba(148,163,184,.35)' }};background:{{ $pestana === $clave ? 'rgba(245,158,11,.15)' : 'transparent' }};color:inherit;">
+                {{ $titulo }}
+            </button>
+        @endforeach
+    </div>
+
+    @if ($pestana === 'no_salio')
+        @include('dropi.pages.partials.no-salio-del-corte', ['ns' => $this->noSalio()])
+    @endif
+
     {{-- Dos columnas (27-nov-2026: «organizar mejor este UI»): a la izquierda el
          trabajo —escáner y pedido abierto—, a la derecha el panel con pestañas. --}}
-    <div class="estacion-layout">
+    <div class="estacion-layout" @if ($pestana !== 'empaque') style="display:none;" @endif>
     <div class="estacion-trabajo" style="min-width:0;">
     {{-- Empacar un solo producto seguido (30-nov-2026, la señora Lahida: con 105
          celulares en un corte, que «Siguiente» y el turno sólo traigan esos). --}}

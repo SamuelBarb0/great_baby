@@ -631,6 +631,8 @@ it('lo que quedó de cortes anteriores sale aparte, con cuántos y qué producto
         ->assertSeeText('faltan 3 pedidos')
         ->assertSeeText('2× Volante (x), 1× Tapete (x)')
         ->assertSeeInOrder(['ER-Q1', 'Empacar →', 'ER-Q2', 'ER-Q3'])
+        // 1-dic-2026: el refresco de cada 5 s ya no cierra el desplegable que alguien abrió.
+        ->assertSeeHtml('wire:ignore.self')
         ->assertSee("empaque-abrir-pedido', { pedidoId: {$v2->id} }", false);
 
     // «Empacar →» abre ese pedido; con uno abierto sin nada escaneado, cambia
@@ -706,7 +708,7 @@ it('«Empacar →» hacia un pedido que empaca otro operario no suelta el tuyo (
     expect(EmpaqueRegistro::where('pedido_id', $mio->id)->where('estado', 'en_curso')->value('operario_id'))->toBe($this->empacador->id);
 });
 
-it('el avance lista los primeros 20 por empacar de cada corte y cuenta el resto; la búsqueda los encuentra todos (30-nov-2026)', function () {
+it('el avance lista todos los por empacar de cada corte en su caja; la búsqueda los filtra (1-dic-2026)', function () {
     $lote = \App\Modules\Dropi\Models\DropiLoteImpresion::value('id');
     foreach (range(1, 23) as $i) {
         $p = erPedido(sprintf('ER-L%02d', $i), 'ER-VOL', '2026-11-24 08:' . sprintf('%02d', $i));
@@ -716,12 +718,14 @@ it('el avance lista los primeros 20 por empacar de cada corte y cuenta el resto;
     $this->actingAs($this->empacador);
     Livewire::test(\App\Livewire\AvanceCorteEmpaque::class)
         ->assertSeeText('Por empacar · 23')
-        ->assertSeeText('ER-L20')
-        ->assertDontSeeText('ER-L21')
-        ->assertSeeText('y 3 más en la pila · búscalos arriba')
+        ->assertSeeText('ER-L01')
+        ->assertSeeText('ER-L21')
+        ->assertSeeText('ER-L23')
+        ->assertDontSeeText('más en la pila')
         ->set('buscar', 'ER-L22')
         ->assertSee("Empacar →", false)
-        ->assertSeeText('ER-L22');
+        ->assertSeeText('ER-L22')
+        ->assertDontSeeText('ER-L21');
 });
 
 it('«🎯 Empacar solo» un producto: «Siguiente» sólo abre pedidos que lo llevan, hasta quitarlo (30-nov-2026)', function () {
@@ -796,4 +800,46 @@ it('al cerrar la pestaña el pedido abierto queda libre, y nadie suelta el de ot
     // Otro empacador ya lo puede abrir.
     $this->actingAs($this->otro);
     Livewire::test(EstacionEmpaque::class)->set('codigo', 'ER-CT1')->call('escanear')->assertSet('pedidoActivoId', $p->id);
+});
+
+it('«Lo que no salió del corte» lista lo que falta del corte con su porqué, aparte del empaque, y se baja en PDF y Excel (1-dic-2026)', function () {
+    $impreso = erPedido('ER-NS1', 'ER-VOL', '2026-11-24 08:00');
+    $sinImprimir = erPedido('ER-NS2', 'ER-TAP', '2026-11-24 08:10', impreso: false);
+    $sinGuia = erPedido('ER-NS3', 'ER-VOL', '2026-11-24 08:20');
+    DropiPedido::whereKey($sinGuia->id)->update(['guia' => $sinGuia->dropi_orden_id]);
+    $sinStock = erPedido('ER-NS4', 'ER-TAP', '2026-11-24 08:30');
+    DropiPedido::whereKey($sinStock->id)->update(['estado' => EstadoPedidoDropi::PendienteInventario->value]);
+    $cancelado = erPedido('ER-NS5', 'ER-VOL', '2026-11-24 08:40');
+    DropiPedido::whereKey($cancelado->id)->update(['estado' => EstadoPedidoDropi::CanceladoDropi->value]);
+    $sinVincular = erPedido('ER-NS6', 'ER-VOL', '2026-11-24 08:50');
+    \App\Modules\Dropi\Models\DropiPedidoItem::where('pedido_id', $sinVincular->id)->update(['producto_id' => null, 'variante_id' => null]);
+    $empacado = erPedido('ER-NS7', 'ER-VOL', '2026-11-24 09:00');
+    DropiPedido::whereKey($empacado->id)->update(['estado' => EstadoPedidoDropi::Empacado->value]);
+
+    $ns = app(\App\Modules\Dropi\Support\NoSalioDelCorte::class)->delCorte($this->corteEnTrabajo->id);
+    $motivo = fn (DropiPedido $p) => $ns['filas']->firstWhere('id', $p->id)['motivo'] ?? null;
+    expect($ns['filas'])->toHaveCount(6)
+        ->and($motivo($empacado))->toBeNull()
+        ->and($motivo($impreso))->toBe('Impreso, sin empacar')
+        ->and($motivo($sinImprimir))->toBe('Sin imprimir')
+        ->and($motivo($sinGuia))->toBe('Sin guía de la transportadora')
+        ->and($motivo($sinStock))->toBe('Sin stock en el ERP')
+        ->and($motivo($cancelado))->toBe('Cancelado en Dropi')
+        ->and($motivo($sinVincular))->toBe('Producto sin vincular al ERP')
+        ->and($ns['filas']->firstWhere('id', $sinGuia->id)['guia'])->toBeNull()
+        ->and($ns['filas']->firstWhere('id', $impreso->id)['productos'])->toContain('Volante');
+
+    // En la estación es otra pestaña arriba: el empaque sólo se oculta.
+    $this->actingAs($this->empacador);
+    $estacion = Livewire::test(EstacionEmpaque::class)
+        ->assertSee(['📦 Empaque', '🧾 Lo que no salió del corte'])
+        ->assertDontSee('Por qué no salió')
+        ->call('verPestana', 'no_salio')
+        ->assertSee(['Por qué no salió', 'Impreso, sin empacar', 'Producto sin vincular al ERP', 'ER-NS1', 'no salieron 6'])
+        ->assertDontSee('ER-NS7');
+    // «Empacar →» desde el informe vuelve al empaque con ese pedido abierto.
+    $estacion->call('empacarDesdeInforme', $impreso->id)->assertSet('pestana', 'empaque')->assertSet('pedidoActivoId', $impreso->id);
+
+    $this->get(route('dropi.no-salio.pdf', $this->corteEnTrabajo->id))->assertOk()->assertHeader('content-type', 'application/pdf');
+    $this->get(route('dropi.no-salio.excel', $this->corteEnTrabajo->id))->assertOk()->assertDownload();
 });

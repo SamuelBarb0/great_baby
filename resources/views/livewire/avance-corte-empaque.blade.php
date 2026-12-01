@@ -50,7 +50,12 @@
         <div style="padding:1rem;background:rgba(217,119,6,.1);border:1px solid rgba(217,119,6,.55);border-radius:1rem;display:grid;gap:.6rem;">
             <div style="font-weight:800;color:#fcd34d;font-size:1.05rem;">⚠ Quedaron de cortes anteriores · {{ $anteriores->sum('total') }}</div>
             @foreach($anteriores as $a)
-                <details @if($loop->first) open @endif style="border-radius:.6rem;background:#111827;border:1px solid rgba(148,163,184,.25);">
+                {{-- wire:ignore.self (1-dic-2026): el panel se refresca cada 5 s y le
+                     devolvía al desplegable el abierto/cerrado del servidor; lo que
+                     abría quien estaba revisando se cerraba solo. Ahora manda quien lo
+                     abre; el contenido de adentro sí se sigue actualizando. --}}
+                <details wire:key="anterior-{{ \Illuminate\Support\Str::slug($a['etiqueta']) }}" wire:ignore.self
+                         @if($loop->first) open @endif style="border-radius:.6rem;background:#111827;border:1px solid rgba(148,163,184,.25);">
                     <summary style="cursor:pointer;padding:.6rem .75rem;list-style:revert;color:#f1f5f9;">
                         <strong>{{ $a['etiqueta'] }}</strong>
                         <span style="color:#fcd34d;font-weight:700;"> · faltan {{ $a['total'] }} {{ $a['total'] === 1 ? 'pedido' : 'pedidos' }}</span>
@@ -95,8 +100,7 @@
             {{-- Arriba lo que falta, en el orden de la pila. --}}
             <div style="font-size:.8rem;color:#e2e8f0;text-transform:uppercase;letter-spacing:.05em;font-weight:700;margin-bottom:.35rem;">⏳ Por empacar · {{ $c['faltan_total'] }}</div>
             <div style="display:grid;gap:.3rem;max-height:16rem;overflow-y:auto;margin-bottom:.9rem;">
-                @php $faltanVisibles = $buscar !== '' ? $c['faltan'] : $c['faltan']->take(\App\Livewire\AvanceCorteEmpaque::FALTAN_VISIBLES); @endphp
-                @forelse($faltanVisibles as $f)
+                @forelse($c['faltan'] as $f)
                     <div style="display:flex;justify-content:space-between;align-items:center;gap:.5rem;font-size:.9rem;padding:.45rem .6rem;border-radius:.4rem;background:rgba(100,116,139,.16);color:#f1f5f9;">
                         <span>
                             <span style="font-family:ui-monospace,monospace;font-weight:700;">{{ $f['guia'] }}</span>
@@ -113,9 +117,6 @@
                 @empty
                     <div style="font-size:.95rem;color:#86efac;">{{ $buscar !== '' ? 'Nada pendiente con esa búsqueda.' : '¡Nada por empacar en este corte!' }}</div>
                 @endforelse
-                @if($buscar === '' && $c['faltan_total'] > \App\Livewire\AvanceCorteEmpaque::FALTAN_VISIBLES)
-                    <div style="font-size:.85rem;color:#cbd5e1;">y {{ $c['faltan_total'] - \App\Livewire\AvanceCorteEmpaque::FALTAN_VISIBLES }} más en la pila · búscalos arriba</div>
-                @endif
             </div>
 
             {{-- Lo empacado baja aquí, lo último arriba. --}}
