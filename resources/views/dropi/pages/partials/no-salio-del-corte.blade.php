@@ -74,6 +74,7 @@
                             <td style="padding:.55rem .6rem;">{{ $f['productos'] }}</td>
                             <td style="padding:.55rem .6rem;">
                                 <span style="display:inline-block;padding:.2rem .55rem;border-radius:.4rem;background:{{ $bg }};color:{{ $fg }};font-weight:700;">{{ $f['motivo'] }}</span>
+                                @if ($f['dropi_dice'] ?? null)<div style="font-size:.8rem;margin-top:.25rem;">Dropi dice: «{{ $f['dropi_dice'] }}»</div>@endif
                                 @if ($f['estado_dropi'])<div style="font-size:.8rem;opacity:.7;margin-top:.2rem;">En Dropi: {{ $f['estado_dropi'] }}</div>@endif
                             </td>
                             <td style="padding:.55rem .6rem;text-align:right;white-space:nowrap;">

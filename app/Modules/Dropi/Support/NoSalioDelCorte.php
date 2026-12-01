@@ -57,9 +57,11 @@ class NoSalioDelCorte
             ->get();
         $empacando = RecoleccionDelCorte::empacandoAhora();
         $anulados = \App\Modules\Dropi\Actions\AnularGuiaEnErp::anulados($pedidos->pluck('id')->all());
+        $rechazos = $this->rechazosDeDropi($corteId, $pedidos->pluck('id')->all());
 
-        $filas = $pedidos->map(function (DropiPedido $p) use ($empacando, $anulados) {
-            [$motivo, $tono, $accion] = $this->motivo($p, $empacando, $anulados[$p->id] ?? null);
+        $filas = $pedidos->map(function (DropiPedido $p) use ($empacando, $anulados, $rechazos) {
+            $rechazo = $p->tieneGuiaReal() ? null : ($rechazos[$p->id] ?? null);
+            [$motivo, $tono, $accion] = $this->motivo($p, $empacando, $anulados[$p->id] ?? null, $rechazo);
 
             return [
                 'id' => $p->id,
@@ -76,6 +78,8 @@ class NoSalioDelCorte
                 'tono' => $tono,
                 'accion' => $accion,
                 'estado_dropi' => $p->huella?->estatus_dropi,
+                // Lo que respondió Dropi al pedir la guía, tal cual (1-dic-2026).
+                'dropi_dice' => $rechazo,
             ];
         });
 
@@ -85,10 +89,71 @@ class NoSalioDelCorte
     }
 
     /**
+     * Lo último que respondió Dropi al pedir la guía de cada pedido: el reporte del
+     * corte y, si no, la bitácora de acciones (1-dic-2026: «Sin guía de la
+     * transportadora» no decía por qué; Dropi sí lo dice).
+     *
+     * @param  list<int>  $pedidoIds
+     * @return array<int, string>  pedido => mensaje de Dropi, limpio
+     */
+    private function rechazosDeDropi(int $corteId, array $pedidoIds): array
+    {
+        if (! $pedidoIds) {
+            return [];
+        }
+        $out = [];
+        $acciones = \Illuminate\Support\Facades\DB::table('dropi_web_acciones')->whereIn('pedido_id', $pedidoIds)
+            ->where('estatus_pedido', 'GUIA_GENERADA')->where('exito', false)->orderBy('id')->get(['pedido_id', 'respuesta']);
+        foreach ($acciones as $a) {
+            $out[$a->pedido_id] = self::limpiar((string) $a->respuesta);
+        }
+        // El reporte del corte manda: es el último intento y ya trae el motivo de Dropi.
+        foreach (\App\Modules\Dropi\Models\DropiLoteImpresion::where('corte_id', $corteId)->orderBy('id')->get(['resultados']) as $lote) {
+            foreach ($lote->resultados ?? [] as $r) {
+                if (in_array($r['tipo'] ?? null, ['error', 'sin_cobertura'], true) && filled($r['detalle'] ?? null) && in_array($r['pedido_id'] ?? null, $pedidoIds, true)) {
+                    $out[$r['pedido_id']] = self::limpiar((string) $r['detalle']);
+                }
+            }
+        }
+
+        return array_filter($out);
+    }
+
+    /** «Dropi: «… Error al actualizar la orden: X».» → «X». */
+    private static function limpiar(string $m): string
+    {
+        $m = preg_replace('/^Dropi:\s*«(.*)»\.?$/su', '$1', trim($m));
+        $m = preg_replace('/^Dropi no cambió el pedido \d+:\s*/u', '', $m);
+        $m = preg_replace('/^Error al actualizar la orden:\s*/u', '', $m);
+
+        return mb_substr(trim($m), 0, 220);
+    }
+
+    /**
+     * Qué hacer, según lo que dijo Dropi al rechazar la guía.
+     *
+     * @return array{0: string, 1: string, 2: ?string}
+     */
+    private static function porRechazo(string $dropi): array
+    {
+        $m = mb_strtolower($dropi);
+
+        return match (true) {
+            str_contains($m, 'cobertura') => ['Sin cobertura en esa dirección: cambiar la transportadora o el tipo de envío en Dropi', 'rojo', null],
+            str_contains($m, 'apellido') => ['Falta el apellido del cliente: corregirlo en Dropi', 'rojo', null],
+            str_contains($m, 'ciudad') => ['La transportadora no llega a esa ciudad: cambiarla en Dropi', 'rojo', null],
+            str_contains($m, 'direcci') => ['Problema con la dirección: corregirla en Dropi', 'rojo', null],
+            \App\Modules\Dropi\Jobs\GenerarGuiasEnBloqueJob::esPasajero($dropi) => ['Dropi no respondió al pedir la guía: volver a generarla', 'ambar', null],
+            default => ['Dropi rechazó la guía: corregir el pedido en Dropi', 'rojo', null],
+        };
+    }
+
+    /**
      * @param  array{guia: string, empacado: bool}|null  $anulada  su guía se anuló (AnularGuiaEnErp)
+     * @param  ?string  $rechazo  lo que dijo Dropi al pedir su guía, si la rechazó
      * @return array{0: string, 1: string, 2: ?string}  [motivo, tono, acción]
      */
-    private function motivo(DropiPedido $p, array $empacando, ?array $anulada = null): array
+    private function motivo(DropiPedido $p, array $empacando, ?array $anulada = null, ?string $rechazo = null): array
     {
         if (in_array($p->estado, [EstadoPedidoDropi::CanceladoDropi, EstadoPedidoDropi::CanceladoGb], true)) {
             return [$p->estado === EstadoPedidoDropi::CanceladoDropi ? 'Cancelado en Dropi' : 'Cancelado por Great Baby', 'gris', null];
@@ -108,7 +173,7 @@ class NoSalioDelCorte
             return ['Producto sin vincular al ERP', 'rojo', 'vincular'];
         }
         if (! $p->tieneGuiaReal()) {
-            return ['Sin guía de la transportadora', 'rojo', null];
+            return $rechazo ? self::porRechazo($rechazo) : ['Sin guía de la transportadora', 'rojo', null];
         }
         if ($p->estado === EstadoPedidoDropi::PendienteInventario) {
             return ['Sin stock en el ERP', 'ambar', 'empacar'];

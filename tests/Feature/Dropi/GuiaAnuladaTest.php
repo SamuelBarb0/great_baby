@@ -159,3 +159,48 @@ it('cancelado directo (sin anular antes): sale de la estación como cancelado', 
     $fila = collect(app(NoSalioDelCorte::class)->delCorte($this->corte->id)['filas'])->firstWhere('id', $p->id);
     expect($fila['motivo'])->toBe('Cancelado en Dropi');
 });
+
+it('«Lo que no salió del corte» dice por qué Dropi no dio la guía y qué hacer (1-dic-2026, mensajes reales)', function () {
+    $tp = \App\Modules\Dropi\Models\Producto::sinKardexAutomatico(fn () => \App\Modules\Dropi\Models\Producto::create(['referencia' => 'TP-01', 'nombre' => 'Producto TP', 'desglose_stock' => false, 'activo' => true]));
+    $sinGuia = function (string $orden) use ($tp) {
+        $p = gaPedido($orden, $orden);
+        DropiPedido::whereKey($p->id)->update(['guia_impresa_at' => null, 'orden_empaque' => null, 'sticker_path' => null]);
+        $p->items()->update(['producto_id' => $tp->id]);
+
+        return $p->fresh();
+    };
+    $cobertura = $sinGuia('99127589');
+    $apellido = $sinGuia('98924389');
+    $ciudad = $sinGuia('99132455');
+    $demora = $sinGuia('99000001');
+    $nada = $sinGuia('99000002');
+
+    // Lo que dejó el reporte del corte (GenerarGuiasEnBloqueJob).
+    $this->lote->update(['resultados' => [
+        ['pedido_id' => $cobertura->id, 'orden' => '99127589', 'cliente' => 'Ana', 'tipo' => 'sin_cobertura', 'detalle' => 'Lo sentimos, no hay cobertura disponible para el tipo de envío especificado en la dirección', 'guia' => null],
+        ['pedido_id' => $ciudad->id, 'orden' => '99132455', 'cliente' => 'Ana', 'tipo' => 'error', 'detalle' => 'Dropi: «TCC: Número de Remesa:  - Error: No se encontro la ciudad y centro de operacion para la ciudad DANE 52356».', 'guia' => null],
+    ]]);
+    // Lo que quedó en la bitácora de acciones con Dropi.
+    DB::table('dropi_web_acciones')->insert([
+        ['pedido_id' => $apellido->id, 'dropi_orden_id' => '98924389', 'accion' => 'actualizar_estatus', 'estatus_pedido' => 'GUIA_GENERADA', 'exito' => false,
+         'respuesta' => 'Dropi no cambió el pedido 98924389: Error al actualizar la orden: El campo PrimerApellidoDestinatario es obligatorio o tiene un valor incorrecto.', 'created_at' => now(), 'updated_at' => now()],
+        ['pedido_id' => $demora->id, 'dropi_orden_id' => '99000001', 'accion' => 'actualizar_estatus', 'estatus_pedido' => 'GUIA_GENERADA', 'exito' => false,
+         'respuesta' => 'cURL error 28: Operation timed out after 20001 milliseconds with 0 bytes received', 'created_at' => now(), 'updated_at' => now()],
+    ]);
+
+    $filas = collect(app(NoSalioDelCorte::class)->delCorte($this->corte->id)['filas'])->keyBy('id');
+
+    expect($filas[$cobertura->id]['motivo'])->toBe('Sin cobertura en esa dirección: cambiar la transportadora o el tipo de envío en Dropi')
+        ->and($filas[$cobertura->id]['dropi_dice'])->toBe('Lo sentimos, no hay cobertura disponible para el tipo de envío especificado en la dirección')
+        ->and($filas[$apellido->id]['motivo'])->toBe('Falta el apellido del cliente: corregirlo en Dropi')
+        ->and($filas[$apellido->id]['dropi_dice'])->toBe('El campo PrimerApellidoDestinatario es obligatorio o tiene un valor incorrecto.')
+        ->and($filas[$ciudad->id]['motivo'])->toBe('La transportadora no llega a esa ciudad: cambiarla en Dropi')
+        ->and($filas[$ciudad->id]['dropi_dice'])->toStartWith('TCC: Número de Remesa:')
+        ->and($filas[$demora->id]['motivo'])->toBe('Dropi no respondió al pedir la guía: volver a generarla')
+        ->and($filas[$nada->id]['motivo'])->toBe('Sin guía de la transportadora')
+        ->and($filas[$nada->id]['dropi_dice'])->toBeNull();
+
+    // Y se ve en la pantalla.
+    $html = view('dropi.pages.partials.no-salio-del-corte', ['ns' => app(NoSalioDelCorte::class)->delCorte($this->corte->id) + ['cortes' => collect(), 'corteId' => $this->corte->id]])->render();
+    expect($html)->toContain('Dropi dice: «Lo sentimos, no hay cobertura disponible');
+});

@@ -28,7 +28,7 @@
                 <td class="mono">{{ $f['orden'] }}</td>
                 <td>{{ $f['cliente'] }}<br><span style="color:#6b7280;">{{ $f['ciudad'] }}</span></td>
                 <td>{{ $f['productos'] }}</td>
-                <td><strong>{{ $f['motivo'] }}</strong>@if ($f['estado_dropi'])<br><span style="color:#6b7280;">En Dropi: {{ $f['estado_dropi'] }}</span>@endif</td>
+                <td><strong>{{ $f['motivo'] }}</strong>@if ($f['dropi_dice'] ?? null)<br><span>Dropi dice: «{{ $f['dropi_dice'] }}»</span>@endif @if ($f['estado_dropi'])<br><span style="color:#6b7280;">En Dropi: {{ $f['estado_dropi'] }}</span>@endif</td>
             </tr>
         @endforeach
     </tbody>

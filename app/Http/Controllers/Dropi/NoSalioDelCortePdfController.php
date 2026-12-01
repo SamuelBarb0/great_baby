@@ -34,7 +34,7 @@ class NoSalioDelCortePdfController extends Controller
         $hoja = $libro->getActiveSheet()->setTitle('No salió');
         $hoja->fromArray([['Lo que no salió · '.$ns['corte']->etiqueta()], [],
             ['Guía', 'Orden', 'Cliente', 'Ciudad', 'Productos', 'Por qué no salió', 'Estado en Dropi']]);
-        $hoja->fromArray($ns['filas']->map(fn ($f) => [$f['guia'] ?? '', $f['orden'], $f['cliente'], $f['ciudad'], $f['productos'], $f['motivo'], $f['estado_dropi'] ?? ''])->all(), null, 'A4');
+        $hoja->fromArray($ns['filas']->map(fn ($f) => [$f['guia'] ?? '', $f['orden'], $f['cliente'], $f['ciudad'], $f['productos'], $f['motivo'] . (($f['dropi_dice'] ?? null) ? " — Dropi dice: «{$f['dropi_dice']}»" : ''), $f['estado_dropi'] ?? ''])->all(), null, 'A4');
         $hoja->getStyle('A1')->getFont()->setBold(true)->setSize(13);
         $hoja->getStyle('A3:G3')->getFont()->setBold(true);
         foreach (['A' => 16, 'B' => 12, 'C' => 28, 'D' => 16, 'E' => 55, 'F' => 30, 'G' => 18] as $col => $ancho) {
