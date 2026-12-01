@@ -176,10 +176,9 @@
                     <div style="font-size:.85rem;color:#9ca3af;">{{ $p->transportadora }} · Corte {{ $p->corte?->numero }}</div>
                 </div>
                 <div style="display:flex;gap:.5rem;flex-wrap:wrap;">
-                    <button wire:click="cancelarPedido"
-                            style="padding:.6rem 1rem;background:transparent;color:#9ca3af;border:1px solid rgba(156,163,175,.35);border-radius:.5rem;cursor:pointer;">
-                        Cancelar
-                    </button>
+                    {{-- Sin «Cancelar» (1-dic-2026, Samuel): se usaba como «ya terminé» con pedidos
+                         ya empacados, que volvían a la fila sin confirmar. Para soltar un pedido
+                         queda «Dejar para después»; si ya se empacó, «Confirmar empaque». --}}
                     {{-- Producto que todavía no está listo (27-nov-2026): al final de la fila. --}}
                     <button wire:click="dejarParaDespues" wire:loading.attr="disabled" wire:target="dejarParaDespues"
                             title="Lo manda al final de la fila y abre el siguiente"

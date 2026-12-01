@@ -910,3 +910,14 @@ it('escoger un corte con un pedido abierto de otro corte cambia a uno del corte 
 
     expect(EmpaqueRegistro::where('pedido_id', $nuevo->id)->where('estado', 'en_curso')->exists())->toBeFalse();
 });
+
+it('la estación ya no tiene «Cancelar»: para soltar un pedido queda «Dejar para después» (1-dic-2026)', function () {
+    $p = erPedido('ER-SC1', 'ER-VOL', '2026-11-24 08:00');
+    $this->actingAs($this->empacador);
+
+    Livewire::test(EstacionEmpaque::class)
+        ->call('siguientePedido')->assertSet('pedidoActivoId', $p->id)
+        ->assertDontSee('wire:click="cancelarPedido"', false)
+        ->assertSee('wire:click="dejarParaDespues"', false)
+        ->assertSeeText('Dejar para después');
+});
