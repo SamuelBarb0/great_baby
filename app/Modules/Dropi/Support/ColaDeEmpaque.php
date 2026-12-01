@@ -76,7 +76,8 @@ class ColaDeEmpaque
         // 1-dic-2026 (Samuel): al abrir un corte nuevo, la estación empieza de una
         //   vez con ése. Corte por corte, del más nuevo al más viejo; dentro de
         //   cada uno, el orden de la pila.
-        $todo = collect();
+        // Colección de Eloquent, no `collect()`: quien la usa hace `->load()` (la estación).
+        $todo = new \Illuminate\Database\Eloquent\Collection;
         foreach ($this->cortesDeLaEstacion() as $corteId) {
             $falta = $limite ? $limite - $todo->count() : null;
             if ($falta !== null && $falta <= 0) {

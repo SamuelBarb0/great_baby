@@ -267,8 +267,9 @@ it('sin un corte generado la vista no deja empezar; con un corte nuevo, sigue en
     $vista->call('escogerCorte', $tarde->id)->assertSet('corteId', $tarde->id);
     expect(array_column($vista->instance()->recoleccion, 'sku'))->toBe(['DV-555']);
 
-    // La estación da los dos: primero lo que le falta al 1.
-    expect(app(\App\Modules\Dropi\Support\ColaDeEmpaque::class)->pedidos()->pluck('id')->all())->toBe([$a->id, $b->id]);
+    // La estación da los dos: primero el corte nuevo (1-dic-2026, Samuel: al abrir
+    //   un corte, empezar de una vez con ése) y después lo que le falta al 1.
+    expect(app(\App\Modules\Dropi\Support\ColaDeEmpaque::class)->pedidos()->pluck('id')->all())->toBe([$b->id, $a->id]);
 
     // Con el 1 al día, el alistador abre el 2.
     DropiPedido::whereKey($a->id)->update(['estado' => EstadoPedidoDropi::Empacado->value]);

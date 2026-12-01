@@ -777,7 +777,8 @@ it('al cerrar la pestaña el pedido abierto queda libre, y nadie suelta el de ot
         ->set('codigo', 'ER-CT1')->call('escanear')
         ->set('codigo', 'ER-VOL')->call('escanear')
         // La vista lleva el aviso que el navegador manda al cerrar.
-        ->assertSeeHtml(route('dropi.empaque.soltar'));
+        // @js escapa las barras de la URL.
+        ->assertSeeHtml(str_replace('/', '\/', route('dropi.empaque.soltar')));
     $abierto = fn () => EmpaqueRegistro::where('pedido_id', $p->id)->where('estado', 'en_curso')->count();
     expect($abierto())->toBe(1)
         ->and((int) \App\Modules\Dropi\Models\DropiPedidoItem::where('pedido_id', $p->id)->sum('cantidad_pickeada'))->toBe(1);
