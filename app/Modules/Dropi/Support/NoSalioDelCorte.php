@@ -15,7 +15,7 @@ use Illuminate\Support\Collection;
  * lo pasan a Aracely en PDF o Excel.
  *
  * El porqué sale solo, del primero que aplique:
- *   cancelado → producto sin vincular → sin guía de la transportadora →
+ *   cancelado → guía anulada → producto sin vincular → sin guía de la transportadora →
  *   sin stock en el ERP → lo está empacando alguien → sin imprimir →
  *   impreso, sin empacar.
  */
@@ -56,9 +56,10 @@ class NoSalioDelCorte
             ->orderByRaw('orden_empaque IS NULL')->orderBy('orden_empaque')->orderBy('id')
             ->get();
         $empacando = RecoleccionDelCorte::empacandoAhora();
+        $anulados = \App\Modules\Dropi\Actions\AnularGuiaEnErp::anulados($pedidos->pluck('id')->all());
 
-        $filas = $pedidos->map(function (DropiPedido $p) use ($empacando) {
-            [$motivo, $tono, $accion] = $this->motivo($p, $empacando);
+        $filas = $pedidos->map(function (DropiPedido $p) use ($empacando, $anulados) {
+            [$motivo, $tono, $accion] = $this->motivo($p, $empacando, $anulados[$p->id] ?? null);
 
             return [
                 'id' => $p->id,
@@ -83,11 +84,25 @@ class NoSalioDelCorte
         return ['corte' => $corte, 'filas' => $filas->values(), 'resumen' => $resumen];
     }
 
-    /** @return array{0: string, 1: string, 2: ?string}  [motivo, tono, acción] */
-    private function motivo(DropiPedido $p, array $empacando): array
+    /**
+     * @param  array{guia: string, empacado: bool}|null  $anulada  su guía se anuló (AnularGuiaEnErp)
+     * @return array{0: string, 1: string, 2: ?string}  [motivo, tono, acción]
+     */
+    private function motivo(DropiPedido $p, array $empacando, ?array $anulada = null): array
     {
         if (in_array($p->estado, [EstadoPedidoDropi::CanceladoDropi, EstadoPedidoDropi::CanceladoGb], true)) {
             return [$p->estado === EstadoPedidoDropi::CanceladoDropi ? 'Cancelado en Dropi' : 'Cancelado por Great Baby', 'gris', null];
+        }
+        // La guía se anuló y todavía no tiene otra (1-dic-2026). Se anula porque falló
+        //   (la transportadora no lo recibe: va otra guía) o porque el pedido se cae
+        //   (se rechaza en Dropi y pasa arriba, a «Cancelado»).
+        if ($anulada && ! $p->tieneGuiaReal()) {
+            return [
+                'Guía anulada: generar una nueva o, si el cliente canceló, rechazar el pedido'
+                    . ($anulada['empacado'] ? ' (y cambiar el sticker del paquete)' : ''),
+                'rojo',
+                null,
+            ];
         }
         if ($p->items->contains(fn (DropiPedidoItem $i) => ! $i->variante_id && ! $i->producto_id)) {
             return ['Producto sin vincular al ERP', 'rojo', 'vincular'];

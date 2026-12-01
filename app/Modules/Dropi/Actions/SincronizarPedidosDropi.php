@@ -215,8 +215,21 @@ class SincronizarPedidosDropi
                 ? DropiPedido::where('dropi_orden_id', $dto->dropiOrdenId)->first()
                 : null)
             ?? DropiPedido::where('guia', $guia)->first();
+        // Guía anulada en Dropi (1-dic-2026): su estatus lo dice, o el pedido ya no
+        //   trae la guía real que tenía (vuelve la provisional). Una guía anulada
+        //   no se vuelve a poner aunque Dropi la siga mostrando en el detalle.
+        //   Lo segundo sólo cuenta con la guía impresa hace más de 10 minutos: recién
+        //   generada, el detalle de Dropi a veces todavía no la trae.
+        $estatusDropi = mb_strtoupper(trim((string) ($dto->raw['estatus_dropi'] ?? '')));
+        $guiaAnulada = $existente && $existente->tieneGuiaReal() && (
+            $estatusDropi === 'GUIA_ANULADA'
+            || (($dto->raw['origen'] ?? null) === 'web' && DropiPedido::esGuiaProvisional($guia, $dto->dropiOrdenId)
+                && in_array($estatusDropi, ['PENDIENTE', 'ERROR_GENERANDO_GUIA'], true)
+                && $existente->guia_impresa_at && $existente->guia_impresa_at->lt(now()->subMinutes(10)))
+        );
         $guiaNueva = $existente
             && $existente->guia !== $guia
+            && $estatusDropi !== 'GUIA_ANULADA'
             && ! DropiPedido::esGuiaProvisional($guia, $dto->dropiOrdenId)
             && ! DropiPedido::withTrashed()->where('guia', $guia)->exists();
 
@@ -338,7 +351,10 @@ class SincronizarPedidosDropi
 
             $cambioItems = $this->sincronizarItems($existente, $dto);
 
-            return ($cambioHeader || $cambioEstado || $cambioItems) ? 'actualizado' : 'sin_cambios';
+            // La guía se anuló en Dropi: el pedido sale de la estación (ver AnularGuiaEnErp).
+            $cambioGuia = $guiaAnulada && AnularGuiaEnErp::aplicar($existente, 'sync');
+
+            return ($cambioHeader || $cambioEstado || $cambioItems || $cambioGuia) ? 'actualizado' : 'sin_cambios';
         }
 
         // Re-audit DR-β · con $guarded, `estado` no pasa por fill. Se crea

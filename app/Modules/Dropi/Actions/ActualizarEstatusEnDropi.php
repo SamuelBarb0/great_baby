@@ -88,6 +88,11 @@ class ActualizarEstatusEnDropi
             ['estatus_dropi' => $estatus, 'huella' => ''],
         );
 
+        // Guía anulada (1-dic-2026): el pedido sale de la estación con su sticker viejo.
+        if ($estatus === 'GUIA_ANULADA') {
+            AnularGuiaEnErp::aplicar($pedido, 'actualizar_estatus', $userId);
+        }
+
         if (! $traerDespues) {
             return $resultado;
         }
