@@ -73,21 +73,29 @@ class ColaDeEmpaque
      */
     public function pedidos(?int $operarioId = null, ?int $limite = null): Collection
     {
-        $delErp = $this->deLaEstacion($operarioId)->whereNotNull('orden_empaque')
-            ->orderBy('orden_empaque')->orderBy('id')
-            ->when($limite, fn ($q) => $q->limit($limite))
-            ->with(self::CON_ITEMS)->get();
-
-        if ($limite && $delErp->count() >= $limite) {
-            return $delErp->values();
+        // 1-dic-2026 (Samuel): al abrir un corte nuevo, la estación empieza de una
+        //   vez con ése. Corte por corte, del más nuevo al más viejo; dentro de
+        //   cada uno, el orden de la pila.
+        $todo = collect();
+        foreach ($this->cortesDeLaEstacion() as $corteId) {
+            $falta = $limite ? $limite - $todo->count() : null;
+            if ($falta !== null && $falta <= 0) {
+                break;
+            }
+            $delErp = $this->delCorteEnCola($corteId, $operarioId)->whereNotNull('orden_empaque')
+                ->orderBy('orden_empaque')->orderBy('id')
+                ->when($falta, fn ($q) => $q->limit($falta))
+                ->with(self::CON_ITEMS)->get();
+            $todo = $todo->concat($delErp);
+            if ($falta !== null && $delErp->count() >= $falta) {
+                break;
+            }
+            // Lo impreso en Dropi no tiene posición en la pila: suele ser poco.
+            $todo = $todo->concat(ImprimirGuiasDropi::ordenar(
+                $this->delCorteEnCola($corteId, $operarioId)->whereNull('orden_empaque')->with(self::CON_ITEMS)->get()));
         }
 
-        // Lo impreso en Dropi no tiene posición en la pila: suele ser poco.
-        $deDropi = ImprimirGuiasDropi::ordenar($this->deLaEstacion($operarioId)->whereNull('orden_empaque')->with(self::CON_ITEMS)->get());
-
-        $todo = $delErp->concat($deDropi)->values();
-
-        return $limite ? $todo->take($limite)->values() : $todo;
+        return $limite ? $todo->take($limite)->values() : $todo->values();
     }
 
     /**
@@ -136,9 +144,17 @@ class ColaDeEmpaque
             ->when($varianteId, fn ($w) => $w->where('variante_id', $varianteId))
             ->when(! $varianteId, fn ($w) => $w->whereNull('variante_id')->where('producto_id', $productoId)));
 
-        return $lleva($this->deLaEstacion($operarioId))->whereNotNull('orden_empaque')
-            ->orderBy('orden_empaque')->orderBy('id')->with(self::CON_ITEMS)->first()
-            ?? ImprimirGuiasDropi::ordenar($lleva($this->deLaEstacion($operarioId))->whereNull('orden_empaque')->with(self::CON_ITEMS)->get())->first();
+        // El corte más nuevo primero, como la cola (1-dic-2026).
+        foreach ($this->cortesDeLaEstacion() as $corteId) {
+            $p = $lleva($this->delCorteEnCola($corteId, $operarioId))->whereNotNull('orden_empaque')
+                ->orderBy('orden_empaque')->orderBy('id')->with(self::CON_ITEMS)->first()
+                ?? ImprimirGuiasDropi::ordenar($lleva($this->delCorteEnCola($corteId, $operarioId))->whereNull('orden_empaque')->with(self::CON_ITEMS)->get())->first();
+            if ($p) {
+                return $p;
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -150,11 +166,29 @@ class ColaDeEmpaque
      */
     private function deLaEstacion(?int $operarioId): Builder
     {
-        $cortes = app(RecoleccionDelCorte::class)->cortesEnTrabajo()->pluck('id')->all();
+        $cortes = $this->cortesDeLaEstacion();
 
-        // El orden de la pila (orden_empaque) ya pone primero el corte más viejo:
-        //   se imprimió antes.
         return $this->base($operarioId)->whereIn('corte_id', $cortes ?: [0])
+            ->when($this->productoId, fn ($q, $id) => $q->whereHas('items', fn ($i) => $i->where('producto_id', $id)));
+    }
+
+    /**
+     * Los cortes en trabajo, del más NUEVO al más viejo (1-dic-2026, Samuel: al
+     * abrir un corte nuevo, empezar de una vez con ése). Antes iba primero el
+     * viejo —se imprimió antes— y el corte recién abierto esperaba a que se
+     * terminara el otro. Lo que le quede al viejo sigue en la cola, después.
+     *
+     * @return list<int>
+     */
+    private function cortesDeLaEstacion(): array
+    {
+        return app(RecoleccionDelCorte::class)->cortesEnTrabajo()->pluck('id')->reverse()->values()->all();
+    }
+
+    /** La cola de la estación dentro de un solo corte. */
+    private function delCorteEnCola(int $corteId, ?int $operarioId): Builder
+    {
+        return $this->base($operarioId)->where('corte_id', $corteId)
             ->when($this->productoId, fn ($q, $id) => $q->whereHas('items', fn ($i) => $i->where('producto_id', $id)));
     }
 

@@ -688,4 +688,25 @@
             reader.readAsDataURL(file);
         };
     </script>
+
+    {{-- Al cerrar la pestaña, el pedido abierto queda libre (1-dic-2026, Samuel: los
+         pedidos quedaban tomados a nombre de quien cerró y nadie más los veía).
+         `pagehide` también salta al recargar: ahí también se suelta, y lo
+         escaneado de ese pedido hay que volverlo a escanear (decidido así).
+         `sendBeacon` sale aunque la pestaña ya se esté cerrando. --}}
+    <script>
+        (function () {
+            if (window.__gbSoltarAlCerrar) return;
+            window.__gbSoltarAlCerrar = true;
+            window.addEventListener('pagehide', function () {
+                const c = window.Livewire && window.Livewire.all().find(x => (x.name || '').includes('EstacionEmpaque'));
+                const pedidoId = c ? c.$wire.pedidoActivoId : null;
+                if (!pedidoId || !navigator.sendBeacon) return;
+                const datos = new FormData();
+                datos.append('_token', @js(csrf_token()));
+                datos.append('pedido_id', pedidoId);
+                navigator.sendBeacon(@js(route('dropi.empaque.soltar')), datos);
+            });
+        })();
+    </script>
 </x-filament-panels::page>

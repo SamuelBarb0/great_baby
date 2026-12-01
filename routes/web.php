@@ -1165,6 +1165,10 @@ Route::middleware(['web', 'auth'])->group(function () {
     Route::get('/compras/orden/{orden}/preliquidacion/pdf', [OrdenCompraPdfController::class, 'preliquidacion'])->middleware('throttle:20,1')->name('compras.orden.preliquidacion.pdf');
     Route::get('/compras/recepcion/{recepcion}/pdf', [RecepcionPdfController::class, 'pdf'])->middleware('throttle:20,1')->name('compras.recepcion.pdf');
     Route::get('/compras/importacion/{importacion}/pdf', [ImportacionPdfController::class, 'pdf'])->middleware('throttle:20,1')->name('compras.importacion.pdf');
+    // Estación de empaque (1-dic-2026): al cerrar la pestaña, el pedido abierto queda libre.
+    Route::post('/dropi/empaque/soltar', \App\Http\Controllers\Dropi\SoltarEmpaqueController::class)->middleware('throttle:60,1')->name('dropi.empaque.soltar');
+    // Ventas directas del e-commerce (1-dic-2026): la cotización o el pedido para el cliente.
+    Route::get('/dropi/venta-directa/{venta}/pdf', [\App\Http\Controllers\Dropi\VentaDirectaPdfController::class, 'pdf'])->middleware('throttle:20,1')->name('dropi.venta-directa.pdf');
 
     // Compras: sólo Aracely/Gerencia
     Route::middleware(['auth', \App\Http\Middleware\SoloAracely::class])->group(function () {

@@ -21,11 +21,14 @@ final class EstadosFinancieros
     /**
      * @return Collection<int, array{codigo: string, nombre: string, debe: float, haber: float}>
      */
-    public static function saldosPorCuenta(?string $desde, string $hasta, bool $incluirAnulados, ?FiltroEjes $ejes = null): Collection
+    public static function saldosPorCuenta(?string $desde, string $hasta, bool $incluirAnulados, ?FiltroEjes $ejes = null, bool $sinCierres = false): Collection
     {
         $filas = MovimientoContable::query()
             ->when($incluirAnulados, fn ($q) => $q->withTrashed())
             ->when($ejes, fn ($q) => $ejes->aplicar($q))
+            // El estado de resultados deja fuera el asiento de cierre (1-dic-2026):
+            // con él, un periodo ya cerrado mostraría ingresos y gastos en cero.
+            ->when($sinCierres, fn ($q) => $q->where('origen_type', '<>', \App\Modules\Contabilidad\Models\CierreContable::class))
             ->when($desde, fn ($q) => $q->where('fecha', '>=', $desde))
             ->where('fecha', '<=', $hasta)
             ->selectRaw('cuenta_puc, SUM(debe) AS debe, SUM(haber) AS haber')

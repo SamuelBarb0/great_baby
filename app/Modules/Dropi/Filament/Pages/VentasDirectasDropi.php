@@ -1,0 +1,243 @@
+<?php
+
+namespace App\Modules\Dropi\Filament\Pages;
+
+use App\Auth\Permisos;
+use App\Models\Contacto;
+use App\Models\User;
+use App\Modules\Contabilidad\Enums\DestinoFiscal;
+use App\Modules\Dropi\Actions\VentasDirectas;
+use App\Modules\Dropi\Filament\Support\PaginaTablaDropi;
+use App\Modules\Dropi\Models\Producto;
+use App\Modules\Dropi\Models\ProductoVariante;
+use App\Modules\Dropi\Models\VentaDirecta;
+use App\Support\PasoNoPermitido;
+use BackedEnum;
+use Filament\Actions\Action;
+use Filament\Forms\Components\DatePicker;
+use Filament\Forms\Components\Repeater;
+use Filament\Forms\Components\Select;
+use Filament\Forms\Components\Textarea;
+use Filament\Forms\Components\TextInput;
+use Filament\Notifications\Notification;
+use Filament\Schemas\Components\Grid;
+use Filament\Schemas\Components\Utilities\Get;
+use Filament\Schemas\Components\Utilities\Set;
+use Filament\Tables\Columns\TextColumn;
+use Filament\Tables\Filters\SelectFilter;
+use Filament\Tables\Table;
+
+/**
+ * «Ventas directas» del e-commerce (Lahida, reunión del 30-nov-2026): los
+ * clientes que no compran por Dropi. Cotización → «Aceptar» (pedido) →
+ * «Facturar y despachar». Ver Dropi\Actions\VentasDirectas.
+ */
+class VentasDirectasDropi extends PaginaTablaDropi
+{
+    protected static string|BackedEnum|null $navigationIcon = 'heroicon-o-document-currency-dollar';
+
+    protected static ?string $navigationLabel = 'Ventas directas';
+
+    protected static string|\UnitEnum|null $navigationGroup = 'Contabilidad';
+
+    protected static ?int $navigationSort = 1;
+
+    protected static ?string $title = 'Ventas directas · fuera de Dropi';
+
+    protected static ?string $slug = 'ventas-directas';
+
+    protected static function rutaEnErp(): string
+    {
+        return '/app/cartera/facturas';
+    }
+
+    protected static function puedeVer(User $u): bool
+    {
+        return Permisos::puede($u, 'facturas');
+    }
+
+    private static function puedeFacturar(): bool
+    {
+        return Permisos::puedeAccion(auth()->user(), 'facturas', 'crear');
+    }
+
+    /** El formulario de la cotización (nueva o corregida). */
+    private static function formulario(): array
+    {
+        return [
+            Grid::make(3)->schema([
+                Select::make('contacto_id')->label('Cliente')->required()->searchable()->columnSpan(2)
+                    ->getSearchResultsUsing(fn (string $s) => Contacto::query()
+                        ->where(fn ($q) => $q->where('nombre_completo', 'like', "%{$s}%")->orWhere('razon_social', 'like', "%{$s}%")->orWhere('numero_documento', 'like', "{$s}%"))
+                        ->limit(30)->get()->mapWithKeys(fn ($c) => [$c->id => trim(($c->razon_social ?: $c->nombre_completo).' · '.$c->numero_documento, ' ·')])->all())
+                    ->getOptionLabelUsing(fn ($value) => ($c = Contacto::find($value)) ? trim(($c->razon_social ?: $c->nombre_completo).' · '.$c->numero_documento, ' ·') : $value)
+                    ->helperText('Si el cliente no existe, créelo primero en Terceros.'),
+                DatePicker::make('fecha')->required()->default(now('America/Bogota')->toDateString()),
+            ]),
+            Repeater::make('items')->label('Productos')->required()->minItems(1)->maxItems(100)->defaultItems(1)
+                ->addActionLabel('Agregar producto')->columns(12)
+                ->schema([
+                    Select::make('producto_id')->label('Producto')->required()->searchable()->live()->columnSpan(5)
+                        ->getSearchResultsUsing(fn (string $s) => Producto::query()->where('activo', true)
+                            ->where(fn ($q) => $q->where('referencia', 'like', "%{$s}%")->orWhere('nombre', 'like', "%{$s}%"))
+                            ->limit(30)->get()->mapWithKeys(fn ($p) => [$p->id => "{$p->referencia} · {$p->nombre}"])->all())
+                        ->getOptionLabelUsing(fn ($value) => ($p = Producto::find($value)) ? "{$p->referencia} · {$p->nombre}" : $value)
+                        // El precio sugerido es el que se le cobra al dropshipper en Dropi.
+                        ->afterStateUpdated(function (Set $set, $state) {
+                            $p = $state ? Producto::find($state) : null;
+                            $set('variante_id', null);
+                            $set('precio_unit', $p?->precio_dropi ? (float) $p->precio_dropi : null);
+                        }),
+                    Select::make('variante_id')->label('Variante')->columnSpan(3)
+                        ->options(fn (Get $get) => ($p = Producto::find($get('producto_id'))) && $p->desglose_stock
+                            ? $p->variantes()->get()->mapWithKeys(fn (ProductoVariante $v) => [$v->id => collect([$v->color_nombre, $v->diseno_nombre, $v->talla])->filter()->implode(' · ') ?: ($v->codigo_barras ?: "#{$v->id}")])->all()
+                            : [])
+                        ->visible(fn (Get $get) => (bool) Producto::whereKey($get('producto_id'))->value('desglose_stock'))
+                        ->required(fn (Get $get) => (bool) Producto::whereKey($get('producto_id'))->value('desglose_stock'))
+                        ->live()
+                        ->afterStateUpdated(function (Set $set, $state) {
+                            $v = $state ? ProductoVariante::find($state) : null;
+                            if ($v?->precio_dropi) {
+                                $set('precio_unit', (float) $v->precio_dropi);
+                            }
+                        }),
+                    TextInput::make('cantidad')->numeric()->required()->minValue(1)->default(1)->columnSpan(1),
+                    TextInput::make('precio_unit')->label('Precio (con IVA)')->numeric()->required()->minValue(1)->prefix('$')->columnSpan(2),
+                    TextInput::make('descuento_pct')->label('Desc. %')->numeric()->minValue(0)->maxValue(100)->default(0)->columnSpan(1),
+                ]),
+            Grid::make(3)->schema([
+                Select::make('destino_fiscal')->label('¿Va a SIIGO?')->required()->live()
+                    ->options(collect(DestinoFiscal::cases())->mapWithKeys(fn ($d) => [$d->value => $d->label()])->all())
+                    ->default(DestinoFiscal::porDefecto()->value),
+                TextInput::make('motivo_destino')->label('Por qué no va a lo fiscal')->columnSpan(2)
+                    ->visible(fn (Get $get) => $get('destino_fiscal') && $get('destino_fiscal') !== DestinoFiscal::Siigo->value)
+                    ->required(fn (Get $get) => $get('destino_fiscal') && $get('destino_fiscal') !== DestinoFiscal::Siigo->value),
+                DatePicker::make('valida_hasta')->label('Cotización válida hasta'),
+                Textarea::make('observaciones')->columnSpan(2)->maxLength(1000),
+            ]),
+        ];
+    }
+
+    protected function getHeaderActions(): array
+    {
+        return [
+            Action::make('nueva')->label('Nueva cotización')->icon('heroicon-o-plus')->modalWidth('7xl')
+                ->visible(fn () => self::puedeFacturar())
+                ->schema(self::formulario())
+                ->action(function (array $data) {
+                    try {
+                        $v = VentasDirectas::guardar($data, auth()->user());
+                    } catch (PasoNoPermitido $e) {
+                        Notification::make()->title('No se guardó')->body($e->getMessage())->danger()->send();
+
+                        return;
+                    }
+                    Notification::make()->title("Cotización {$v->numero} guardada")
+                        ->body('Por $'.number_format((float) $v->total, 0, ',', '.').'. Descárguela en PDF para el cliente; cuando la acepte, «Aceptar».')
+                        ->success()->send();
+                }),
+            ...parent::getHeaderActions(),
+        ];
+    }
+
+    public function table(Table $table): Table
+    {
+        $avisar = fn (PasoNoPermitido $e) => Notification::make()->title($e->getMessage())->danger()->persistent()->send();
+
+        return $table
+            ->query(fn () => VentaDirecta::query()->with(['cliente:id,nombre_completo,razon_social', 'factura:id,numero'])->withCount('items'))
+            ->columns([
+                TextColumn::make('numero')->label('Número')->searchable()->weight('bold'),
+                TextColumn::make('fecha')->date('d/m/Y')->sortable(),
+                TextColumn::make('cliente.nombre_completo')->label('Cliente')->searchable()
+                    ->formatStateUsing(fn ($state, VentaDirecta $record) => $record->cliente?->razon_social ?: $state),
+                TextColumn::make('items_count')->label('Productos')->alignEnd(),
+                TextColumn::make('total')->money('COP')->alignEnd(),
+                TextColumn::make('estado')->badge()->formatStateUsing(fn ($state, VentaDirecta $record) => $record->etiquetaEstado())
+                    ->color(fn ($state) => match ($state) {
+                        VentaDirecta::COTIZACION => 'gray', VentaDirecta::PEDIDO => 'warning',
+                        VentaDirecta::FACTURADA => 'success', default => 'danger',
+                    }),
+                TextColumn::make('factura.numero')->label('Factura')->placeholder('—'),
+            ])
+            ->defaultSort('id', 'desc')
+            ->filters([
+                SelectFilter::make('estado')->options([VentaDirecta::COTIZACION => 'Cotización', VentaDirecta::PEDIDO => 'Pedido',
+                    VentaDirecta::FACTURADA => 'Facturada', VentaDirecta::ANULADA => 'Anulada']),
+            ])
+            ->recordActions([
+                Action::make('pdf')->label('PDF')->icon('heroicon-o-document-arrow-down')->color('gray')
+                    ->visible(fn (VentaDirecta $record) => in_array($record->estado, [VentaDirecta::COTIZACION, VentaDirecta::PEDIDO], true))
+                    ->url(fn (VentaDirecta $record) => route('dropi.venta-directa.pdf', $record), shouldOpenInNewTab: true),
+                Action::make('editar')->label('Corregir')->icon('heroicon-o-pencil-square')->color('gray')->modalWidth('7xl')
+                    ->visible(fn (VentaDirecta $record) => $record->estado === VentaDirecta::COTIZACION && self::puedeFacturar())
+                    ->fillForm(fn (VentaDirecta $record) => [
+                        'contacto_id' => $record->contacto_id, 'fecha' => $record->fecha->toDateString(),
+                        'valida_hasta' => $record->valida_hasta?->toDateString(), 'observaciones' => $record->observaciones,
+                        'destino_fiscal' => $record->destino_fiscal?->value, 'motivo_destino' => $record->motivo_destino,
+                        'items' => $record->items->map(fn ($it) => [
+                            'producto_id' => $it->producto_id, 'variante_id' => $it->variante_id, 'cantidad' => (float) $it->cantidad,
+                            'precio_unit' => (float) $it->precio_unit, 'descuento_pct' => (float) $it->descuento_pct,
+                        ])->all(),
+                    ])
+                    ->schema(self::formulario())
+                    ->action(function (VentaDirecta $record, array $data) use ($avisar) {
+                        try {
+                            VentasDirectas::guardar($data, auth()->user(), $record);
+                        } catch (PasoNoPermitido $e) {
+                            $avisar($e);
+
+                            return;
+                        }
+                        Notification::make()->title("Cotización {$record->numero} corregida")->success()->send();
+                    }),
+                Action::make('aceptar')->label('Aceptar')->icon('heroicon-o-check')->color('warning')
+                    ->visible(fn (VentaDirecta $record) => $record->estado === VentaDirecta::COTIZACION && self::puedeFacturar())
+                    ->requiresConfirmation()->modalDescription('El cliente aceptó: la cotización pasa a pedido.')
+                    ->action(function (VentaDirecta $record) use ($avisar) {
+                        try {
+                            VentasDirectas::aceptar($record);
+                        } catch (PasoNoPermitido $e) {
+                            $avisar($e);
+
+                            return;
+                        }
+                        Notification::make()->title("{$record->numero} ahora es pedido")->success()->send();
+                    }),
+                Action::make('facturar')->label('Facturar y despachar')->icon('heroicon-o-document-check')->color('success')
+                    ->visible(fn (VentaDirecta $record) => $record->estado === VentaDirecta::PEDIDO && self::puedeFacturar())
+                    ->requiresConfirmation()
+                    ->modalDescription(fn (VentaDirecta $record) => 'Se emite la factura por $'.number_format((float) $record->total, 0, ',', '.')
+                        .' y la mercancía sale del inventario con su costo. No se puede deshacer aquí: para devolver, nota crédito.')
+                    ->action(function (VentaDirecta $record) use ($avisar) {
+                        try {
+                            $v = VentasDirectas::facturar($record, auth()->user());
+                        } catch (PasoNoPermitido|\InvalidArgumentException $e) {
+                            $avisar(new PasoNoPermitido($e->getMessage()));
+
+                            return;
+                        }
+                        Notification::make()->title("Factura {$v->factura?->numero} emitida")
+                            ->body("{$v->numero} quedó facturada y la mercancía salió del inventario.")->success()->persistent()->send();
+                    }),
+                Action::make('verFactura')->label('Ver factura')->icon('heroicon-o-arrow-top-right-on-square')->color('gray')
+                    ->visible(fn (VentaDirecta $record) => (bool) $record->factura_venta_id)
+                    ->url(fn (VentaDirecta $record) => "/app/cartera/facturas/{$record->factura_venta_id}", shouldOpenInNewTab: true),
+                Action::make('anular')->label('Anular')->icon('heroicon-o-x-circle')->color('danger')
+                    ->visible(fn (VentaDirecta $record) => in_array($record->estado, [VentaDirecta::COTIZACION, VentaDirecta::PEDIDO], true) && self::puedeFacturar())
+                    ->requiresConfirmation()
+                    ->action(function (VentaDirecta $record) use ($avisar) {
+                        try {
+                            VentasDirectas::anular($record);
+                        } catch (PasoNoPermitido $e) {
+                            $avisar($e);
+
+                            return;
+                        }
+                        Notification::make()->title("{$record->numero} anulada")->success()->send();
+                    }),
+            ])
+            ->emptyStateHeading('Todavía no hay ventas directas')
+            ->emptyStateDescription('Para los clientes que no compran por Dropi: «Nueva cotización».');
+    }
+}

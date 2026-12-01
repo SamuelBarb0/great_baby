@@ -43,7 +43,8 @@ class ContabilidadDropi
         $ejes = FiltroEjes::de(LineaNegocio::Dropi->value, 'todas');
 
         // ---- Estado de resultados del mes (misma composición que contabilidad) ----
-        $saldosMes = EstadosFinancieros::saldosPorCuenta($inicio->toDateString(), $fin->toDateString(), false, $ejes);
+        // Sin el asiento de cierre, para que el mes cerrado no salga en cero.
+        $saldosMes = EstadosFinancieros::saldosPorCuenta($inicio->toDateString(), $fin->toDateString(), false, $ejes, sinCierres: true);
         $ingresos = EstadosFinancieros::agruparClase($saldosMes, '4', 'credito');
         $costoVentas = EstadosFinancieros::agruparClase($saldosMes, '6', 'debito');
         $gastos = EstadosFinancieros::agruparClase($saldosMes, '5', 'debito');

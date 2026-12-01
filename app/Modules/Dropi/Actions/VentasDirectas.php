@@ -1,0 +1,281 @@
+<?php
+
+namespace App\Modules\Dropi\Actions;
+
+use App\Models\User;
+use App\Modules\Cartera\Actions\CrearFacturaManual;
+use App\Modules\Cartera\Models\MovimientoContable;
+use App\Modules\Contabilidad\Enums\DestinoFiscal;
+use App\Modules\Contabilidad\Enums\LineaNegocio;
+use App\Modules\Dropi\Enums\CategoriaUbicacion;
+use App\Modules\Dropi\Models\InventarioMovimiento;
+use App\Modules\Dropi\Models\InventarioUbicacion;
+use App\Modules\Dropi\Models\Producto;
+use App\Modules\Dropi\Models\ProductoVariante;
+use App\Modules\Dropi\Models\VentaDirecta;
+use App\Modules\Dropi\Support\CuentasDropi;
+use App\Modules\Inventario\Support\BodegaDeSalida;
+use App\Modules\Inventario\Support\CostoPromedio;
+use App\Support\PasoNoPermitido;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * Ventas directas del e-commerce (Lahida, reunión del 30-nov-2026): la
+ * cotización, el pedido y la factura de los clientes que no compran por Dropi,
+ * desde el panel de Dropi.
+ *
+ *   guardar()  — crea o corrige la cotización (precios con IVA, como Dropi).
+ *   aceptar()  — la cotización pasa a pedido.
+ *   facturar() — en UNA transacción: la factura (CrearFacturaManual, línea
+ *                Dropi, con su destino fiscal) y la salida del inventario con
+ *                su costo promedio y el asiento de costo de ventas con las
+ *                cuentas de Dropi. O sale todo o no sale nada: ni factura sin
+ *                salida ni salida sin factura.
+ *   anular()   — una cotización o un pedido que no se va a facturar.
+ *
+ * No toca el flujo B2B de Great Baby (cartera, rutas, vendedores, comisiones).
+ */
+final class VentasDirectas
+{
+    public const REFERENCIA = 'dropi_venta_directa';
+
+    /**
+     * @param  array{contacto_id:int, fecha?:?string, valida_hasta?:?string, observaciones?:?string,
+     *     destino_fiscal?:?string, motivo_destino?:?string,
+     *     items: list<array{producto_id:int, variante_id?:?int, descripcion?:?string, cantidad:float, precio_unit:float, descuento_pct?:?float}>}  $datos
+     */
+    public static function guardar(array $datos, User $quien, ?VentaDirecta $venta = null): VentaDirecta
+    {
+        if ($venta && $venta->estado !== VentaDirecta::COTIZACION) {
+            throw new PasoNoPermitido('Sólo se corrige una cotización: este documento ya es '.mb_strtolower($venta->etiquetaEstado()).'.');
+        }
+        $items = array_values(array_filter($datos['items'] ?? [], fn ($i) => (float) ($i['cantidad'] ?? 0) > 0 && ! empty($i['producto_id'])));
+        if (! $items) {
+            throw new PasoNoPermitido('La cotización necesita al menos un producto con cantidad.');
+        }
+        foreach ($items as $i) {
+            $p = Producto::find((int) $i['producto_id']);
+            if (! $p) {
+                throw new PasoNoPermitido('Un producto de la cotización ya no existe.');
+            }
+            if ($p->desglose_stock && empty($i['variante_id'])) {
+                throw new PasoNoPermitido("{$p->referencia} se maneja por variantes: escoja cuál (color, talla).");
+            }
+            if (! empty($i['variante_id']) && (int) ProductoVariante::whereKey((int) $i['variante_id'])->value('producto_id') !== $p->id) {
+                throw new PasoNoPermitido("La variante escogida no es de {$p->referencia}.");
+            }
+            if ((float) ($i['precio_unit'] ?? 0) <= 0) {
+                throw new PasoNoPermitido("{$p->referencia} no tiene precio.");
+            }
+        }
+        $destino = DestinoFiscal::tryFrom((string) ($datos['destino_fiscal'] ?? '')) ?? DestinoFiscal::porDefecto();
+        if ($destino !== DestinoFiscal::Siigo && trim((string) ($datos['motivo_destino'] ?? '')) === '') {
+            throw new PasoNoPermitido('Para que la venta no vaya a lo fiscal hay que escribir por qué.');
+        }
+
+        return DB::transaction(function () use ($datos, $quien, $venta, $items, $destino) {
+            $venta ??= new VentaDirecta(['numero' => self::siguienteNumero(), 'estado' => VentaDirecta::COTIZACION, 'user_id' => $quien->id]);
+            $venta->fill([
+                'contacto_id' => (int) $datos['contacto_id'],
+                'fecha' => $datos['fecha'] ?? now('America/Bogota')->toDateString(),
+                'valida_hasta' => $datos['valida_hasta'] ?? null,
+                'observaciones' => $datos['observaciones'] ?? null,
+                'destino_fiscal' => $destino,
+                'motivo_destino' => $destino === DestinoFiscal::Siigo ? null : trim((string) $datos['motivo_destino']),
+            ])->save();
+
+            $venta->items()->delete();
+            foreach ($items as $i) {
+                $p = Producto::find((int) $i['producto_id']);
+                $v = ! empty($i['variante_id']) ? ProductoVariante::find((int) $i['variante_id']) : null;
+                $venta->items()->create([
+                    'producto_id' => $p->id,
+                    'variante_id' => $v?->id,
+                    'descripcion' => mb_substr(trim((string) ($i['descripcion'] ?? '')) ?: trim($p->nombre.($v ? ' · '.collect([$v->color_nombre, $v->diseno_nombre, $v->talla])->filter()->implode(' · ') : '')), 0, 255),
+                    'cantidad' => round((float) $i['cantidad'], 3),
+                    'precio_unit' => round((float) $i['precio_unit'], 2),
+                    'descuento_pct' => min(100, max(0, (float) ($i['descuento_pct'] ?? 0))),
+                ]);
+            }
+            $venta->update(['total' => round($venta->items()->get()->sum(fn ($it) => $it->total()), 2)]);
+
+            return $venta->refresh();
+        });
+    }
+
+    public static function aceptar(VentaDirecta $venta): VentaDirecta
+    {
+        if ($venta->estado !== VentaDirecta::COTIZACION) {
+            throw new PasoNoPermitido('Sólo una cotización se convierte en pedido.');
+        }
+        $venta->update(['estado' => VentaDirecta::PEDIDO, 'aceptada_at' => now()]);
+
+        return $venta;
+    }
+
+    public static function anular(VentaDirecta $venta): VentaDirecta
+    {
+        if (! in_array($venta->estado, [VentaDirecta::COTIZACION, VentaDirecta::PEDIDO], true)) {
+            throw new PasoNoPermitido('Una venta facturada no se anula aquí: se hace la nota crédito de su factura.');
+        }
+        $venta->update(['estado' => VentaDirecta::ANULADA]);
+
+        return $venta;
+    }
+
+    /**
+     * Factura el pedido y lo saca del inventario con su costo.
+     *
+     * Sale de las bodegas de venta (la de más saldo), primero de sus estantes,
+     * igual que el empaque de Dropi. Sin saldo suficiente no factura nada.
+     */
+    public static function facturar(VentaDirecta $venta, User $quien): VentaDirecta
+    {
+        if ($venta->estado !== VentaDirecta::PEDIDO) {
+            throw new PasoNoPermitido($venta->estado === VentaDirecta::COTIZACION
+                ? 'Primero hay que aceptar la cotización (pasarla a pedido).'
+                : 'Esta venta ya está '.mb_strtolower($venta->etiquetaEstado()).'.');
+        }
+
+        return DB::transaction(function () use ($venta, $quien) {
+            $venta = VentaDirecta::whereKey($venta->id)->lockForUpdate()->firstOrFail();
+            if ($venta->estado !== VentaDirecta::PEDIDO) {
+                throw new PasoNoPermitido('Esta venta ya cambió de estado: recargue la página.');
+            }
+            $venta->load('items.producto.impuesto', 'items.variante');
+
+            // ---- De dónde sale cada sujeto y si alcanza ----
+            $porSujeto = [];
+            foreach ($venta->items as $it) {
+                $clave = CostoPromedio::clave($it->variante_id, $it->variante_id ? null : $it->producto_id);
+                $porSujeto[$clave] ??= ['variante_id' => $it->variante_id, 'producto_id' => $it->variante_id ? null : $it->producto_id, 'cantidad' => 0, 'item' => $it];
+                $porSujeto[$clave]['cantidad'] += (int) ceil((float) $it->cantidad);
+            }
+            $sujetos = array_map(fn ($s) => ['variante_id' => $s['variante_id'], 'producto_id' => $s['producto_id']], array_values($porSujeto));
+            $bodegas = BodegaDeSalida::resolver($sujetos, null, [CategoriaUbicacion::Venta->value]);
+
+            $faltan = [];
+            foreach ($porSujeto as $clave => $s) {
+                $saldo = isset($bodegas[$clave]) ? self::saldo($s, InventarioUbicacion::laSedeYSusPosiciones($bodegas[$clave])) : 0;
+                if ($saldo < $s['cantidad']) {
+                    $faltan[] = "{$s['item']->descripcion}: pide {$s['cantidad']}, hay ".max(0, $saldo);
+                }
+            }
+            if ($faltan) {
+                throw new PasoNoPermitido('No alcanza el inventario: '.implode(' · ', $faltan).'.');
+            }
+
+            // ---- La factura ----
+            $factura = CrearFacturaManual::run([
+                'contacto_id' => $venta->contacto_id,
+                'fecha_emision' => now('America/Bogota')->toDateString(),
+                'linea_negocio' => LineaNegocio::Dropi->value,
+                'destino_fiscal' => $venta->destino_fiscal?->value,
+                'motivo_destino' => $venta->motivo_destino,
+                'observaciones' => trim("Venta directa {$venta->numero}. ".($venta->observaciones ?? '')),
+                'items' => $venta->items->map(function ($it) {
+                    $iva = (float) ($it->producto?->impuesto?->porcentaje ?? 0);
+
+                    return [
+                        'producto_id' => $it->producto_id,
+                        'descripcion' => $it->descripcion,
+                        'cantidad' => (float) $it->cantidad,
+                        // El precio va con IVA (como en Dropi): la factura lleva la base.
+                        'precio_unit' => round((float) $it->precio_unit / (1 + $iva / 100), 2),
+                        'descuento_pct' => (float) $it->descuento_pct,
+                        'impuesto_pct' => $iva,
+                    ];
+                })->all(),
+            ], $quien->id);
+
+            // ---- La salida del inventario y su costo ----
+            $asiento = [];
+            foreach ($porSujeto as $clave => $s) {
+                $sede = $bodegas[$clave];
+                $ubicaciones = InventarioUbicacion::laSedeYSusPosiciones($sede);
+                $costo = (float) (CostoPromedio::porUbicaciones([['variante_id' => $s['variante_id'], 'producto_id' => $s['producto_id']]], $ubicaciones)[$clave] ?? 0);
+                foreach (self::repartir($s, $ubicaciones, $sede) as $ubi => $cuanto) {
+                    InventarioMovimiento::create([
+                        'variante_id' => $s['variante_id'],
+                        'producto_id' => $s['item']->producto_id,
+                        'ubicacion_id' => $ubi,
+                        'tipo' => 'egreso',
+                        'cantidad' => -$cuanto,
+                        'costo_unit' => $costo > 0 ? $costo : null,
+                        'referencia_tipo' => self::REFERENCIA,
+                        'referencia_id' => $venta->id,
+                        'user_id' => $quien->id,
+                        'notas' => "Venta directa {$venta->numero} · factura {$factura->numero}",
+                    ]);
+                }
+                if ($costo > 0) {
+                    $asiento[] = ['producto' => $s['item']->producto, 'valor' => round($costo * $s['cantidad'], 2)];
+                }
+            }
+
+            $lineas = [];
+            $fecha = now('America/Bogota')->toDateString();
+            foreach ($asiento as $a) {
+                $base = ['fecha' => $fecha, 'origen_type' => VentaDirecta::class, 'origen_id' => $venta->id,
+                    'linea_negocio' => LineaNegocio::Dropi, 'user_id' => $quien->id];
+                $ref = $a['producto']?->referencia ?? '';
+                $lineas[] = $base + ['cuenta_puc' => CuentasDropi::costo($a['producto']), 'debe' => $a['valor'], 'haber' => 0,
+                    'descripcion' => "Costo de venta {$ref} · venta directa {$venta->numero}"];
+                $lineas[] = $base + ['cuenta_puc' => CuentasDropi::inventario($a['producto']), 'debe' => 0, 'haber' => $a['valor'],
+                    'descripcion' => "Salida inventario {$ref} · venta directa {$venta->numero}"];
+            }
+            MovimientoContable::registrarAsientoAtomico($lineas);
+
+            $venta->update(['estado' => VentaDirecta::FACTURADA, 'factura_venta_id' => $factura->id, 'facturada_at' => now()]);
+
+            return $venta->refresh();
+        });
+    }
+
+    private static function saldo(array $s, array $ubicaciones): int
+    {
+        $q = InventarioMovimiento::query()->whereIn('ubicacion_id', $ubicaciones);
+        $s['variante_id'] ? $q->where('variante_id', $s['variante_id']) : $q->where('producto_id', $s['producto_id'])->whereNull('variante_id');
+
+        return (int) $q->lockForUpdate()->get(['cantidad'])->sum('cantidad');
+    }
+
+    /**
+     * Cuánto sale de cada ubicación: primero los estantes con más saldo y la
+     * sede de última (la misma regla del empaque de Dropi y del despacho B2B).
+     *
+     * @return array<int, int>
+     */
+    private static function repartir(array $s, array $ubicaciones, int $sede): array
+    {
+        $q = InventarioMovimiento::query()->whereIn('ubicacion_id', $ubicaciones);
+        $s['variante_id'] ? $q->where('variante_id', $s['variante_id']) : $q->where('producto_id', $s['producto_id'])->whereNull('variante_id');
+        $saldos = $q->groupBy('ubicacion_id')->selectRaw('ubicacion_id, SUM(cantidad) AS saldo')->pluck('saldo', 'ubicacion_id');
+
+        $orden = collect($ubicaciones)->filter(fn ($u) => $u !== $sede && (int) ($saldos[$u] ?? 0) > 0)
+            ->sortByDesc(fn ($u) => (int) $saldos[$u])->push($sede)->values();
+        $reparto = [];
+        $falta = $s['cantidad'];
+        foreach ($orden as $u) {
+            if ($falta <= 0) {
+                break;
+            }
+            $toma = $u === $sede ? $falta : min($falta, (int) ($saldos[$u] ?? 0));
+            if ($toma > 0) {
+                $reparto[$u] = ($reparto[$u] ?? 0) + $toma;
+                $falta -= $toma;
+            }
+        }
+
+        return $reparto;
+    }
+
+    private static function siguienteNumero(): string
+    {
+        $anio = now('America/Bogota')->year;
+        $ultimo = VentaDirecta::where('numero', 'like', "VD-{$anio}-%")->lockForUpdate()->orderByDesc('numero')->value('numero');
+        $n = $ultimo ? ((int) substr($ultimo, -6)) + 1 : 1;
+
+        return sprintf('VD-%d-%06d', $anio, $n);
+    }
+}

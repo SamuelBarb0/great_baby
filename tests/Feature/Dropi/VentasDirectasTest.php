@@ -1,0 +1,134 @@
+<?php
+
+/**
+ * Ventas directas del e-commerce (Lahida, reunión del 30-nov-2026): los
+ * clientes que no compran por Dropi, con cotización → pedido → factura, y la
+ * mercancía que sale del inventario con su costo.
+ */
+
+use App\Auth\Permisos;
+use App\Models\Contacto;
+use App\Models\User;
+use App\Modules\Cartera\Models\FacturaVenta;
+use App\Modules\Cartera\Models\MovimientoContable;
+use App\Modules\Contabilidad\Enums\DestinoFiscal;
+use App\Modules\Contabilidad\Enums\LineaNegocio;
+use App\Modules\Dropi\Actions\VentasDirectas;
+use App\Modules\Dropi\Filament\Pages\VentasDirectasDropi;
+use App\Modules\Dropi\Models\InventarioMovimiento;
+use App\Modules\Dropi\Models\InventarioUbicacion;
+use App\Modules\Dropi\Models\Producto;
+use App\Modules\Dropi\Models\ProductoVariante;
+use App\Modules\Dropi\Models\VentaDirecta;
+use App\Support\PasoNoPermitido;
+use Filament\Facades\Filament;
+use Livewire\Livewire;
+use Spatie\Permission\Models\Role;
+
+beforeEach(function () {
+    Illuminate\Support\Facades\Queue::fake();
+    $this->user = User::factory()->create();
+    $this->cliente = Contacto::create(['numero_documento' => '91234567', 'nombre_completo' => 'Don Jorge', 'es_cliente' => true, 'ciudad' => 'Bucaramanga']);
+    $this->bodega = InventarioUbicacion::create(['codigo' => 'BOD-VD', 'nombre' => 'Bodega venta', 'activa' => true, 'categoria' => 'venta']);
+    $this->producto = Producto::create(['referencia' => 'CUBO-1', 'nombre' => 'Cubo sensorial', 'activo' => true, 'desglose_stock' => false]);
+    $this->producto->forceFill(['precio_dropi' => 20000])->save();
+    InventarioMovimiento::create(['producto_id' => $this->producto->id, 'ubicacion_id' => $this->bodega->id,
+        'tipo' => 'entrada_compra', 'cantidad' => 10, 'costo_unit' => 8000]);
+});
+
+function vdCotizacion(array $items, array $extra = []): VentaDirecta
+{
+    return VentasDirectas::guardar($extra + [
+        'contacto_id' => test()->cliente->id,
+        'destino_fiscal' => DestinoFiscal::Interno->value,
+        'motivo_destino' => 'Venta a empleado, no se declara',
+        'items' => $items,
+    ], test()->user);
+}
+
+function vdSaldo(int $productoId): int
+{
+    return (int) InventarioMovimiento::where('producto_id', $productoId)->whereNull('variante_id')->sum('cantidad');
+}
+
+it('cotización → pedido → factura: sale del inventario con su costo y con las cuentas de Dropi', function () {
+    $v = vdCotizacion([['producto_id' => $this->producto->id, 'cantidad' => 2, 'precio_unit' => 20000]]);
+    expect($v->numero)->toBe('VD-'.now('America/Bogota')->year.'-000001')
+        ->and($v->estado)->toBe(VentaDirecta::COTIZACION)
+        ->and((float) $v->total)->toBe(40000.0)
+        ->and($v->items->first()->descripcion)->toBe('Cubo sensorial');
+
+    expect(fn () => VentasDirectas::facturar($v, $this->user))->toThrow(PasoNoPermitido::class, 'aceptar la cotización');
+
+    VentasDirectas::aceptar($v);
+    $v = VentasDirectas::facturar($v->refresh(), $this->user);
+
+    $f = FacturaVenta::findOrFail($v->factura_venta_id);
+    expect($v->estado)->toBe(VentaDirecta::FACTURADA)
+        ->and($f->linea_negocio)->toBe(LineaNegocio::Dropi)
+        ->and($f->destino_fiscal)->toBe(DestinoFiscal::Interno)
+        ->and((float) $f->total)->toBe(40000.0)
+        ->and(vdSaldo($this->producto->id))->toBe(8);
+
+    $egreso = InventarioMovimiento::where('referencia_tipo', VentasDirectas::REFERENCIA)->where('referencia_id', $v->id)->sole();
+    expect((int) $egreso->cantidad)->toBe(-2)->and((float) $egreso->costo_unit)->toBe(8000.0);
+
+    $costo = MovimientoContable::where('origen_type', VentaDirecta::class)->where('origen_id', $v->id)->get();
+    expect((float) $costo->sum('debe'))->toBe(16000.0)
+        ->and($costo->firstWhere('debe', '>', 0)->cuenta_puc)->toBe((string) setting('contable.cta_dropi_costo_default'))
+        ->and($costo->first()->linea_negocio)->toBe(LineaNegocio::Dropi);
+
+    // Facturada no se anula ni se factura de nuevo.
+    expect(fn () => VentasDirectas::anular($v))->toThrow(PasoNoPermitido::class, 'nota crédito')
+        ->and(fn () => VentasDirectas::facturar($v, $this->user))->toThrow(PasoNoPermitido::class);
+});
+
+it('sin inventario suficiente no factura nada', function () {
+    $v = VentasDirectas::aceptar(vdCotizacion([['producto_id' => $this->producto->id, 'cantidad' => 15, 'precio_unit' => 20000]]));
+
+    expect(fn () => VentasDirectas::facturar($v, $this->user))->toThrow(PasoNoPermitido::class, 'pide 15, hay 10');
+    expect($v->refresh()->estado)->toBe(VentaDirecta::PEDIDO)
+        ->and(FacturaVenta::count())->toBe(0)
+        ->and(vdSaldo($this->producto->id))->toBe(10);
+});
+
+it('pide la variante en los productos por variante y el motivo si no va a SIIGO', function () {
+    $porColor = Producto::create(['referencia' => 'CHUPO-1', 'nombre' => 'Chupo', 'activo' => true, 'desglose_stock' => true]);
+    $azul = ProductoVariante::create(['producto_id' => $porColor->id, 'color_codigo' => 'AZU', 'color_nombre' => 'Azul', 'codigo_barras' => '7700000000701']);
+
+    expect(fn () => vdCotizacion([['producto_id' => $porColor->id, 'cantidad' => 1, 'precio_unit' => 5000]]))
+        ->toThrow(PasoNoPermitido::class, 'se maneja por variantes');
+    expect(fn () => vdCotizacion([['producto_id' => $this->producto->id, 'cantidad' => 1, 'precio_unit' => 5000]], ['motivo_destino' => '']))
+        ->toThrow(PasoNoPermitido::class, 'por qué');
+
+    $v = vdCotizacion([['producto_id' => $porColor->id, 'variante_id' => $azul->id, 'cantidad' => 1, 'precio_unit' => 5000, 'descuento_pct' => 10]]);
+    expect($v->items->first()->descripcion)->toBe('Chupo · Azul')->and((float) $v->total)->toBe(4500.0);
+
+    // Corregir sólo mientras es cotización.
+    VentasDirectas::aceptar($v);
+    expect(fn () => VentasDirectas::guardar(['contacto_id' => $this->cliente->id, 'items' => []], $this->user, $v->refresh()))
+        ->toThrow(PasoNoPermitido::class, 'Sólo se corrige una cotización');
+});
+
+it('la pantalla se abre con permiso de facturas y el PDF sale', function () {
+    $this->seed(Database\Seeders\PermisosSeeder::class);
+    $rol = Role::firstOrCreate(['name' => 'Contador', 'guard_name' => 'web']);
+    $rol->syncPermissions(collect(Permisos::MATRIZ)->filter(fn ($roles) => in_array('Contador', $roles, true))
+        ->keys()->flatMap(fn ($s) => Permisos::permisosDe($s))->all());
+    $this->user->assignRole($rol);
+    $this->actingAs($this->user);
+    Filament::setCurrentPanel('admin');
+
+    $v = vdCotizacion([['producto_id' => $this->producto->id, 'cantidad' => 3, 'precio_unit' => 20000]]);
+    Livewire::test(VentasDirectasDropi::class)
+        ->assertCanSeeTableRecords([$v])
+        ->callTableAction('aceptar', $v)->assertHasNoTableActionErrors()
+        ->callTableAction('facturar', $v)->assertHasNoTableActionErrors();
+    expect($v->refresh()->estado)->toBe(VentaDirecta::FACTURADA);
+
+    $otra = vdCotizacion([['producto_id' => $this->producto->id, 'cantidad' => 1, 'precio_unit' => 20000]]);
+    $this->get(route('dropi.venta-directa.pdf', $otra))->assertOk()->assertHeader('content-type', 'application/pdf');
+
+    $this->actingAs(User::factory()->create());
+    expect(VentasDirectasDropi::canAccess())->toBeFalse();
+});

@@ -39,12 +39,17 @@ class AsientosManualesController extends Controller implements HasMiddleware
         }
         if ($estado = $r->query('estado')) $q->where('estado', $estado);
         if ($r->boolean('sin_siigo')) $q->whereNull('siigo_journal_id');
+        // Por empresa (1-dic-2026); quien sólo ve una empresa ve ésa.
+        $linea = $r->user()?->lineaRestringida()
+            ?? \App\Modules\Contabilidad\Enums\LineaNegocio::tryFrom((string) $r->query('linea', ''));
+        if ($linea) $q->where('linea_negocio', $linea->value);
 
         return Inertia::render('Contabilidad/AsientosManuales', [
             'filtros' => [
                 'q' => $r->query('q', ''),
                 'estado' => $estado,
                 'sin_siigo' => $r->boolean('sin_siigo'),
+                'linea' => $linea?->value,
             ],
             /*
              * Quién puede aprobar CADA asiento.

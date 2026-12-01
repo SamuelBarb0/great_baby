@@ -180,6 +180,13 @@ it('la estación da los pedidos de los dos últimos cortes generados: los de cor
         ->and($cola->contar())->toBe(2)
         ->and($cola->siguienteCon($this->empacador->id, null, Producto::where('referencia', 'ER-VOL')->value('id'))?->id)->toBe($deHoy1->id);
 
+    // 1-dic-2026: el corte más nuevo va primero aunque el viejo se haya impreso
+    //   antes (su posición en la pila es menor): al abrir un corte se empieza con él.
+    DropiPedido::whereKey($deHoy1->id)->update(['orden_empaque' => 10]);
+    DropiPedido::whereKey($deHoy2->id)->update(['orden_empaque' => 20]);
+    expect($cola->pedidos()->pluck('id')->all())->toBe([$deHoy2->id, $deHoy1->id])
+        ->and($cola->siguiente($this->empacador->id)?->id)->toBe($deHoy2->id);
+
     // «Siguiente pedido» abre el primero de esa cola, nunca el del corte anterior.
     $primero = $cola->pedidos()->first()->id;
     $this->actingAs($this->empacador);
@@ -563,6 +570,12 @@ it('la búsqueda del corte dice si un pedido está empacado, por empacar o empac
     $panel->set('buscar', 'ER-SB2')->assertSee(['📦 Empacando', $this->empacador->name]);
     $panel->set('buscar', 'ER-SB3')->assertSee(['⏳ Por empacar', '#2 en la fila']);
     $panel->set('buscar', 'NO-EXISTE')->assertSee('Ningún pedido con «NO-EXISTE»');
+
+    // 1-dic-2026: lo que se encuentra por empacar trae «Empacar →» en el resultado
+    //   (antes sólo decía dónde estaba); lo empacado, no.
+    $resultado = fn (string $html) => \Illuminate\Support\Str::between($html, 'role="status"', '</div>'."\n".'    </div>');
+    expect($resultado($panel->set('buscar', 'ER-SB3')->html()))->toContain("pedidoId: {$falta2->id}")->toContain('Empacar →');
+    expect($resultado($panel->set('buscar', 'ER-SB1')->html()))->not->toContain("pedidoId: {$listo->id}");
 });
 
 it('escanear una guía ya empacada dice cuándo y quién, y deja reimprimir su guía (27-nov-2026)', function () {
@@ -754,4 +767,32 @@ it('escoger un producto con un pedido abierto que no lo lleva cambia a uno que s
         ->assertSet('pedidoActivoId', $volante->id);
 
     expect(EmpaqueRegistro::where('pedido_id', $tapete->id)->where('estado', 'en_curso')->exists())->toBeFalse();
+});
+
+it('al cerrar la pestaña el pedido abierto queda libre, y nadie suelta el de otro (1-dic-2026)', function () {
+    $p = erPedido('ER-CT1', 'ER-VOL', '2026-11-24 08:00');
+
+    $this->actingAs($this->empacador);
+    Livewire::test(EstacionEmpaque::class)
+        ->set('codigo', 'ER-CT1')->call('escanear')
+        ->set('codigo', 'ER-VOL')->call('escanear')
+        // La vista lleva el aviso que el navegador manda al cerrar.
+        ->assertSeeHtml(route('dropi.empaque.soltar'));
+    $abierto = fn () => EmpaqueRegistro::where('pedido_id', $p->id)->where('estado', 'en_curso')->count();
+    expect($abierto())->toBe(1)
+        ->and((int) \App\Modules\Dropi\Models\DropiPedidoItem::where('pedido_id', $p->id)->sum('cantidad_pickeada'))->toBe(1);
+
+    // Otro usuario no puede soltar el pedido de quien lo empaca.
+    $this->actingAs($this->otro)->post(route('dropi.empaque.soltar'), ['pedido_id' => $p->id])->assertNoContent();
+    expect($abierto())->toBe(1);
+
+    // El aviso de quien lo tenía, al cerrar la pestaña: queda libre y lo escaneado en cero.
+    $this->actingAs($this->empacador)->post(route('dropi.empaque.soltar'), ['pedido_id' => $p->id])->assertNoContent();
+    expect($abierto())->toBe(0)
+        ->and(EmpaqueRegistro::where('pedido_id', $p->id)->value('estado')->value)->toBe('anulado')
+        ->and((int) \App\Modules\Dropi\Models\DropiPedidoItem::where('pedido_id', $p->id)->sum('cantidad_pickeada'))->toBe(0);
+
+    // Otro empacador ya lo puede abrir.
+    $this->actingAs($this->otro);
+    Livewire::test(EstacionEmpaque::class)->set('codigo', 'ER-CT1')->call('escanear')->assertSet('pedidoActivoId', $p->id);
 });

@@ -340,15 +340,7 @@ class EstacionEmpaque extends Page
      */
     private function soltarPedidoActivo(): void
     {
-        $pedidoId = $this->pedidoActivoId;
-        DB::transaction(function () use ($pedidoId) {
-            $soltados = EmpaqueRegistro::where('pedido_id', $pedidoId)->where('estado', 'en_curso')->where('operario_id', auth()->id())
-                ->update(['estado' => 'anulado', 'fin_at' => now()]);
-            if ($soltados > 0) {
-                \App\Modules\Dropi\Models\DropiPedidoItem::where('pedido_id', $pedidoId)
-                    ->update(['cantidad_pickeada' => 0, 'pickeado_at' => null, 'pickeado_por' => null]);
-            }
-        });
+        EmpaqueRegistro::soltar((int) $this->pedidoActivoId, (int) auth()->id());
         $this->pedidoActivoId = null;
         $this->ultimoResultado = null;
         $this->registroCache = null;

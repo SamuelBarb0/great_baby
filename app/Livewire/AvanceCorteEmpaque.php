@@ -170,12 +170,16 @@ class AvanceCorteEmpaque extends Component
             };
 
             return [
+                'id' => $p->id,
                 'guia' => (string) $p->guia,
                 'orden' => (string) $p->dropi_orden_id,
                 'cliente' => (string) $p->cliente_nombre,
                 'estado' => $estado,
                 'detalle' => implode(' · ', array_filter([$detalle, $p->corte?->etiqueta()])),
                 'tono' => $tono,
+                // 1-dic-2026: lo que se encuentra por empacar se abre desde aquí,
+                //   igual que en las listas del corte (antes sólo decía dónde estaba).
+                'empacable' => $tono === 'pendiente',
             ];
         });
     }

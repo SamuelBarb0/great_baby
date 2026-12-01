@@ -44,7 +44,8 @@ const hrefExport = computed(() => {
         <div>
             <label class="text-xs font-semibold text-surface-500">Línea de negocio</label>
             <select :value="linea" @change="emit('update:linea', $event.target.value)" class="input mt-1">
-                <option value="todas">Consolidado (Great Baby + Dropi)</option>
+                <!-- Quien sólo ve una empresa no tiene consolidado (1-dic-2026). -->
+                <option v-if="! opciones.restringida" value="todas">Consolidado (Great Baby + Dropi)</option>
                 <option v-for="l in opciones.lineas" :key="l.valor" :value="l.valor">{{ l.label }}</option>
             </select>
         </div>

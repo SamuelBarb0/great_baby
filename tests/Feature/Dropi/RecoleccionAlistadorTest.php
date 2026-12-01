@@ -480,7 +480,7 @@ it('la recolección va de mayor a menor cantidad con los colores de un estilo se
     $this->get(route('dropi.recoleccion.pdf', [$corte, 'orden' => 'ruta']))->assertOk();
 });
 
-it('la vista del alistador guía por pasos: recoger, al 100 % pasar a empacar, quitar el chulito pide confirmar (27-nov-2026)', function () {
+it('la vista del alistador guía por pasos: recoger, al 100 % pasar a empacar, el chulito se pone y se quita sin preguntar (1-dic-2026)', function () {
     pedidoEnCorte('G-81', [['SKU-899', 2]]);
     $this->actingAs($this->aracely);
 
@@ -492,7 +492,8 @@ it('la vista del alistador guía por pasos: recoger, al 100 % pasar a empacar, q
     $vista->call('marcarRecogido', 'SKU-899')
         ->assertSeeText('1 de 1 referencias recogidas')
         ->assertSee('✔ Todo recogido')->assertSee('Pasar a Empacar pedidos')
-        ->assertSeeHtml('wire:confirm="¿Quitar el chulito de Volante?');
+        // 1-dic-2026 (Samuel): sin el recuadro de confirmar, ni al marcar ni al quitar.
+        ->assertDontSeeHtml('wire:confirm');
 
     $vista->call('cambiarModo', 'empaque')->assertSee('Abrir Estación de Empaque')
         ->assertSeeHtml(\App\Modules\Dropi\Filament\Pages\EstacionEmpaque::getUrl());

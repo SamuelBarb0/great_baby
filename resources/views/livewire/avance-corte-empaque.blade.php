@@ -31,6 +31,12 @@
                     @if($r['detalle'] !== '')
                         <div style="font-size:.85rem;color:{{ $tonos[$r['tono']]['fg'] }};">{{ $r['detalle'] }}</div>
                     @endif
+                    @if($r['empacable'])
+                        <button type="button" wire:click="$dispatch('empaque-abrir-pedido', { pedidoId: {{ $r['id'] }} })"
+                                style="margin-top:.35rem;min-height:40px;padding:.35rem .8rem;border-radius:.5rem;border:none;background:#d97706;color:#111827;font-weight:800;cursor:pointer;">
+                            Empacar →
+                        </button>
+                    @endif
                 </div>
             @empty
                 <div style="font-size:.95rem;color:#cbd5e1;padding:.25rem;">Ningún pedido con «{{ $buscar }}».</div>

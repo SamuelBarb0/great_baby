@@ -51,6 +51,8 @@ final class OrigenContable
         'wallet_dropi' => [DropiWalletMovimiento::class, 'Movimiento wallet Dropi', false, null],
         'devolucion_dropi' => [DropiDevolucion::class, 'Devolución Dropi', false, null],
         'corte_dropi' => [DropiCorte::class, 'Corte Dropi', false, null],
+        'cierre_contable' => [\App\Modules\Contabilidad\Models\CierreContable::class, 'Cierre contable', false, null],
+        'venta_directa_dropi' => [\App\Modules\Dropi\Models\VentaDirecta::class, 'Venta directa (costo)', false, null],
     ];
 
     public static function clave(?string $fqcn): ?string
@@ -137,6 +139,8 @@ final class OrigenContable
             'devolucion_dropi' => $o->pedido?->guia ? "Guía {$o->pedido->guia} · {$o->destino_inventario}" : null,
             'asiento_manual' => $o->glosa ?? null,
             'devolucion_proveedor' => $o->motivo ?? null,
+            'cierre_contable' => $o->periodo().' · '.((float) $o->resultado >= 0 ? 'utilidad' : 'pérdida')
+                .' $'.number_format(abs((float) $o->resultado), 0, ',', '.'),
             default => null,
         };
 

@@ -768,6 +768,8 @@ final class Permisos
     {
         if (! $u) return false;
         if (self::esRoot($u)) return true;
+        // El panel /admin es sólo de Dropi: quien sólo ve Great Baby no entra (1-dic-2026).
+        if ($u->lineaRestringida() === \App\Modules\Contabilidad\Enums\LineaNegocio::GreatBaby) return false;
 
         foreach (self::SECCIONES_PANEL as $seccion) {
             if (self::puede($u, $seccion)) {

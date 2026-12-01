@@ -165,7 +165,6 @@
                         <tbody>
                             @foreach($recoleccion as $g)
                                 <tr wire:key="rec-{{ $g['sku'] }}" wire:click="marcarRecogido(@js($g['sku']))"
-                                    @if($g['marcada']) wire:confirm="¿Quitar el chulito de {{ $g['producto'] }}? Vuelve a quedar por recoger para todos." @endif
                                     class="{{ $g['marcada'] ? 'alistador-hecha' : '' }}" style="border-bottom:1px solid rgba(156,163,175,.1);cursor:pointer;{{ $g['marcada'] ? 'background:rgba(34,197,94,.08);' : '' }}">
                                     <td class="alistador-chulito" style="padding:.75rem;text-align:center;">@include('dropi.pages.partials.chulito-recoleccion', ['g' => $g])</td>
                                     <td style="padding:.75rem;font-family:ui-monospace,monospace;font-size:.8rem;">@include('dropi.pages.partials.referencia-erp', ['g' => $g])</td>
@@ -188,7 +187,6 @@
                 <div class="alistador-tabla-movil" style="display:none;">
                     @foreach($recoleccion as $g)
                         <div wire:key="rec-movil-{{ $g['sku'] }}" wire:click="marcarRecogido(@js($g['sku']))"
-                             @if($g['marcada']) wire:confirm="¿Quitar el chulito de {{ $g['producto'] }}? Vuelve a quedar por recoger para todos." @endif
                              style="padding:1rem;border:1px solid {{ $g['marcada'] ? 'rgba(34,197,94,.5)' : 'rgba(156,163,175,.2)' }};border-radius:.75rem;margin-bottom:.5rem;cursor:pointer;{{ $g['marcada'] ? 'background:rgba(34,197,94,.08);' : '' }}" class="{{ $g['marcada'] ? 'alistador-hecha' : '' }}">
                             <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:1rem;">
                                 <div class="alistador-chulito" style="flex-shrink:0;">@include('dropi.pages.partials.chulito-recoleccion', ['g' => $g, 'compacto' => true])</div>

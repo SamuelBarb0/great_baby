@@ -40,8 +40,11 @@ final class FiltroEjes
 
     public static function deRequest(Request $r): self
     {
+        // Quien sólo ve una empresa ve ésa, pida lo que pida la pantalla (1-dic-2026).
+        $obligada = $r->user()?->lineaRestringida();
+
         return new self(
-            linea: self::normalizarLinea((string) $r->input('linea', self::LINEA_ERP_POR_DEFECTO)),
+            linea: $obligada?->value ?? self::normalizarLinea((string) $r->input('linea', self::LINEA_ERP_POR_DEFECTO)),
             destino: self::normalizarDestino((string) $r->input('destino', 'todas')),
         );
     }
@@ -128,8 +131,12 @@ final class FiltroEjes
     /** Las opciones del selector, para no repetir el listado en cada pantalla. */
     public static function opciones(): array
     {
+        $obligada = auth()->user()?->lineaRestringida();
+
         return [
-            'lineas' => LineaNegocio::opciones(),
+            'lineas' => $obligada ? [['valor' => $obligada->value, 'label' => $obligada->label()]] : LineaNegocio::opciones(),
+            // El selector de la pantalla no ofrece «todas» a quien ve una sola.
+            'restringida' => $obligada?->value,
             'destinos' => [
                 ['valor' => 'todas', 'label' => 'Todos los destinos'],
                 ['valor' => 'siigo', 'label' => 'Sólo fiscal (a SIIGO)'],

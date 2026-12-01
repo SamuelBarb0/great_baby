@@ -506,6 +506,9 @@ class Reglas
         'contable.cta_carga_saldo_inicial' => ['grupo' => 'contable', 'tipo' => 'string', 'valor' => '3705', 'etiqueta' => 'Carga de inventario · Inventario inicial', 'descripcion' => '⚠ Confirmar con la contadora · crédito del inventario de apertura (o la cuenta puente de saldos iniciales que use)'],
         'contable.cta_carga_donacion' => ['grupo' => 'contable', 'tipo' => 'string', 'valor' => '4295', 'etiqueta' => 'Carga de inventario · Donación', 'descripcion' => '⚠ Confirmar con la contadora · crédito cuando la mercancía se recibe sin pagarla (ingreso diverso)'],
         'contable.cta_carga_sobrante' => ['grupo' => 'contable', 'tipo' => 'string', 'valor' => '4295', 'etiqueta' => 'Carga de inventario · Sobrante', 'descripcion' => 'Crédito de mercancía que aparece sin documento (misma cuenta que el sobrante de toma física)'],
+        // Cierre contable por periodo (1-dic-2026): a dónde va el resultado.
+        'contable.cta_utilidad_ejercicio' => ['grupo' => 'contable', 'tipo' => 'string', 'valor' => '360505', 'etiqueta' => 'Cierre · Utilidad del ejercicio', 'descripcion' => 'PUC 360505. Crédito del cierre cuando el periodo dejó utilidad.'],
+        'contable.cta_perdida_ejercicio' => ['grupo' => 'contable', 'tipo' => 'string', 'valor' => '361005', 'etiqueta' => 'Cierre · Pérdida del ejercicio', 'descripcion' => 'PUC 361005. Débito del cierre cuando el periodo dejó pérdida.'],
         /*
          * ============ Gestión Humana · cuadro de novedades ============
          *

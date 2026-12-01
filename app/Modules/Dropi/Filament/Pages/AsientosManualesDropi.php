@@ -7,6 +7,7 @@ use App\Modules\Contabilidad\Actions\AsientosManuales;
 use App\Modules\Contabilidad\Enums\LineaNegocio;
 use App\Modules\Contabilidad\Models\AsientoManual;
 use App\Modules\Contabilidad\Models\PlanCuenta;
+use App\Modules\Contabilidad\Services\SaldosIniciales;
 use App\Modules\Dropi\Filament\Support\PaginaTablaDropi;
 use App\Modules\Siigo\Jobs\PushAsientoManualASiigo;
 use App\Support\PasoNoPermitido;
@@ -103,8 +104,91 @@ class AsientosManualesDropi extends PaginaTablaDropi
                         ->body('Cuadrado por $' . number_format((float) $a->valor_total, 0, ',', '.') . '. Falta aprobarlo para enviarlo a SIIGO.')
                         ->success()->send();
                 }),
+            // Saldos iniciales desde Excel (1-dic-2026, reunión de Lahida del 30-nov):
+            //   se sube, se revisa en «Revisar saldos iniciales» y sólo ahí se crea.
+            Action::make('saldosIniciales')->label('Saldos iniciales desde Excel')->icon('heroicon-o-arrow-up-tray')
+                ->color('gray')
+                ->modalHeading('Saldos iniciales de Dropi desde Excel')
+                ->modalDescription('Una fila por saldo: cuenta auxiliar, NIT del tercero si lleva, y el valor en DEBITO o en CREDITO. Todo el archivo tiene que cuadrar. Nada se crea al subirlo: primero se revisa.')
+                ->modalSubmitActionLabel('Revisar')
+                ->schema([
+                    DatePicker::make('fecha')->label('Fecha de corte')->required()
+                        ->default(now('America/Bogota')->subMonthNoOverflow()->endOfMonth()->toDateString()),
+                    \Filament\Forms\Components\FileUpload::make('archivo')->label('Archivo (.xlsx)')
+                        ->acceptedFileTypes(['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/octet-stream'])
+                        ->disk('local')->directory('imports')->storeFileNamesIn('archivo_nombre')->required(),
+                ])
+                ->action(function (array $data) {
+                    $rel = (string) ($data['archivo'] ?? '');
+                    $ruta = collect([storage_path('app/private/'.$rel), storage_path('app/'.$rel)])
+                        ->first(fn ($p) => $rel !== '' && is_file($p));
+                    if (! $ruta) {
+                        Notification::make()->title('No se encontró el archivo cargado.')->danger()->send();
+
+                        return;
+                    }
+                    try {
+                        $r = app(SaldosIniciales::class)->leer($ruta, LineaNegocio::Dropi);
+                    } finally {
+                        @unlink($ruta);
+                    }
+                    $token = (string) \Illuminate\Support\Str::uuid();
+                    \Illuminate\Support\Facades\Cache::put("saldos-iniciales:{$token}", $r + [
+                        'fecha' => $data['fecha'],
+                        'archivo' => (string) ($data['archivo_nombre'] ?? basename($rel)),
+                        'user_id' => auth()->id(),
+                    ], now()->addMinutes(30));
+                    $this->replaceMountedAction('confirmarSaldos', ['token' => $token]);
+                }),
+            Action::make('plantillaSaldos')->label('Plantilla de saldos')->icon('heroicon-o-arrow-down-tray')
+                ->color('gray')->link()
+                ->action(fn () => response()->streamDownload(
+                    fn () => SaldosIniciales::escribirPlantilla('php://output'),
+                    'plantilla-saldos-iniciales.xlsx',
+                    ['Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+                )),
             ...parent::getHeaderActions(),
         ];
+    }
+
+    /** La revisión del Excel de saldos iniciales: qué entra, qué está mal, y «Crear asiento». */
+    public function confirmarSaldosAction(): Action
+    {
+        $previa = function (array $arguments): ?array {
+            $p = \Illuminate\Support\Facades\Cache::get('saldos-iniciales:'.($arguments['token'] ?? ''));
+
+            return $p && (int) $p['user_id'] === (int) auth()->id() ? $p : null;
+        };
+
+        return Action::make('confirmarSaldos')
+            ->modalHeading('Revisar saldos iniciales')
+            ->modalWidth('6xl')
+            ->schema([])
+            ->modalContent(fn (array $arguments) => view('dropi.pages.partials.saldos-iniciales-previa', ['p' => $previa($arguments)]))
+            ->modalSubmitActionLabel('Crear asiento de apertura')
+            ->modalSubmitAction(fn (\Filament\Actions\Action $action, array $arguments) => ($p = $previa($arguments)) && ! $p['errores']
+                ? $action : false)
+            ->modalCancelActionLabel('Cerrar')
+            ->action(function (array $arguments) use ($previa) {
+                $p = $previa($arguments);
+                if (! $p || $p['errores']) {
+                    Notification::make()->title('Hay que corregir el Excel y subirlo otra vez.')->danger()->send();
+
+                    return;
+                }
+                try {
+                    $a = app(SaldosIniciales::class)->crear($p['lineas'], $p['fecha'], auth()->user(), LineaNegocio::Dropi, $p['archivo']);
+                } catch (PasoNoPermitido $e) {
+                    Notification::make()->title('No se creó')->body($e->getMessage())->danger()->send();
+
+                    return;
+                }
+                \Illuminate\Support\Facades\Cache::forget('saldos-iniciales:'.$arguments['token']);
+                Notification::make()->title("Asiento de apertura #{$a->id} creado")
+                    ->body(count($p['lineas']).' saldos por $'.number_format((float) $a->valor_total, 0, ',', '.')
+                        .'. Ya está en el libro. Si algo quedó mal, «Anular» lo saca del balance; aprobarlo lo envía a SIIGO.')
+                    ->success()->persistent()->send();
+            });
     }
 
     public function table(Table $table): Table

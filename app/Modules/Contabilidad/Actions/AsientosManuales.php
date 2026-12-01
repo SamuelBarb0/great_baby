@@ -63,11 +63,16 @@ final class AsientosManuales
 
             // QA-FIX #1 · los movimientos planos para que el mayor, el balance
             // y el estado de resultados vean este asiento.
+            // 1-dic-2026 · el tercero de la línea también va al libro: sin él,
+            // el auxiliar por tercero no decía a quién se le debe cada saldo.
             $movLineas = [];
             foreach ($data['lineas'] as $l) {
+                $terceroId = self::contactoPorDocumento($l['tercero_documento'] ?? null);
                 $movLineas[] = [
                     'fecha' => $data['fecha'],
                     'cuenta_puc' => $l['cuenta_puc'],
+                    'tercero_type' => $terceroId ? \App\Models\Contacto::class : null,
+                    'tercero_id' => $terceroId,
                     'debe' => (float) ($l['debe'] ?? 0),
                     'haber' => (float) ($l['haber'] ?? 0),
                     'descripcion' => $a->glosa . ' · ' . $l['descripcion'],
@@ -80,6 +85,42 @@ final class AsientosManuales
 
             return $a;
         });
+    }
+
+    /**
+     * El contacto de un NIT o cédula como lo escribe la gente: con o sin
+     * puntos, guiones o dígito de verificación («901.111.222-3» encuentra al
+     * que está guardado como «901111222»).
+     */
+    public static function contactoPorDocumento(?string $documento): ?int
+    {
+        $documento = trim((string) $documento);
+        if ($documento === '') {
+            return null;
+        }
+        $id = \App\Models\Contacto::where('numero_documento', $documento)->value('id');
+        if ($id) {
+            return (int) $id;
+        }
+
+        $digitos = preg_replace('/\D/', '', $documento);
+        if ($digitos === '') {
+            return null;
+        }
+        $limpio = "REPLACE(REPLACE(REPLACE(numero_documento, '.', ''), '-', ''), ' ', '')";
+        $candidatos = [$digitos];
+        // «901111222-3»: lo que va después del guion es el dígito de verificación.
+        if (preg_match('/^(.*\d)\s*-\s*\d$/', $documento, $m)) {
+            $candidatos[] = preg_replace('/\D/', '', $m[1]);
+        }
+        foreach ($candidatos as $c) {
+            $id = \App\Models\Contacto::whereRaw("{$limpio} = ?", [$c])->value('id');
+            if ($id) {
+                return (int) $id;
+            }
+        }
+
+        return null;
     }
 
     /**

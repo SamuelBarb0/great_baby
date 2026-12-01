@@ -23,6 +23,20 @@ class User extends Authenticatable implements FilamentUser
     }
 
     /**
+     * La única empresa que puede ver este usuario, o null si ve todas
+     * (1-dic-2026: «el gerente de Great Baby solo ve lo de Great Baby»).
+     * El usuario raíz siempre ve todas.
+     */
+    public function lineaRestringida(): ?\App\Modules\Contabilidad\Enums\LineaNegocio
+    {
+        if (\App\Auth\Permisos::esRoot($this)) {
+            return null;
+        }
+
+        return \App\Modules\Contabilidad\Enums\LineaNegocio::tryFrom((string) $this->getAttribute('linea_negocio'));
+    }
+
+    /**
      * Fix demo A2 · atajo cómodo: `$user->puede('facturas')`.
      */
     public function puede(string $seccion): bool

@@ -322,9 +322,9 @@ class ContabilidadExtrasController extends Controller implements HasMiddleware
      * que dos pantallas daban numeros distintos del mismo mes.
      */
     /** Ver App\Modules\Contabilidad\Support\EstadosFinancieros (mismo cálculo que «Contabilidad Dropi»). */
-    private function saldosPorCuenta(?string $desde, string $hasta, bool $incluirAnulados, ?FiltroEjes $ejes = null): \Illuminate\Support\Collection
+    private function saldosPorCuenta(?string $desde, string $hasta, bool $incluirAnulados, ?FiltroEjes $ejes = null, bool $sinCierres = false): \Illuminate\Support\Collection
     {
-        return \App\Modules\Contabilidad\Support\EstadosFinancieros::saldosPorCuenta($desde, $hasta, $incluirAnulados, $ejes);
+        return \App\Modules\Contabilidad\Support\EstadosFinancieros::saldosPorCuenta($desde, $hasta, $incluirAnulados, $ejes, $sinCierres);
     }
 
     /**
@@ -412,7 +412,8 @@ class ContabilidadExtrasController extends Controller implements HasMiddleware
         $incluirAnulados = (bool) ($data['incluir_anulados'] ?? false);
         $ejes = FiltroEjes::deRequest($r);
 
-        $saldos = $this->saldosPorCuenta($desde, $hasta, $incluirAnulados, $ejes);
+        // Sin el asiento de cierre: un mes cerrado sigue mostrando lo que vendió y gastó.
+        $saldos = $this->saldosPorCuenta($desde, $hasta, $incluirAnulados, $ejes, sinCierres: true);
 
         $ingresos = $this->agruparClase($saldos, '4', 'credito');
         $costoVentas = $this->agruparClase($saldos, '6', 'debito');
