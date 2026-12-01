@@ -42,6 +42,16 @@
          trabajo —escáner y pedido abierto—, a la derecha el panel con pestañas. --}}
     <div class="estacion-layout" @if ($pestana !== 'empaque') style="display:none;" @endif>
     <div class="estacion-trabajo" style="min-width:0;">
+    {{-- «📌 Empacar solo este corte» (1-dic-2026): se escoge en cada corte del panel «Corte». --}}
+    @if($soloCorte)
+        <div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;margin-bottom:.75rem;padding:.6rem .8rem;border-radius:.75rem;background:#0c1f2e;border:1px solid #38bdf8;">
+            <span style="font-weight:800;color:#7dd3fc;flex:1;min-width:14rem;">📌 Empacando solo {{ $this->corteEscogido() }}</span>
+            <button type="button" wire:click="filtrarCorte(null)"
+                    style="min-height:44px;padding:.4rem .9rem;border-radius:.5rem;border:1px solid rgba(156,163,175,.5);background:transparent;color:#e5e7eb;font-weight:700;cursor:pointer;">
+                ✕ Quitar
+            </button>
+        </div>
+    @endif
     {{-- Empacar un solo producto seguido (30-nov-2026, la señora Lahida: con 105
          celulares en un corte, que «Siguiente» y el turno sólo traigan esos). --}}
     @php $productosCola = $this->productosEnCola(); @endphp
@@ -301,7 +311,7 @@
     @php $stickers = $this->misStickers(); @endphp
     <aside class="estacion-lateral"
            x-data="{ tab: (() => { try { return localStorage.getItem('gb.estacion.tab') || 'corte' } catch (e) { return 'corte' } })() }"
-           x-effect="try { localStorage.setItem('gb.estacion.tab', tab) } catch (e) {}">
+           x-effect="(() => { try { localStorage.setItem('gb.estacion.tab', tab) } catch (e) {} })()">
         <div role="tablist" aria-label="Panel de la estación" style="display:grid;grid-template-columns:repeat(3,1fr);gap:.35rem;margin-bottom:.75rem;padding:.35rem;background:#0f172a;border-radius:.8rem;">
             @foreach(['corte' => '📦 Corte', 'stickers' => '🏷 Stickers · ' . count($stickers), 'equipo' => '🏆 Equipo'] as $clave => $texto)
                 <button type="button" role="tab" tabindex="-1"

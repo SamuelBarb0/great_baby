@@ -67,6 +67,7 @@ class AvanceCorteEmpaque extends Component
             $total = $faltan->count() + $empacados->count();
 
             return [
+                'id' => $c->id,
                 'etiqueta' => $c->etiqueta(),
                 'faltan' => $faltan->filter($coincide)->values(),
                 'empacados' => $empacados->filter($coincide)->values(),
@@ -79,6 +80,8 @@ class AvanceCorteEmpaque extends Component
 
         return view('livewire.avance-corte-empaque', [
             'cortes' => $cortes,
+            // «📌 Empacar solo este corte» (1-dic-2026): lo guarda la estación en la sesión.
+            'soloCorte' => (int) session(\App\Modules\Dropi\Filament\Pages\EstacionEmpaque::SOLO_CORTE) ?: null,
             'anteriores' => $this->anteriores($enTrabajo->pluck('id')->all(), $empacando, $coincide),
             'resultados' => mb_strlen($q) >= 3 ? $this->buscarPedidos($q, $cortes) : null,
         ]);

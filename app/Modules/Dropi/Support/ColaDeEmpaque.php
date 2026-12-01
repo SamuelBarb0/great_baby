@@ -49,6 +49,23 @@ class ColaDeEmpaque
     }
 
     /**
+     * Sólo un corte (1-dic-2026, la señora Lahida: «si selecciono el corte 1, que me
+     * salgan todas las guías del corte 1 hasta que yo seleccione el que quiero
+     * seguir»; con el corte más nuevo primero, cada «Siguiente» se le iba al 2).
+     * Null = los cortes en trabajo; un corte que ya no está en trabajo no filtra.
+     */
+    private ?int $corteId = null;
+
+    /** La misma cola, limitada a este corte (null = los cortes en trabajo). */
+    public function soloCorte(?int $corteId): static
+    {
+        $cola = clone $this;
+        $cola->corteId = $corteId ?: null;
+
+        return $cola;
+    }
+
+    /**
      * Los productos que hay en la cola de la estación, de más a menos pedidos,
      * para escoger cuál empacar seguido. No mira el filtro de producto.
      *
@@ -183,7 +200,9 @@ class ColaDeEmpaque
      */
     private function cortesDeLaEstacion(): array
     {
-        return app(RecoleccionDelCorte::class)->cortesEnTrabajo()->pluck('id')->reverse()->values()->all();
+        $cortes = app(RecoleccionDelCorte::class)->cortesEnTrabajo()->pluck('id')->reverse()->values()->all();
+
+        return $this->corteId && in_array($this->corteId, $cortes, true) ? [$this->corteId] : $cortes;
     }
 
     /** La cola de la estación dentro de un solo corte. */

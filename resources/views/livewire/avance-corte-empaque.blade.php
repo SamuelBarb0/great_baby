@@ -86,13 +86,31 @@
     @endif
 
     @foreach($cortes as $c)
-        <div style="padding:1rem;background:#111827;border:1px solid rgba(148,163,184,.25);border-radius:1rem;">
+        @php $escogido = $soloCorte === $c['id']; @endphp
+        <div style="padding:1rem;background:#111827;border:{{ $escogido ? '2px solid #38bdf8' : '1px solid rgba(148,163,184,.25)' }};border-radius:1rem;">
             <div style="display:flex;justify-content:space-between;align-items:baseline;gap:.5rem;flex-wrap:wrap;">
                 <div style="font-weight:800;color:#f1f5f9;">{{ $c['etiqueta'] }}</div>
                 <div style="font-size:.95rem;color:#cbd5e1;font-variant-numeric:tabular-nums;">
                     <strong style="color:#86efac;">{{ $c['empacados_total'] }}</strong> de {{ $c['total'] }} empacados
                 </div>
             </div>
+            {{-- «📌 Empacar solo este corte» (1-dic-2026): con dos cortes, que «Siguiente» no salte al otro. --}}
+            @if($cortes->count() > 1 || $escogido)
+                <div style="margin-top:.5rem;">
+                    @if($escogido)
+                        <span style="font-weight:800;color:#7dd3fc;">📌 Empacando solo este corte</span>
+                        <button type="button" wire:click="$dispatch('empaque-solo-corte', { corteId: null })"
+                                style="margin-left:.5rem;min-height:36px;padding:.3rem .7rem;border-radius:.5rem;border:1px solid rgba(148,163,184,.5);background:none;color:#e2e8f0;font-weight:700;cursor:pointer;">
+                            ✕ Quitar
+                        </button>
+                    @elseif($c['faltan_total'] > 0)
+                        <button type="button" wire:click="$dispatch('empaque-solo-corte', { corteId: {{ $c['id'] }} })"
+                                style="min-height:40px;padding:.35rem .8rem;border-radius:.5rem;border:1px solid #38bdf8;background:rgba(56,189,248,.12);color:#7dd3fc;font-weight:800;cursor:pointer;">
+                            📌 Empacar solo este corte
+                        </button>
+                    @endif
+                </div>
+            @endif
             <div style="height:.6rem;border-radius:9999px;background:rgba(148,163,184,.2);overflow:hidden;margin:.6rem 0 .9rem;">
                 <div style="height:100%;width:{{ $c['pct'] }}%;background:#16a34a;transition:width .5s;"></div>
             </div>

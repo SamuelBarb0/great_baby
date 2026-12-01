@@ -843,3 +843,70 @@ it('«Lo que no salió del corte» lista lo que falta del corte con su porqué, 
     $this->get(route('dropi.no-salio.pdf', $this->corteEnTrabajo->id))->assertOk()->assertHeader('content-type', 'application/pdf');
     $this->get(route('dropi.no-salio.excel', $this->corteEnTrabajo->id))->assertOk()->assertDownload();
 });
+
+it('«📌 Empacar solo este corte»: «Siguiente» se queda en el corte escogido aunque haya uno más nuevo, hasta quitarlo o acabarlo (1-dic-2026)', function () {
+    $c1a = erPedido('ER-PC1', 'ER-VOL', '2026-11-24 08:00');
+    $c1b = erPedido('ER-PC2', 'ER-TAP', '2026-11-24 08:10');
+    $c2a = erPedido('ER-PC3', 'ER-VOL', '2026-11-24 09:00');
+    $corte2 = \App\Modules\Dropi\Models\DropiCorte::create(['fecha' => '2026-11-21', 'numero' => 1]);
+    \App\Modules\Dropi\Models\DropiLoteImpresion::create([
+        'corte_id' => $corte2->id, 'pedidos' => [], 'total' => 0, 'guias_pendientes' => 0,
+        'estado' => \App\Modules\Dropi\Models\DropiLoteImpresion::LISTO,
+    ]);
+    DropiPedido::whereKey($c2a->id)->update(['corte_id' => $corte2->id]);
+    foreach ([$c1a, $c1b, $c2a] as $i => $p) {
+        DropiPedido::whereKey($p->id)->update(['orden_empaque' => $i + 1, 'lote_impresion_id' => \App\Modules\Dropi\Models\DropiLoteImpresion::where('corte_id', $p->fresh()->corte_id)->value('id')]);
+    }
+    $this->actingAs($this->empacador);
+
+    // Sin escoger, el corte más nuevo va primero (1-dic-2026).
+    Livewire::test(EstacionEmpaque::class)->call('siguientePedido')->assertSet('pedidoActivoId', $c2a->id)->call('cancelarPedido');
+
+    // El botón de cada corte en el panel «Corte».
+    Livewire::test(\App\Livewire\AvanceCorteEmpaque::class)
+        ->assertSee("empaque-solo-corte', { corteId: {$this->corteEnTrabajo->id} }", false)
+        ->assertSeeText('Empacar solo este corte');
+
+    // Con el corte 1 escogido, «Siguiente» se queda en el 1.
+    $estacion = Livewire::test(EstacionEmpaque::class)
+        ->dispatch('empaque-solo-corte', corteId: $this->corteEnTrabajo->id)
+        ->assertSet('soloCorte', $this->corteEnTrabajo->id)
+        ->assertSeeText('Empacando solo ' . $this->corteEnTrabajo->etiqueta())
+        ->call('siguientePedido')->assertSet('pedidoActivoId', $c1a->id);
+    expect(session(EstacionEmpaque::SOLO_CORTE))->toBe($this->corteEnTrabajo->id);
+    Livewire::test(\App\Livewire\AvanceCorteEmpaque::class)->assertSeeText('Empacando solo este corte');
+
+    // Sobrevive a recargar la página.
+    DropiPedido::whereKey($c1a->id)->update(['estado' => EstadoPedidoDropi::Empacado->value]);
+    $estacion->call('cancelarPedido');
+    Livewire::test(EstacionEmpaque::class)->assertSet('soloCorte', $this->corteEnTrabajo->id)
+        ->call('siguientePedido')->assertSet('pedidoActivoId', $c1b->id)
+        ->call('cancelarPedido');
+
+    // Se acaba el corte 1: se quita solo, avisa y sigue con el 2.
+    DropiPedido::whereKey($c1b->id)->update(['estado' => EstadoPedidoDropi::Empacado->value]);
+    Livewire::test(EstacionEmpaque::class)->call('siguientePedido')
+        ->assertSet('pedidoActivoId', $c2a->id)->assertSet('soloCorte', null)
+        ->assertDispatched('empaque-scan', fn ($evento, $p) => str_contains($p['mensaje'], 'Se acabó ' . $this->corteEnTrabajo->etiqueta() . ': sigo con la pila completa.'));
+    expect(session(EstacionEmpaque::SOLO_CORTE))->toBeNull();
+});
+
+it('escoger un corte con un pedido abierto de otro corte cambia a uno del corte escogido (1-dic-2026)', function () {
+    $viejo = erPedido('ER-PD1', 'ER-VOL', '2026-11-24 08:00');
+    $nuevo = erPedido('ER-PD2', 'ER-TAP', '2026-11-24 09:00');
+    $corte2 = \App\Modules\Dropi\Models\DropiCorte::create(['fecha' => '2026-11-21', 'numero' => 1]);
+    \App\Modules\Dropi\Models\DropiLoteImpresion::create([
+        'corte_id' => $corte2->id, 'pedidos' => [], 'total' => 0, 'guias_pendientes' => 0,
+        'estado' => \App\Modules\Dropi\Models\DropiLoteImpresion::LISTO,
+    ]);
+    DropiPedido::whereKey($nuevo->id)->update(['corte_id' => $corte2->id]);
+    $this->actingAs($this->empacador);
+
+    Livewire::test(EstacionEmpaque::class)
+        ->call('siguientePedido')->assertSet('pedidoActivoId', $nuevo->id)
+        ->call('filtrarCorte', $this->corteEnTrabajo->id)
+        ->assertSet('pedidoActivoId', $viejo->id)
+        ->call('filtrarCorte', null)->assertSet('soloCorte', null);
+
+    expect(EmpaqueRegistro::where('pedido_id', $nuevo->id)->where('estado', 'en_curso')->exists())->toBeFalse();
+});

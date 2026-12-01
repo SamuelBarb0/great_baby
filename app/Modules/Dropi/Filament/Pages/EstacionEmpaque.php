@@ -105,6 +105,12 @@ class EstacionEmpaque extends Page
         }
         $this->enTurno = (bool) session(self::TURNO, false);
         $this->soloProducto = session(self::SOLO_PRODUCTO) ?: null;
+        $this->soloCorte = session(self::SOLO_CORTE) ?: null;
+        // El corte escogido ya no está en trabajo (se cerró o salió de los dos últimos): se suelta.
+        if ($this->soloCorte && ! app(\App\Modules\Dropi\Support\RecoleccionDelCorte::class)->cortesEnTrabajo()->contains('id', $this->soloCorte)) {
+            $this->soloCorte = null;
+            session()->forget(self::SOLO_CORTE);
+        }
     }
 
     /**
@@ -177,16 +183,66 @@ class EstacionEmpaque extends Page
                 : "Dejé la guía {$actual} en la pila; no queda ningún pedido para abrir.");
     }
 
-    /** La cola de la estación, con el producto escogido si hay uno. */
+    /**
+     * «📌 Empacar solo este corte» (1-dic-2026, la señora Lahida: «si selecciono el
+     * corte 1, que me salgan todas las guías del corte 1 hasta que yo seleccione el
+     * que quiero seguir»). Como el producto: «Siguiente», el turno y los próximos
+     * sólo traen pedidos de ese corte, se guarda en la sesión y se quita solo al
+     * acabarse el corte. Se combina con el producto.
+     */
+    public ?int $soloCorte = null;
+
+    public const SOLO_CORTE = 'empaque.solo_corte';
+
+    /** El botón de cada corte en el panel «Corte» (AvanceCorteEmpaque). */
+    #[\Livewire\Attributes\On('empaque-solo-corte')]
+    public function filtrarCorte(mixed $corteId = null): void
+    {
+        $id = (int) $corteId ?: null;
+        if ($id && ! app(\App\Modules\Dropi\Support\RecoleccionDelCorte::class)->cortesEnTrabajo()->contains('id', $id)) {
+            $id = null;
+        }
+        $this->soloCorte = $id;
+        $id ? session([self::SOLO_CORTE => $id]) : session()->forget(self::SOLO_CORTE);
+
+        // El pedido abierto es de otro corte: se suelta y se abre el primero del
+        //   escogido, como con el producto. Con productos ya escaneados no se suelta.
+        if (! $id || ! $this->pedidoActivoId || (int) DropiPedido::whereKey($this->pedidoActivoId)->value('corte_id') === $id) {
+            return;
+        }
+        $escaneados = (int) EmpaqueRegistro::where('pedido_id', $this->pedidoActivoId)->where('estado', 'en_curso')
+            ->where('operario_id', auth()->id())->value('items_escaneados');
+        $actual = DropiPedido::find($this->pedidoActivoId)?->guia;
+        if ($escaneados > 0) {
+            $this->dispatch('empaque-scan', sonido: 'warn', mensaje: "La guía {$actual} ya tiene productos escaneados: termínala o déjala para después, y sigue con el corte escogido.");
+
+            return;
+        }
+
+        $this->soltarPedidoActivo();
+        $this->dispatch('empaque-scan', sonido: $this->abrirSiguiente() ? 'ok' : 'warn',
+            mensaje: $this->pedidoActivoId
+                ? "Dejé la guía {$actual} en la pila. " . $this->tomarAvisoFiltro() . 'Abierto: ' . DropiPedido::find($this->pedidoActivoId)?->guia . '.'
+                : "Dejé la guía {$actual} en la pila; no queda ningún pedido para abrir.");
+    }
+
+    /** Cómo se llama el corte escogido, para el aviso de arriba. */
+    public function corteEscogido(): ?string
+    {
+        return $this->soloCorte ? \App\Modules\Dropi\Models\DropiCorte::find($this->soloCorte)?->etiqueta() : null;
+    }
+
+    /** La cola de la estación, con el corte y el producto escogidos si los hay. */
     private function cola(): ColaDeEmpaque
     {
-        return app(ColaDeEmpaque::class)->soloProducto($this->soloProducto);
+        return app(ColaDeEmpaque::class)->soloCorte($this->soloCorte)->soloProducto($this->soloProducto);
     }
 
     /** @return \Illuminate\Support\Collection<int, array{id:int, nombre:string, pedidos:int}> */
     public function productosEnCola(): \Illuminate\Support\Collection
     {
-        return app(ColaDeEmpaque::class)->productosEnCola((int) auth()->id());
+        // Con un corte escogido, los productos (y sus cuentas) son los de ese corte.
+        return app(ColaDeEmpaque::class)->soloCorte($this->soloCorte)->productosEnCola((int) auth()->id());
     }
 
     /** @return array{en_cola: int, sin_imprimir: int} */
@@ -410,7 +466,20 @@ class EstacionEmpaque extends Page
         if ($this->soloProducto && $this->cola()->contar((int) auth()->id()) === 0) {
             $nombre = \App\Modules\Dropi\Models\Producto::whereKey($this->soloProducto)->value('nombre');
             $this->filtrarProducto(null);
-            $this->avisoFiltro = "Se acabaron los pedidos de {$nombre}: sigo con la pila completa. ";
+            $this->avisoFiltro = $this->soloCorte
+                ? "Se acabaron los pedidos de {$nombre} en este corte: sigo con el resto del corte. "
+                : "Se acabaron los pedidos de {$nombre}: sigo con la pila completa. ";
+
+            if ($this->abrirPrimeroDe($this->cola())) {
+                return true;
+            }
+        }
+
+        // Se acabó el corte escogido (1-dic-2026): se quita y sigue la pila.
+        if ($this->soloCorte && $this->cola()->contar((int) auth()->id()) === 0) {
+            $nombre = $this->corteEscogido() ?? 'el corte';
+            $this->filtrarCorte(null);
+            $this->avisoFiltro = ($this->avisoFiltro ?? '') . "Se acabó {$nombre}: sigo con la pila completa. ";
 
             return $this->abrirPrimeroDe($this->cola());
         }
@@ -463,7 +532,9 @@ class EstacionEmpaque extends Page
     {
         $codigo = strtoupper(trim($codigo)); // como ProcesarEscaneoEmpaque
         [$variante, $producto] = ProcesarEscaneoEmpaque::productoDelCodigo($codigo, soloActivos: false);
-        $pedido = app(ColaDeEmpaque::class)->siguienteCon((int) auth()->id(), $variante?->id, $producto?->id);
+        // Con un corte escogido, primero en ese corte; si ahí no está, en toda la pila.
+        $pedido = app(ColaDeEmpaque::class)->soloCorte($this->soloCorte)->siguienteCon((int) auth()->id(), $variante?->id, $producto?->id)
+            ?? ($this->soloCorte ? app(ColaDeEmpaque::class)->siguienteCon((int) auth()->id(), $variante?->id, $producto?->id) : null);
         if (! $pedido) {
             return null;
         }
