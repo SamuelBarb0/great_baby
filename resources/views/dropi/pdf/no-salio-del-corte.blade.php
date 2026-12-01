@@ -20,12 +20,13 @@
     @foreach ($ns['resumen'] as $motivo => $n)<span>{{ $motivo }}: <strong>{{ $n }}</strong></span>@endforeach
 </div>
 <table>
-    <thead><tr><th>Guía</th><th>Orden</th><th>Cliente</th><th>Productos</th><th>Por qué no salió</th></tr></thead>
+    <thead><tr><th>Guía</th><th>Orden</th><th>Transportadora</th><th>Cliente</th><th>Productos</th><th>Por qué no salió</th></tr></thead>
     <tbody>
         @foreach ($ns['filas'] as $f)
             <tr>
                 <td class="mono">{{ $f['guia'] ?? '—' }}</td>
                 <td class="mono">{{ $f['orden'] }}</td>
+                <td>{{ ($f['transportadora'] ?? '') !== '' ? $f['transportadora'] : '—' }}</td>
                 <td>{{ $f['cliente'] }}<br><span style="color:#6b7280;">{{ $f['ciudad'] }}</span></td>
                 <td>{{ $f['productos'] }}</td>
                 <td><strong>{{ $f['motivo'] }}</strong>@if ($f['dropi_dice'] ?? null)<br><span>Dropi dice: «{{ $f['dropi_dice'] }}»</span>@endif @if ($f['estado_dropi'])<br><span style="color:#6b7280;">En Dropi: {{ $f['estado_dropi'] }}</span>@endif</td>

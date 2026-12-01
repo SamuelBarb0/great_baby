@@ -202,5 +202,9 @@ it('«Lo que no salió del corte» dice por qué Dropi no dio la guía y qué ha
 
     // Y se ve en la pantalla.
     $html = view('dropi.pages.partials.no-salio-del-corte', ['ns' => app(NoSalioDelCorte::class)->delCorte($this->corte->id) + ['cortes' => collect(), 'corteId' => $this->corte->id]])->render();
-    expect($html)->toContain('Dropi dice: «Lo sentimos, no hay cobertura disponible');
+    expect($html)->toContain('Dropi dice: «Lo sentimos, no hay cobertura disponible')
+        // Con qué transportadora sale (1-dic-2026).
+        ->and($html)->toContain('Transportadora')
+        ->and($filas[$cobertura->id]['transportadora'])->toBe('INTERRAPIDISIMO')
+        ->and($html)->toContain('INTERRAPIDISIMO');
 });

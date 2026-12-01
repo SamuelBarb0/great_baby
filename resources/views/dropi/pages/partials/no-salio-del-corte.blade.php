@@ -58,6 +58,7 @@
                     <tr>
                         <th style="text-align:left;padding:.6rem;">Guía</th>
                         <th style="text-align:left;padding:.6rem;">Orden</th>
+                        <th style="text-align:left;padding:.6rem;">Transportadora</th>
                         <th style="text-align:left;padding:.6rem;">Cliente</th>
                         <th style="text-align:left;padding:.6rem;">Productos</th>
                         <th style="text-align:left;padding:.6rem;">Por qué no salió</th>
@@ -70,6 +71,7 @@
                         <tr wire:key="ns-{{ $f['id'] }}" style="border-top:1px solid rgba(148,163,184,.2);">
                             <td style="padding:.55rem .6rem;font-family:ui-monospace,monospace;font-weight:700;">{{ $f['guia'] ?? '—' }}</td>
                             <td style="padding:.55rem .6rem;font-family:ui-monospace,monospace;">{{ $f['orden'] }}</td>
+                            <td style="padding:.55rem .6rem;">{{ ($f['transportadora'] ?? '') !== '' ? $f['transportadora'] : '—' }}</td>
                             <td style="padding:.55rem .6rem;">{{ $f['cliente'] }}<div style="font-size:.8rem;opacity:.7;">{{ $f['ciudad'] }}</div></td>
                             <td style="padding:.55rem .6rem;">{{ $f['productos'] }}</td>
                             <td style="padding:.55rem .6rem;">

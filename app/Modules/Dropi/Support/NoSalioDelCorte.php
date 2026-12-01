@@ -69,6 +69,8 @@ class NoSalioDelCorte
                 'orden' => (string) $p->dropi_orden_id,
                 'cliente' => (string) $p->cliente_nombre,
                 'ciudad' => (string) $p->cliente_ciudad,
+                // Con quién sale (1-dic-2026): sirve para saber a cuál transportadora cambiarlo.
+                'transportadora' => (string) $p->transportadora,
                 'productos' => $p->items->map(fn (DropiPedidoItem $i) => trim(
                     ($i->variante?->producto?->nombre ?? $i->producto?->nombre ?? $i->producto_nombre ?? $i->sku_dropi)
                     .($i->nombreVariante() !== '' ? ' · '.$i->nombreVariante() : '')
