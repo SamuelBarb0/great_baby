@@ -3,6 +3,7 @@
 namespace App\Modules\Dropi\Filament\Pages;
 
 use App\Auth\Permisos;
+use App\Modules\Dropi\Filament\Concerns\ConCatalogoClientes;
 use App\Modules\Dropi\Services\CatalogoDropi;
 use BackedEnum;
 use Filament\Actions\Action;
@@ -17,6 +18,8 @@ use Filament\Pages\Page;
  */
 class MisProductosDropi extends Page
 {
+    use ConCatalogoClientes;
+
     protected static string|BackedEnum|null $navigationIcon = 'heroicon-o-squares-2x2';
 
     protected static ?string $navigationLabel = 'Mis productos en Dropi';
@@ -72,6 +75,9 @@ class MisProductosDropi extends Page
                 ->tooltip('Sube el Excel de inventario: vista previa, crea los productos que faltan y carga el stock en Dropi, verificando cada fila.')
                 ->url('/app/dropi/carga-productos')
                 ->visible(fn (): bool => \App\Auth\Permisos::puede(auth()->user(), 'dropi_productos')),
+            // Catálogo para la gente que no es dropshipper (2-dic-2026): PDF con el
+            //   precio sugerido y un ZIP con las fotos, armados en segundo plano.
+            $this->armarCatalogoClientesAccion(),
         ];
     }
 

@@ -16,6 +16,8 @@
         $urlVincular = fn ($p) => \App\Modules\Dropi\Filament\Pages\ProductosDeDropi::getUrl(['filtro' => 'todos', 'buscar' => $p['nombre']]);
     @endphp
 
+    @include('dropi.partials.catalogo-clientes')
+
     @if(! $cat['leido_at'])
         <x-filament::section>
             <p style="color:#9ca3af;">

@@ -3,6 +3,7 @@
 namespace App\Modules\Dropi\Filament\Pages;
 
 use App\Auth\Permisos;
+use App\Modules\Dropi\Filament\Concerns\ConCatalogoClientes;
 use App\Modules\Dropi\Models\Producto;
 use BackedEnum;
 use Filament\Pages\Page;
@@ -29,7 +30,7 @@ use Illuminate\Support\Facades\DB;
  */
 class CatalogoProductosDropi extends Page implements HasTable
 {
-    use InteractsWithTable;
+    use ConCatalogoClientes, InteractsWithTable;
 
     protected static string|BackedEnum|null $navigationIcon = 'heroicon-o-book-open';
 
@@ -44,6 +45,12 @@ class CatalogoProductosDropi extends Page implements HasTable
     protected static ?string $slug = 'catalogo-productos';
 
     protected string $view = 'dropi.pages.tabla-dropi';
+
+    /** El catálogo para clientes también aquí (2-dic-2026, Samuel: «donde aparece Catálogo de productos»). */
+    protected function getHeaderActions(): array
+    {
+        return [$this->armarCatalogoClientesAccion()];
+    }
 
     public static function canAccess(): bool
     {

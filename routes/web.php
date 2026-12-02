@@ -1108,6 +1108,13 @@ Route::middleware(['web', 'auth'])->group(function () {
     Route::get('/dropi/recoleccion/{corte}/pdf', [\App\Http\Controllers\Dropi\RecoleccionPdfController::class, 'descargar'])
         ->name('dropi.recoleccion.pdf');
 
+    // Catálogo para clientes que no son dropshippers (2-dic-2026): PDF con precio
+    //   sugerido y ZIP de fotos; el controlador verifica «Mis productos en Dropi».
+    Route::get('/dropi/catalogo-clientes/pdf', [\App\Http\Controllers\Dropi\CatalogoClientesController::class, 'pdf'])
+        ->middleware('throttle:20,1')->name('dropi.catalogo-clientes.pdf');
+    Route::get('/dropi/catalogo-clientes/fotos', [\App\Http\Controllers\Dropi\CatalogoClientesController::class, 'fotos'])
+        ->middleware('throttle:10,1')->name('dropi.catalogo-clientes.fotos');
+
     // Una parte del PDF de un lote de «Imprimir guías» (24-nov-2026: son 300 a
     //   800 paquetes, el PDF se arma en segundo plano y sale en partes de 200).
     Route::get('/dropi/guias/lote/{lote}/parte/{parte}', [\App\Http\Controllers\Dropi\GuiasDropiController::class, 'parte'])

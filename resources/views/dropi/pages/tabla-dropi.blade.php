@@ -12,5 +12,10 @@
         </div>
     @endif
 
+    {{-- «Buscar producto» arma el catálogo para clientes (2-dic-2026). --}}
+    @if (method_exists($this, 'getCatalogoClientesProperty'))
+        <div style="margin-bottom:1rem;">@include('dropi.partials.catalogo-clientes')</div>
+    @endif
+
     {{ $this->table }}
 </x-filament-panels::page>

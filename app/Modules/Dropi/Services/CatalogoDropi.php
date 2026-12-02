@@ -443,8 +443,20 @@ class CatalogoDropi
             'privado' => (bool) ($p['privated_product'] ?? false),
             'categorias' => collect($p['categories'] ?? [])->pluck('name')->filter()->values()->all(),
             'descripcion' => $descripcion !== '' ? mb_substr($descripcion, 0, 400) : null,
+            // La foto principal en el CDN de Dropi (2-dic-2026: el catálogo PDF
+            //   para clientes); el listado sólo trae la principal.
+            'foto' => self::fotoPrincipal($p['gallery'] ?? []),
             'llaves' => $llaves,
         ];
+    }
+
+    /** Ruta en el CDN de Dropi de la foto marcada como principal, o la primera. */
+    public static function fotoPrincipal(array $galeria): ?string
+    {
+        $g = collect($galeria)->filter(fn ($f) => trim((string) ($f['urlS3'] ?? '')) !== '');
+        $f = $g->firstWhere('main', true) ?? $g->first();
+
+        return $f ? trim((string) $f['urlS3']) : null;
     }
 
     private static function norm(?string $s): string
