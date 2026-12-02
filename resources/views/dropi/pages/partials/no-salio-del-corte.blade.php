@@ -73,13 +73,26 @@
                             <td style="padding:.55rem .6rem;font-family:ui-monospace,monospace;">{{ $f['orden'] }}</td>
                             <td style="padding:.55rem .6rem;">{{ ($f['transportadora'] ?? '') !== '' ? $f['transportadora'] : '—' }}</td>
                             <td style="padding:.55rem .6rem;">{{ $f['cliente'] }}<div style="font-size:.8rem;opacity:.7;">{{ $f['ciudad'] }}</div></td>
-                            <td style="padding:.55rem .6rem;">{{ $f['productos'] }}</td>
+                            {{-- Un producto por renglón y el total (2-dic-2026: dos zapatos en un solo texto se leían como uno). --}}
+                            <td style="padding:.55rem .6rem;">
+                                @if (count($f['items']) > 1)
+                                    <div style="font-size:.78rem;font-weight:700;opacity:.75;margin-bottom:.15rem;">{{ count($f['items']) }} productos · {{ $f['unidades'] }} unidades</div>
+                                @endif
+                                @foreach ($f['items'] as $i)
+                                    <div style="display:flex;gap:.45rem;align-items:baseline;{{ $loop->first ? '' : 'margin-top:.2rem;padding-top:.2rem;border-top:1px dashed rgba(148,163,184,.3);' }}">
+                                        <span style="font-weight:800;white-space:nowrap;">×{{ $i['cantidad'] }}</span>
+                                        <span>{{ $i['nombre'] }}@if ($i['variacion'] !== '') <b>· {{ $i['variacion'] }}</b>@endif</span>
+                                    </div>
+                                @endforeach
+                            </td>
                             <td style="padding:.55rem .6rem;">
                                 <span style="display:inline-block;padding:.2rem .55rem;border-radius:.4rem;background:{{ $bg }};color:{{ $fg }};font-weight:700;">{{ $f['motivo'] }}</span>
                                 @if ($f['dropi_dice'] ?? null)<div style="font-size:.8rem;margin-top:.25rem;">Dropi dice: «{{ $f['dropi_dice'] }}»</div>@endif
                                 @if ($f['estado_dropi'])<div style="font-size:.8rem;opacity:.7;margin-top:.2rem;">En Dropi: {{ $f['estado_dropi'] }}</div>@endif
                             </td>
                             <td style="padding:.55rem .6rem;text-align:right;white-space:nowrap;">
+                                <div style="display:inline-flex;gap:.4rem;align-items:center;">
+                                @if (isset($this) && method_exists($this, 'verPedidoAction')){{ ($this->verPedidoAction)(['pedido' => $f['id']]) }}@endif
                                 @if ($f['accion'] === 'empacar')
                                     <button type="button" wire:click="empacarDesdeInforme({{ $f['id'] }})"
                                             style="min-height:40px;padding:.35rem .8rem;border-radius:.5rem;border:none;background:#d97706;color:#111827;font-weight:800;cursor:pointer;">Empacar →</button>
@@ -87,6 +100,7 @@
                                     <a href="{{ \App\Modules\Dropi\Filament\Pages\ProductosDeDropi::getUrl() }}" target="_blank"
                                        style="display:inline-block;min-height:40px;line-height:40px;padding:0 .8rem;border-radius:.5rem;background:#dc2626;color:#fff;font-weight:800;text-decoration:none;">Vincular →</a>
                                 @endif
+                                </div>
                             </td>
                         </tr>
                     @endforeach

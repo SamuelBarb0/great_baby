@@ -75,6 +75,27 @@ class EstacionEmpaque extends Page
         return ['cortes' => $cortes, 'corteId' => $corteId] + ($corteId ? $servicio->delCorte($corteId) : ['corte' => null, 'filas' => collect(), 'resumen' => []]);
     }
 
+    /**
+     * La lupa 🔍 de «Lo que no salió del corte» (2-dic-2026, bodega: para ver qué
+     * pidió la clienta copiaban la guía y la buscaban en Dropi). Lo del ERP y lo
+     * que dice Dropi ahora, con las notas; sólo lee.
+     */
+    public function verPedidoAction(): \Filament\Actions\Action
+    {
+        return \Filament\Actions\Action::make('verPedido')
+            ->iconButton()
+            ->icon('heroicon-o-magnifying-glass')
+            ->color('gray')
+            ->size('lg')
+            ->tooltip('Ver el pedido')
+            ->modalHeading(fn (array $arguments) => 'Pedido ' . (DropiPedido::withTrashed()->find($arguments['pedido'] ?? 0)?->dropi_orden_id ?? ''))
+            ->modalContent(fn (array $arguments) => view('dropi.pages.partials.ver-pedido',
+                app(\App\Modules\Dropi\Support\DetallePedidoParaBodega::class)->armar(DropiPedido::withTrashed()->findOrFail($arguments['pedido'] ?? 0))))
+            ->modalSubmitAction(false)
+            ->modalCancelActionLabel('Cerrar')
+            ->modalWidth('2xl');
+    }
+
     public static function canAccess(): bool
     {
         // Antes era `hasAnyRole(['Alistador'])`: la casilla «Estación de

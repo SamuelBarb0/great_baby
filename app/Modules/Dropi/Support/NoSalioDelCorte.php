@@ -76,6 +76,14 @@ class NoSalioDelCorte
                     .($i->nombreVariante() !== '' ? ' · '.$i->nombreVariante() : '')
                     .' ×'.(int) $i->cantidad
                 ))->implode(', '),
+                // Uno por renglón en la pantalla (2-dic-2026: dos zapatos en un solo
+                //   texto con comas se leían como uno).
+                'items' => $p->items->map(fn (DropiPedidoItem $i) => [
+                    'nombre' => (string) ($i->variante?->producto?->nombre ?? $i->producto?->nombre ?? $i->producto_nombre ?? $i->sku_dropi),
+                    'variacion' => $i->nombreVariante(),
+                    'cantidad' => (int) $i->cantidad,
+                ])->values()->all(),
+                'unidades' => (int) $p->items->sum('cantidad'),
                 'motivo' => $motivo,
                 'tono' => $tono,
                 'accion' => $accion,

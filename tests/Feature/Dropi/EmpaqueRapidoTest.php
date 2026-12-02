@@ -921,3 +921,79 @@ it('la estación ya no tiene «Cancelar»: para soltar un pedido queda «Dejar p
         ->assertSee('wire:click="dejarParaDespues"', false)
         ->assertSeeText('Dejar para después');
 });
+
+/** Detalle de Dropi con dos zapatos (el caso del video del 2-dic-2026). */
+function erDetalleZapatos(int $cantGris = 1): array
+{
+    $linea = fn (int $varId, string $color, int $cant) => [
+        'quantity' => $cant, 'supplier_price' => 14500, 'product_id' => 1937178,
+        'product' => ['sku' => 'AND2512-45', 'name' => 'Zapato suela en goma AND2512-45'],
+        'variation_id' => $varId, 'variation' => ['id' => $varId, 'attribute_values' => [['value' => '20-21'], ['value' => $color]]],
+    ];
+
+    return [
+        'id' => 98922803, 'status' => 'GUIA_GENERADA', 'shipping_guide' => '064109483294', 'shipping_company' => 'ENVIA',
+        'created_at' => '2026-11-30T09:32:00', 'name' => 'Adelfa', 'surname' => 'Castañeda', 'notes' => 'GRIS Y AZUL OSCURO TALLA 20-21',
+        'orderdetails' => [$linea(1749088, 'AZUL-OSCURO', 1), $linea(1749091, 'GRIS', $cantGris)], 'history' => [],
+    ];
+}
+
+/** Un pedido sin empacar del corte con los dos zapatos, como lo trae el sync de Dropi. */
+function erPedidoZapatos(): DropiPedido
+{
+    $p = erPedido('ER-ZAP', 'ER-VOL', '2026-11-24 08:00');
+    $items = app(\App\Modules\Dropi\Services\MapearPedidoDropiWeb::class)->desdeDetalle(erDetalleZapatos())->items;
+    \App\Modules\Dropi\Models\DropiPedidoItem::where('pedido_id', $p->id)->forceDelete();
+    foreach ($items as $i) {
+        \App\Modules\Dropi\Models\DropiPedidoItem::create([
+            'pedido_id' => $p->id, 'sku_dropi' => $i->skuDropi, 'producto_nombre' => $i->productoNombre,
+            'variacion' => $i->variacion, 'cantidad' => $i->cantidad, 'precio_proveedor_unit' => $i->precioProveedorUnit,
+        ]);
+    }
+
+    return $p->fresh();
+}
+
+it('«Lo que no salió del corte» pone un producto por renglón con el total: dos zapatos no se leen como uno (2-dic-2026)', function () {
+    $p = erPedidoZapatos();
+
+    $fila = app(\App\Modules\Dropi\Support\NoSalioDelCorte::class)->delCorte($this->corteEnTrabajo->id)['filas']->firstWhere('id', $p->id);
+    expect($fila['unidades'])->toBe(2)
+        ->and(collect($fila['items'])->pluck('variacion')->all())->toBe(['20-21 / AZUL-OSCURO', '20-21 / GRIS']);
+
+    $this->actingAs($this->empacador);
+    Livewire::test(EstacionEmpaque::class)->call('verPestana', 'no_salio')
+        ->assertSeeText('2 productos · 2 unidades')
+        ->assertSeeText('· 20-21 / AZUL-OSCURO')
+        ->assertSeeText('· 20-21 / GRIS');
+});
+
+it('la lupa 🔍 muestra el pedido del ERP y de Dropi con las notas, y avisa si no coinciden (2-dic-2026)', function () {
+    $p = erPedidoZapatos();
+    $this->actingAs($this->empacador);
+
+    // Coinciden: dos zapatos en los dos lados, con la nota de la clienta.
+    test()->partialMock(\App\Modules\Dropi\Clients\DropiWebClient::class, fn ($m) => $m->shouldReceive('pedidoDetalle')->andReturn(erDetalleZapatos()));
+    Livewire::test(EstacionEmpaque::class)->call('verPestana', 'no_salio')
+        ->mountAction('verPedido', ['pedido' => $p->id])
+        ->assertMountedActionModalSee('GRIS Y AZUL OSCURO TALLA 20-21')
+        ->assertMountedActionModalSee('El ERP y Dropi coinciden: 2 unidades')
+        ->assertMountedActionModalSee('En Dropi ahora · 2 productos · 2 unidades');
+
+    // En Dropi ahora son dos grises: lo dice en rojo.
+    test()->partialMock(\App\Modules\Dropi\Clients\DropiWebClient::class, fn ($m) => $m->shouldReceive('pedidoDetalle')->andReturn(erDetalleZapatos(cantGris: 2)));
+    Livewire::test(EstacionEmpaque::class)->call('verPestana', 'no_salio')
+        ->mountAction('verPedido', ['pedido' => $p->id])
+        ->assertMountedActionModalSee('El ERP y Dropi NO coinciden')
+        ->assertMountedActionModalSee('En Dropi ahora · 2 productos · 3 unidades');
+
+    // Dropi no responde: igual muestra lo del ERP.
+    test()->partialMock(\App\Modules\Dropi\Clients\DropiWebClient::class, fn ($m) => $m->shouldReceive('pedidoDetalle')->andThrow(new RuntimeException('cURL error 28: timeout')));
+    Livewire::test(EstacionEmpaque::class)->call('verPestana', 'no_salio')
+        ->mountAction('verPedido', ['pedido' => $p->id])
+        ->assertMountedActionModalSee('No se pudo consultar Dropi')
+        ->assertMountedActionModalSee('En el ERP · 2 productos · 2 unidades');
+
+    // Sólo leyó: el pedido sigue igual.
+    expect((int) $p->fresh()->items()->sum('cantidad'))->toBe(2);
+});
