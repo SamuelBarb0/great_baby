@@ -151,3 +151,60 @@ it('«Pedidos Dropi» muestra la tarjeta del reporte de hoy, con su avance y cu�
         ->mountAction('verDetalle', ['lote' => $lote->id])
         ->assertMountedActionModalSee(['Necesitan tu acción', 'Timeout', 'Salieron bien']);
 });
+
+describe('reporte que falla por un choque con el sync (2-dic-2026: deadlock en el lote 13)', function () {
+    it('marcar impresos va en bloques y deja la pila en orden, detrás de lo que ya estaba', function () {
+        $previo = pcrPedido($this->corte, '700');
+        DB::table('dropi_pedidos')->where('id', $previo->id)->update(['orden_empaque' => 50]);
+        $pedidos = collect(range(1, 60))->map(fn ($i) => pcrPedido($this->corte, (string) (800 + $i)));
+        $lote = DropiLoteImpresion::create(['corte_id' => $this->corte->id, 'pedidos' => $pedidos->pluck('id')->all(), 'total' => 60, 'estado' => DropiLoteImpresion::ARMANDO]);
+
+        $marcar = new ReflectionMethod(\App\Modules\Dropi\Services\ImprimirGuiasDropi::class, 'marcarImpresos');
+        $marcar->invoke(app(\App\Modules\Dropi\Services\ImprimirGuiasDropi::class), $pedidos->pluck('id')->all(), $lote);
+
+        $orden = DropiPedido::whereIn('id', $pedidos->pluck('id'))->orderBy('id')->pluck('orden_empaque')->all();
+        expect($orden)->toBe(range(51, 110))
+            ->and(DropiPedido::whereIn('id', $pedidos->pluck('id'))->whereNotNull('guia_impresa_at')->where('lote_impresion_id', $lote->id)->count())->toBe(60)
+            ->and(\App\Modules\Dropi\Services\ImprimirGuiasDropi::MARCAR_POR_BLOQUE)->toBeLessThan(60);
+    });
+
+    it('«Reintentar» de un reporte con todos los stickers bajados vuelve a armar el PDF desde la parte 1, sin pedir guías', function () {
+        \Illuminate\Support\Facades\Queue::fake();
+        $lote = DropiLoteImpresion::create([
+            'corte_id' => $this->corte->id, 'pedidos' => [1, 2], 'total' => 2, 'descargados' => 2,
+            'partes' => ['x/lote-parte-1.pdf'], 'estado' => DropiLoteImpresion::ERROR, 'error' => 'SQLSTATE[40001]: Deadlock found',
+        ]);
+
+        Livewire::test(ReporteGuiasWidget::class)
+            ->assertSee('Falló: SQLSTATE[40001]')
+            ->assertSee('Reintentar')
+            ->callAction('reintentarLote', arguments: ['lote' => $lote->id]);
+
+        expect($lote->fresh()->estado)->toBe(DropiLoteImpresion::ARMANDO)
+            ->and($lote->fresh()->partes)->toBe([])
+            ->and($lote->fresh()->error)->toBeNull();
+        \Illuminate\Support\Facades\Queue::assertPushed(\App\Modules\Dropi\Jobs\ArmarParteLoteJob::class, fn ($j) => $j->loteId === $lote->id && $j->parte === 1);
+        \Illuminate\Support\Facades\Queue::assertNotPushed(\App\Modules\Dropi\Jobs\GenerarGuiasEnBloqueJob::class);
+    });
+
+    it('«Reintentar» de un reporte que falló bajando stickers vuelve a empezar la descarga', function () {
+        \Illuminate\Support\Facades\Queue::fake();
+        $p = pcrPedido($this->corte, '901');
+        DB::table('dropi_pedidos')->where('id', $p->id)->update(['guia' => '240099990901']);
+        $lote = DropiLoteImpresion::create([
+            'corte_id' => $this->corte->id, 'pedidos' => [$p->id], 'total' => 1, 'descargados' => 0,
+            'estado' => DropiLoteImpresion::ERROR, 'error' => 'se cayó bajando',
+        ]);
+
+        app(\App\Modules\Dropi\Services\ImprimirGuiasDropi::class)->reintentar($lote);
+
+        expect($lote->fresh()->estado)->toBe(DropiLoteImpresion::DESCARGANDO);
+        \Illuminate\Support\Facades\Queue::assertPushed(\App\Modules\Dropi\Jobs\DescargarStickersLoteJob::class);
+    });
+
+    it('un reporte que no está en error no ofrece «Reintentar»', function () {
+        DropiLoteImpresion::create(['corte_id' => $this->corte->id, 'pedidos' => [], 'total' => 0, 'estado' => DropiLoteImpresion::LISTO]);
+
+        Livewire::test(ReporteGuiasWidget::class)->assertDontSee('Reintentar');
+    });
+});

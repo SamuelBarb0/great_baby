@@ -81,6 +81,27 @@ class ReporteGuiasWidget extends Widget implements HasActions, HasSchemas
             ->modalCancelActionLabel('Cerrar');
     }
 
+    /** «Reintentar» un reporte que quedó en error (2-dic-2026: un deadlock dejó un corte sin estación). */
+    public function reintentarLoteAction(): Action
+    {
+        return Action::make('reintentarLote')
+            ->label('Reintentar')
+            ->icon('heroicon-o-arrow-path')
+            ->size('sm')
+            ->color('danger')
+            ->requiresConfirmation()
+            ->modalHeading('Reintentar el reporte')
+            ->modalDescription('No vuelve a pedir guías a Dropi: termina de armar el PDF y deja los pedidos en la estación de empaque.')
+            ->action(function (array $arguments) {
+                $lote = DropiLoteImpresion::find($arguments['lote'] ?? 0);
+                if (! $lote) {
+                    return;
+                }
+                app(\App\Modules\Dropi\Services\ImprimirGuiasDropi::class)->reintentar($lote);
+                \Filament\Notifications\Notification::make()->title('Reintentando el reporte')->body('En un momento queda listo para imprimir.')->success()->send();
+            });
+    }
+
     public static function enCurso(DropiLoteImpresion $l): bool
     {
         return in_array($l->estado, [DropiLoteImpresion::GENERANDO_GUIAS, DropiLoteImpresion::DESCARGANDO, DropiLoteImpresion::ARMANDO], true);

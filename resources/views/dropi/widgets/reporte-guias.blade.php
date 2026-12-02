@@ -49,6 +49,9 @@
                                 {{ count($l->partes) > 1 ? 'Parte ' . ($i + 1) : 'Imprimir reporte' }}
                             </x-filament::button>
                         @endforeach
+                        @if($l->estado === L::ERROR)
+                            {{ ($this->reintentarLoteAction)(['lote' => $l->id]) }}
+                        @endif
                         @if($conteo)
                             {{ ($this->verDetalleAction)(['lote' => $l->id]) }}
                         @endif

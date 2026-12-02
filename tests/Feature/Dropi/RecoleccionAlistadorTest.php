@@ -523,3 +523,20 @@ it('«Pedidos Dropi» muestra el camino del día y «Generar corte de hoy», y n
     $lista->callAction('generarCorteDeHoy')->assertNotified('Ya hay un corte generándose');
     expect(DropiLoteImpresion::count())->toBe($antes);
 });
+
+it('el PDF del alistador cuenta lo mismo que la pantalla: solo lo impreso, no lo que se quedó sin guía (2-dic-2026: 91 en papel, 87 en pantalla)', function () {
+    $impreso = pedidoEnCorte('G-PDF1', [['SKU-899', 3]]);
+    // Otro pedido del mismo corte que Dropi no dejó sacar guía: sin reporte, sin imprimir.
+    $sinGuia = pedidoEnCorte('G-PDF2', [['SKU-899', 2]]);
+    DropiPedido::whereKey($sinGuia->id)->update(['lote_impresion_id' => null, 'guia_impresa_at' => null]);
+    $this->actingAs($this->aracely);
+
+    $unidades = null;
+    \Illuminate\Support\Facades\View::composer('dropi.pdf.recoleccion', function ($v) use (&$unidades) {
+        $unidades = $v->getData()['unidades'];
+    });
+    $this->get(route('dropi.recoleccion.pdf', $impreso->corte_id))->assertOk();
+
+    $pantalla = array_sum(array_column(app(\App\Modules\Dropi\Support\RecoleccionDelCorte::class)->conMarcasImpresos($impreso->corte_id), 'total_unidades'));
+    expect($unidades)->toBe(3)->and($unidades)->toBe($pantalla);
+});

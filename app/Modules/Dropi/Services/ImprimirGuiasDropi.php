@@ -243,17 +243,48 @@ class ImprimirGuiasDropi
      */
     private function marcarImpresos(array $ids, DropiLoteImpresion $lote): void
     {
-        Cache::lock('dropi:orden-empaque', 30)->block(10, function () use ($ids, $lote) {
+        Cache::lock('dropi:orden-empaque', 60)->block(20, function () use ($ids, $lote) {
             $base = (int) DropiPedido::withTrashed()->max('orden_empaque');
-            DB::transaction(function () use ($ids, $lote, $base) {
-                foreach ($ids as $i => $id) {
-                    DropiPedido::whereKey($id)->update([
-                        'guia_impresa_at' => now(), 'guia_impresa_por' => $lote->user_id,
-                        'orden_empaque' => $base + $i + 1, 'lote_impresion_id' => $lote->id,
-                    ]);
-                }
-            });
+            // En bloques cortos y con reintento (2-dic-2026): los 215 de un corte en
+            //   una sola transacción chocaron con el sync de Dropi (deadlock), el lote
+            //   quedó en error y el corte entero no llegó a la estación.
+            foreach (array_chunk($ids, self::MARCAR_POR_BLOQUE, true) as $bloque) {
+                DB::transaction(function () use ($bloque, $lote, $base) {
+                    foreach ($bloque as $i => $id) {
+                        DropiPedido::whereKey($id)->update([
+                            'guia_impresa_at' => now(), 'guia_impresa_por' => $lote->user_id,
+                            'orden_empaque' => $base + $i + 1, 'lote_impresion_id' => $lote->id,
+                        ]);
+                    }
+                }, self::INTENTOS_SI_CHOCA);
+            }
         });
+    }
+
+    /** Cuántos pedidos se marcan impresos por transacción. */
+    public const MARCAR_POR_BLOQUE = 25;
+
+    /** Cuántas veces se reintenta un bloque si MySQL lo cancela por un choque (deadlock). */
+    public const INTENTOS_SI_CHOCA = 5;
+
+    /**
+     * «Reintentar» de un reporte que quedó en error (2-dic-2026). Si ya bajó todos
+     * los stickers, vuelve a armar el PDF desde la parte 1 (y con la última quedan
+     * impresos); si no, vuelve a empezar la descarga. No pide guías otra vez.
+     */
+    public function reintentar(DropiLoteImpresion $lote): void
+    {
+        if ($lote->estado !== DropiLoteImpresion::ERROR) {
+            return;
+        }
+        if ($lote->total > 0 && $lote->descargados >= $lote->total) {
+            $lote->update(['estado' => DropiLoteImpresion::ARMANDO, 'partes' => [], 'error' => null]);
+            \App\Modules\Dropi\Jobs\ArmarParteLoteJob::dispatch($lote->id, 1);
+
+            return;
+        }
+        $lote->update(['error' => null]);
+        $this->iniciar($lote);
     }
 
     private function legible(string $bytes): bool

@@ -26,7 +26,9 @@ class RecoleccionPdfController extends Controller
 
         // Por cantidad, o por el recorrido si el alistador lo escogió (26-nov-2026).
         $orden = RecoleccionDelCorte::ordenValido(request()->query('orden'));
-        $filas = app(RecoleccionDelCorte::class)->conMarcas($corte->id, $orden);
+        // Lo mismo que la pantalla del alistador (2-dic-2026: el papel decía 91 celulares
+        //   y la pantalla 87): sólo lo impreso, que es lo que tiene guía y se puede empacar.
+        $filas = app(RecoleccionDelCorte::class)->conMarcasImpresos($corte->id, $orden);
 
         return Pdf::loadView('dropi.pdf.recoleccion', [
             'corte' => $corte,
