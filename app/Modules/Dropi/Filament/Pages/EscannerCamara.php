@@ -79,8 +79,9 @@ class EscannerCamara extends Page
         $estado = $pedido->estado;
         $recienDespachado = $pedido->despachado_at && $pedido->despachado_at->isSameDay(now());
 
-        if (in_array($estado, [EstadoPedidoDropi::Despachado, EstadoPedidoDropi::Entregado, EstadoPedidoDropi::Pagado], true)) {
-            if ($recienDespachado) {
+        // «Devolución en camino»: la caja está volviendo (mismo criterio que EscanerController).
+        if (in_array($estado, [EstadoPedidoDropi::Despachado, EstadoPedidoDropi::Entregado, EstadoPedidoDropi::Pagado, EstadoPedidoDropi::DevolucionEnCamino], true)) {
+            if ($recienDespachado && $estado !== EstadoPedidoDropi::DevolucionEnCamino) {
                 return [
                     'accion' => 'doble_escaneo',
                     'pedido_id' => $pedido->id, 'guia' => $guia,
@@ -93,7 +94,7 @@ class EscannerCamara extends Page
                 'accion' => 'proponer_devolucion',
                 'pedido_id' => $pedido->id, 'guia' => $guia,
                 'titulo' => '¿Es una devolución?',
-                'detalle' => "Esta guía salió el " . $pedido->despachado_at?->format('Y-m-d') . ". Confirma si volvió a bodega.",
+                'detalle' => \App\Http\Controllers\Dropi\EscanerController::detalleDevolucion($pedido),
                 'color' => 'info', 'context' => $ctx,
             ];
         }

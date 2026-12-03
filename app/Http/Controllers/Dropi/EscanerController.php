@@ -73,9 +73,11 @@ class EscanerController extends Controller implements HasMiddleware
 
         $recienDespachado = $pedido->despachado_at && $pedido->despachado_at->isSameDay(now());
 
-        if (in_array($pedido->estado, [EstadoPedidoDropi::Despachado, EstadoPedidoDropi::Entregado, EstadoPedidoDropi::Pagado], true)) {
+        // «Devolución en camino»: Dropi ya la marcó y la caja está llegando. Antes
+        //   caía en «Todavía no está empacado» y la mandaba a la Estación de Empaque.
+        if (in_array($pedido->estado, [EstadoPedidoDropi::Despachado, EstadoPedidoDropi::Entregado, EstadoPedidoDropi::Pagado, EstadoPedidoDropi::DevolucionEnCamino], true)) {
             $factura = $this->factura($pedido);
-            if ($recienDespachado) {
+            if ($recienDespachado && $pedido->estado !== EstadoPedidoDropi::DevolucionEnCamino) {
                 return response()->json([
                     'accion' => 'doble_escaneo', 'pedido_id' => $pedido->id, 'guia' => $guia,
                     'titulo' => '⚠️ Doble escaneo bloqueado',
@@ -86,7 +88,7 @@ class EscanerController extends Controller implements HasMiddleware
             return response()->json([
                 'accion' => 'proponer_devolucion', 'pedido_id' => $pedido->id, 'guia' => $guia,
                 'titulo' => '↩️ ¿Es una devolución?',
-                'detalle' => 'Esta guía salió el ' . $pedido->despachado_at?->format('Y-m-d') . '. Confirma si volvió a bodega.',
+                'detalle' => self::detalleDevolucion($pedido),
                 'color' => 'info', 'context' => $ctx, 'factura' => $factura,
             ]);
         }
@@ -198,6 +200,18 @@ class EscanerController extends Controller implements HasMiddleware
      *
      * @return array{numero:?string, electronica:bool, estado:string, motivo:?string, puede_facturar:bool}
      */
+    /** Lo que dice el escáner cuando una guía que ya salió vuelve a leerse. */
+    public static function detalleDevolucion(DropiPedido $pedido): string
+    {
+        if ($pedido->estado === EstadoPedidoDropi::DevolucionEnCamino) {
+            return 'Dropi la marcó como devolución'
+                .($pedido->devuelto_at ? ' el '.$pedido->devuelto_at->format('Y-m-d') : '')
+                .'. Regístrala con lo que llegó en la caja.';
+        }
+
+        return 'Esta guía salió el '.$pedido->despachado_at?->format('Y-m-d').'. Confirma si volvió a bodega.';
+    }
+
     private function factura(DropiPedido $pedido): array
     {
         $f = $pedido->factura_venta_id ? FacturaVenta::find($pedido->factura_venta_id) : null;

@@ -57,6 +57,11 @@ class RegistrarDevolucion
             if ($pedido->devolucion) {
                 throw new RuntimeException("La guía {$guia} ya tiene una devolución registrada.");
             }
+            if (! self::salioDeBodega($pedido)) {
+                throw new RuntimeException(
+                    "La guía {$guia} no ha salido de bodega (está {$pedido->estado->label()}): no puede volver como devolución."
+                );
+            }
 
             $esperados = self::esperados($pedido);
             $reescaneada = $recibidos !== null;
@@ -105,7 +110,15 @@ class RegistrarDevolucion
             // Re-audit DR-β UX (UX-C4) · NoLlegoFisicamente y BajaTotal NO
             //   generan movimiento de kardex. `reingresaInventario()`
             //   centraliza la decisión.
-            $movimientos = $destino->reingresaInventario()
+            // Sin salida en el kardex (pedidos de antes del arranque en cero, o
+            //   cuyo egreso se reversó) no hay nada que devolver: meterlas
+            //   sumaría unidades que el ERP nunca descontó, y sin costo. Quedan
+            //   recibidas; si hay stock de más, lo corrige el conteo físico.
+            $sinSalida = $destino->reingresaInventario() && ! self::tieneSalidaEnKardex($pedido);
+            if ($sinSalida) {
+                $devolucion->update(['notas' => trim(($devolucion->notas ?? '')."\n".self::NOTA_SIN_SALIDA)]);
+            }
+            $movimientos = $destino->reingresaInventario() && ! $sinSalida
                 ? $this->reingresarInventario($pedido, $destino, $userId, $recibidos)
                 : 0;
 
@@ -121,8 +134,36 @@ class RegistrarDevolucion
                 ['devuelto_at' => now()],
             );
 
-            return ['devolucion' => $devolucion, 'movimientos' => $movimientos, 'faltantes' => $faltantes];
+            return ['devolucion' => $devolucion, 'movimientos' => $movimientos, 'faltantes' => $faltantes, 'sin_salida' => $sinSalida];
         });
+    }
+
+    public const NOTA_SIN_SALIDA = '[Sin salida en el ERP] El pedido no descontó inventario al salir (anterior al arranque en cero): se recibió sin reingresar unidades.';
+
+    /** Estados de un pedido que todavía no sale de la bodega de Great Baby. */
+    private const SIN_SALIR = [
+        EstadoPedidoDropi::Pending,
+        EstadoPedidoDropi::PendienteInventario,
+        EstadoPedidoDropi::Alistando,
+        EstadoPedidoDropi::Empacado,
+        EstadoPedidoDropi::CanceladoDropi,
+        EstadoPedidoDropi::CanceladoGb,
+    ];
+
+    /**
+     * ¿El paquete salió? Lo dice el estado o, si después lo cancelaron, la
+     * fecha de despacho. Un pedido que no salió no puede volver: registrarlo
+     * sumaba al inventario unidades que nunca se fueron.
+     */
+    public static function salioDeBodega(DropiPedido $pedido): bool
+    {
+        return $pedido->despachado_at !== null || ! in_array($pedido->estado, self::SIN_SALIR, true);
+    }
+
+    /** ¿El empaque descontó unidades de este pedido que sigan fuera del kardex? */
+    public static function tieneSalidaEnKardex(DropiPedido $pedido): bool
+    {
+        return SalidaInventarioDropi::unidadesFuera($pedido->id) > 0;
     }
 
     /**

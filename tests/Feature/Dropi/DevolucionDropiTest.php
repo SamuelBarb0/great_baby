@@ -188,3 +188,144 @@ it('sin factura no hay nota crédito (y queda dicho por qué)', function () {
     expect(NotaCredito::count())->toBe(0)
         ->and(DropiDevolucion::sole()->notas)->toContain('sin factura previa');
 });
+
+// ─── Recepción con pistola en /admin (3-dic-2026) ───────────────────────────
+//   En prod había 924 guías en «Devolución en camino» y ninguna registrada.
+
+function devEnCamino(string $guia, int $cantidad, int $userId): DropiPedido
+{
+    $p = devDespachado($guia, $cantidad, $userId);
+    // Así la deja el sync cuando Dropi la marca DEVOLUCION.
+    $p->transicionar(EstadoPedidoDropi::DevolucionEnCamino, 'api', null, [], ['devuelto_at' => now()->subDays(2)]);
+
+    return $p->fresh();
+}
+
+function devPantalla(?array $query = null)
+{
+    $u = App\Models\User::factory()->create();
+    $u->assignRole(Spatie\Permission\Models\Role::firstOrCreate(['name' => 'Gerencia', 'guard_name' => 'web']));
+    test()->actingAs($u);
+    Filament\Facades\Filament::setCurrentPanel('admin');
+    $pagina = App\Modules\Dropi\Filament\Resources\DropiDevolucionResource\Pages\RegistrarDevolucion::class;
+
+    return $query ? Livewire\Livewire::withQueryParams($query)->test($pagina) : Livewire\Livewire::test($pagina);
+}
+
+it('no deja registrar como devolución un pedido que no ha salido de bodega', function () {
+    $p = devPedido('D-8', 1);
+    $p->transicionar(EstadoPedidoDropi::Alistando, 'manual', $this->user->id);
+    $p->transicionar(EstadoPedidoDropi::Empacado, 'manual', $this->user->id);
+
+    expect(fn () => RegistrarDevolucion::run('D-8', DestinoDevolucion::Reingreso, $this->user->id, null, ['v:'.$this->variante->id => 1]))
+        ->toThrow(RuntimeException::class, 'no ha salido de bodega');
+    expect(DropiDevolucion::count())->toBe(0);
+});
+
+it('una guía que no descontó inventario (anterior al arranque) se recibe sin reingresar unidades', function () {
+    // Dropi la despachó y la devolvió, pero el ERP nunca la empacó.
+    $p = devPedido('D-9', 2);
+    $p->transicionar(EstadoPedidoDropi::DevolucionEnCamino, 'api', null, [], ['devuelto_at' => now()->subDays(20)]);
+    $antes = InventarioMovimiento::sum('cantidad');
+
+    $r = RegistrarDevolucion::run('D-9', DestinoDevolucion::Reingreso, $this->user->id, null, ['v:'.$this->variante->id => 2]);
+
+    expect($r['sin_salida'])->toBeTrue()
+        ->and($r['movimientos'])->toBe(0)
+        ->and((int) InventarioMovimiento::sum('cantidad'))->toBe((int) $antes)
+        ->and($r['devolucion']->fresh()->notas)->toContain('[Sin salida en el ERP]')
+        ->and($p->fresh()->estado)->toBe(EstadoPedidoDropi::Devuelto)
+        ->and(MovimientoContable::where('origen_type', DropiDevolucion::class)->count())->toBe(0);
+});
+
+it('en /admin se recibe con la pistola: guía, productos, Enter y queda lista la siguiente', function () {
+    devEnCamino('D-10', 2, $this->user->id);
+    devEnCamino('D-11', 1, $this->user->id);
+
+    $pantalla = devPantalla()
+        ->set('guia', ' d-10 ')->call('buscarGuia')
+        ->assertSet('guia', 'D-10')
+        ->assertSet('aviso', null)
+        ->assertDispatched('devolucion-enfocar', campo: 'producto')
+        ->assertSet('destino', 'reingreso')
+        ->set('lectura', '7700000000999')->call('escanear')
+        ->assertNotDispatched('devolucion-enfocar', campo: 'registrar')
+        ->set('lectura', '7700000000999')->call('escanear')
+        ->assertDispatched('devolucion-enfocar', campo: 'registrar')
+        ->call('registrar')
+        ->assertSet('guia', '')
+        ->assertSet('pedido', null)
+        ->assertSet('ultimaRegistrada.guia', 'D-10')
+        ->assertSet('ultimaRegistrada.recibidas', 2)
+        ->assertDispatched('devolucion-enfocar', campo: 'guia')
+        ->assertSee('recibidas');
+
+    $d = DropiDevolucion::sole();
+    expect($d->unidades_recibidas)->toBe(2)
+        ->and(InventarioMovimiento::where('referencia_tipo', 'devolucion')->sum('cantidad'))->toEqual(2);
+
+    // La siguiente guía, sin salir de la pantalla.
+    $pantalla->set('guia', 'D-11')->call('buscarGuia')->assertSet('pedido.guia', 'D-11');
+});
+
+it('en /admin avisa la guía que no existe, la que no salió y la que ya se recibió', function () {
+    $empacado = devPedido('D-12', 1);
+    $empacado->transicionar(EstadoPedidoDropi::Alistando, 'manual', $this->user->id);
+    $empacado->transicionar(EstadoPedidoDropi::Empacado, 'manual', $this->user->id);
+    devEnCamino('D-13', 1, $this->user->id);
+    RegistrarDevolucion::run('D-13', DestinoDevolucion::Reingreso, $this->user->id, null, ['v:'.$this->variante->id => 1]);
+
+    devPantalla()
+        ->set('guia', 'NO-EXISTE')->call('buscarGuia')
+        ->assertSet('pedido', null)->assertSet('aviso', 'Guía NO-EXISTE no encontrada.')->assertSet('guia', '')
+        ->set('guia', 'D-12')->call('buscarGuia')
+        ->assertSet('pedido', null)->assertSee('no ha salido de bodega')
+        ->set('guia', 'D-13')->call('buscarGuia')
+        ->assertSet('pedido', null)->assertSee('ya tiene una devolución registrada');
+});
+
+it('el escáner de cámara ofrece la devolución de una guía en camino y la pantalla la abre con ?guia=', function () {
+    devEnCamino('D-14', 1, $this->user->id);
+
+    $r = app(App\Modules\Dropi\Filament\Pages\EscannerCamara::class)->analizarGuia('D-14');
+    expect($r['accion'])->toBe('proponer_devolucion')
+        ->and($r['detalle'])->toContain('Dropi la marcó como devolución');
+
+    $aracely = App\Models\User::factory()->create();
+    $aracely->assignRole(Spatie\Permission\Models\Role::firstOrCreate(['name' => 'Aracely', 'guard_name' => 'web']));
+    $this->actingAs($aracely)->postJson('/dropi/escaner/analizar', ['guia' => 'D-14'])
+        ->assertOk()->assertJsonPath('accion', 'proponer_devolucion');
+
+    devPantalla(['guia' => 'D-14'])->assertSet('pedido.guia', 'D-14');
+});
+
+it('«NO llegó físicamente» pide explicar en las notas antes de registrar', function () {
+    devEnCamino('D-15', 1, $this->user->id);
+
+    devPantalla()
+        ->set('guia', 'D-15')->call('buscarGuia')
+        ->set('destino', 'no_llego_fisicamente')->call('registrar')
+        ->assertSet('pedido.guia', 'D-15')
+        ->assertSee('escribe en las notas');
+    expect(DropiDevolucion::count())->toBe(0);
+});
+
+it('sin pistola: «Recibido» marca un producto completo (y lo quita) y «Llegó todo» marca el pedido', function () {
+    devEnCamino('D-16', 3, $this->user->id);
+    $clave = 'v:'.$this->variante->id;
+
+    devPantalla()
+        ->set('guia', 'D-16')->call('buscarGuia')
+        ->call('marcarRecibido', $clave)
+        ->assertSet("recibidos.{$clave}", 3)
+        ->assertDispatched('devolucion-enfocar', campo: 'registrar')
+        ->assertSee('✓ Recibido')
+        ->call('marcarRecibido', $clave)
+        ->assertSet("recibidos.{$clave}", 0)
+        ->call('marcarRecibido')
+        ->assertSet("recibidos.{$clave}", 3)
+        ->call('registrar')
+        ->assertSet('ultimaRegistrada.recibidas', 3);
+
+    expect(DropiDevolucion::sole()->unidades_recibidas)->toBe(3);
+});

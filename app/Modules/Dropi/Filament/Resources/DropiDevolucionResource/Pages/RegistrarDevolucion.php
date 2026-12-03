@@ -5,31 +5,36 @@ namespace App\Modules\Dropi\Filament\Resources\DropiDevolucionResource\Pages;
 use App\Modules\Dropi\Actions\RegistrarDevolucion as RegistrarDevolucionAction;
 use App\Modules\Dropi\Enums\DestinoDevolucion;
 use App\Modules\Dropi\Filament\Resources\DropiDevolucionResource;
+use App\Modules\Dropi\Models\DropiDevolucion;
 use App\Modules\Dropi\Models\DropiPedido;
-use Filament\Actions\Action;
-use Filament\Forms\Components\Select;
-use Filament\Forms\Components\Textarea;
-use Filament\Forms\Components\TextInput;
-use Filament\Forms\Concerns\InteractsWithForms;
-use Filament\Forms\Contracts\HasForms;
-use Filament\Notifications\Notification;
+use App\Modules\Inventario\Support\CostoPromedio;
 use Filament\Resources\Pages\Page;
-use Filament\Schemas\Components\Section;
-use Filament\Schemas\Schema;
 
-class RegistrarDevolucion extends Page implements HasForms
+/**
+ * Recepción de devoluciones con pistola (3-dic-2026). En producción había 924
+ * guías en «Devolución en camino» y ninguna devolución registrada: la guía la
+ * buscaba un campo que reaccionaba al salir de él, el Enter de la pistola
+ * intentaba registrar sin pedido y, al registrar, la pantalla se iba a la lista.
+ *
+ * Ahora es de corrido, sin soltar la pistola:
+ *   guía + Enter → abre el pedido y el cursor pasa a los productos;
+ *   productos + Enter → cuando están todos, el cursor queda en «Registrar»;
+ *   Enter → registra, suena y la pantalla queda lista para la siguiente guía.
+ */
+class RegistrarDevolucion extends Page
 {
-    use InteractsWithForms;
-
     protected static string $resource = DropiDevolucionResource::class;
 
     protected static ?string $title = 'Registrar devolución';
 
     protected string $view = 'dropi.pages.registrar-devolucion';
 
-    public ?array $data = [];
+    public string $guia = '';
 
     public ?DropiPedido $pedido = null;
+
+    /** Por qué la guía leída no se puede recibir (no existe, no salió, ya está). */
+    public ?string $aviso = null;
 
     /** 5.4 · lo escaneado al recibir: clave `v:{id}` / `p:{id}` => unidades. */
     public array $recibidos = [];
@@ -38,9 +43,24 @@ class RegistrarDevolucion extends Page implements HasForms
 
     public ?string $ultimaLectura = null;
 
+    public string $destino = DestinoDevolucion::Reingreso->value;
+
+    public string $notas = '';
+
+    /** Lo normal es que vuelva bien: los otros destinos se abren a pedido. */
+    public bool $cambiarDestino = false;
+
+    /** Resumen de la última registrada, para confirmar sin salir de la pantalla. */
+    public ?array $ultimaRegistrada = null;
+
     public function mount(): void
     {
-        $this->form->fill();
+        // El escáner de cámara manda acá con `?guia=` cuando propone la devolución.
+        $guia = (string) request()->query('guia', '');
+        if (trim($guia) !== '') {
+            $this->guia = $guia;
+            $this->buscarGuia();
+        }
     }
 
     public static function canAccess(array $parameters = []): bool
@@ -50,43 +70,52 @@ class RegistrarDevolucion extends Page implements HasForms
         return DropiDevolucionResource::canCreate();
     }
 
-    public function form(Schema $schema): Schema
+    public function buscarGuia(): void
     {
-        return $schema->components([
-            Section::make('1 · Escanear o ingresar guía')->schema([
-                TextInput::make('guia')
-                    ->label('Guía Dropi')
-                    ->placeholder('GUI-000001')
-                    ->required()
-                    ->live(onBlur: true)
-                    ->afterStateUpdated(function ($state) {
-                        $this->pedido = $state ? DropiPedido::with(['items.variante.producto', 'items.producto'])->where('guia', strtoupper(trim($state)))->first() : null;
-                        $this->recibidos = $this->pedido
-                            ? array_map(fn () => 0, RegistrarDevolucionAction::esperados($this->pedido))
-                            : [];
-                        $this->ultimaLectura = null;
-                        if ($state && ! $this->pedido) {
-                            Notification::make()->title("Guía {$state} no encontrada")->danger()->send();
-                        }
-                    }),
-            ]),
-            Section::make('3 · Decidir destino del inventario')
-                ->description('Elige según la verificación física del producto')
-                ->schema([
-                    Select::make('destino')
-                        ->label('Destino')
-                        ->options(collect(DestinoDevolucion::cases())->mapWithKeys(fn ($d) => [$d->value => $d->label()]))
-                        ->required(),
-                    Textarea::make('notas')->columnSpanFull(),
-                ])
-                ->visible(fn () => $this->pedido !== null),
-        ])->statePath('data');
+        $codigo = strtoupper(trim($this->guia));
+        $this->reiniciarPedido();
+        if ($codigo === '') {
+            return;
+        }
+
+        // Como la Estación de Empaque: la guía o el número de orden de Dropi.
+        $pedido = DropiPedido::with(['items.variante.producto', 'items.producto'])
+            ->where(fn ($q) => $q->where('guia', $codigo)->orWhere('dropi_orden_id', $codigo))
+            ->first();
+
+        if (! $pedido) {
+            $this->rechazar("Guía {$codigo} no encontrada.");
+
+            return;
+        }
+        if ($pedido->devolucion) {
+            $this->rechazar("La guía {$pedido->guia} ya tiene una devolución registrada.");
+
+            return;
+        }
+        if (! RegistrarDevolucionAction::salioDeBodega($pedido)) {
+            $this->rechazar("La guía {$pedido->guia} no ha salido de bodega (está {$pedido->estado->label()}).");
+
+            return;
+        }
+
+        $this->pedido = $pedido;
+        $this->guia = $pedido->guia;
+        $this->recibidos = array_map(fn () => 0, RegistrarDevolucionAction::esperados($pedido));
+        $this->sonar('ok');
+        $this->enfocar($this->recibidos ? 'producto' : 'registrar');
+    }
+
+    /** No salió del ERP: se recibe sin reingresar (ver RegistrarDevolucion). */
+    public function sinSalidaEnKardex(): bool
+    {
+        return $this->pedido !== null && ! RegistrarDevolucionAction::tieneSalidaEnKardex($this->pedido);
     }
 
     /**
      * Renglones a re-escanear: referencia, esperadas y códigos que acepta.
      *
-     * @return array<string, array{referencia:string, esperadas:int, codigos:list<string>}>
+     * @return array<string, array{referencia:string, nombre:string, esperadas:int, codigos:list<string>}>
      */
     public function porEscanear(): array
     {
@@ -96,7 +125,7 @@ class RegistrarDevolucion extends Page implements HasForms
         $out = [];
         foreach ($this->pedido->items as $i) {
             if (! $i->variante_id && ! $i->producto_id) continue;
-            $clave = \App\Modules\Inventario\Support\CostoPromedio::clave($i->variante_id, $i->producto_id);
+            $clave = CostoPromedio::clave($i->variante_id, $i->producto_id);
             $codigo = $i->variante_id ? $i->variante?->codigo_barras : ($i->producto?->referencia);
             $producto = $i->variante?->producto ?? $i->producto;
             $out[$clave] ??= [
@@ -116,60 +145,152 @@ class RegistrarDevolucion extends Page implements HasForms
     {
         $codigo = strtoupper(trim($this->lectura));
         $this->lectura = '';
-        if ($codigo === '') return;
+        if ($codigo === '' || ! $this->pedido) return;
 
         foreach ($this->porEscanear() as $clave => $r) {
             if (! in_array($codigo, $r['codigos'], true)) continue;
             if (($this->recibidos[$clave] ?? 0) >= $r['esperadas']) {
                 $this->ultimaLectura = "⚠ {$r['referencia']}: ya están las {$r['esperadas']} que se despacharon";
+                $this->sonar('warn');
+
                 return;
             }
             $this->recibidos[$clave] = ($this->recibidos[$clave] ?? 0) + 1;
             $this->ultimaLectura = "✓ {$r['referencia']} ({$this->recibidos[$clave]}/{$r['esperadas']})";
+            $this->sonar('ok');
+            if ($this->completo()) {
+                $this->enfocar('registrar');
+            }
+
             return;
         }
         $this->ultimaLectura = "✖ {$codigo} no es de este pedido";
+        $this->sonar('error');
     }
 
-    public function ajustar(string $clave, int $delta): void
+    /**
+     * Sin pistola (etiqueta que no lee, producto sin código): un clic marca
+     * recibidas todas las unidades de ese producto, y otro clic las quita.
+     * Sin clave, marca el pedido entero («Llegó todo»).
+     */
+    public function marcarRecibido(?string $clave = null): void
     {
-        $max = $this->porEscanear()[$clave]['esperadas'] ?? 0;
-        $this->recibidos[$clave] = max(0, min($max, ($this->recibidos[$clave] ?? 0) + $delta));
+        $renglones = $this->porEscanear();
+        if ($clave === null) {
+            foreach ($renglones as $k => $r) {
+                $this->recibidos[$k] = $r['esperadas'];
+            }
+        } elseif (isset($renglones[$clave])) {
+            $max = $renglones[$clave]['esperadas'];
+            $this->recibidos[$clave] = ($this->recibidos[$clave] ?? 0) >= $max ? 0 : $max;
+        } else {
+            return;
+        }
+
+        $this->ultimaLectura = null;
+        $this->enfocar($this->completo() ? 'registrar' : 'producto');
+    }
+
+    public function completo(): bool
+    {
+        $esperadas = array_sum(array_column($this->porEscanear(), 'esperadas'));
+
+        return $esperadas > 0 && array_sum($this->recibidos) === $esperadas;
     }
 
     public function registrar(): void
     {
-        $data = $this->form->getState();
+        if (! $this->pedido) {
+            $this->enfocar('guia');
+
+            return;
+        }
+        $destino = DestinoDevolucion::tryFrom($this->destino);
+        if (! $destino) {
+            $this->rechazar('Elige el destino del inventario.', limpiar: false);
+
+            return;
+        }
+        // Re-audit DR-β UX (UX-C4) · «no llegó» es material: exige explicar cómo se detectó.
+        if ($destino === DestinoDevolucion::NoLlegoFisicamente && mb_strlen(trim($this->notas)) < 10) {
+            $this->rechazar('Para «NO llegó físicamente» escribe en las notas cómo se detectó (mínimo 10 letras).', limpiar: false);
+
+            return;
+        }
 
         try {
-            $result = RegistrarDevolucionAction::run(
-                guia: $data['guia'],
-                destino: DestinoDevolucion::from($data['destino']),
-                userId: auth()->id(),
-                notas: $data['notas'] ?? null,
+            $r = RegistrarDevolucionAction::run(
+                guia: $this->pedido->guia,
+                destino: $destino,
+                userId: (int) auth()->id(),
+                notas: trim($this->notas) ?: null,
                 recibidos: $this->recibidos,
             );
-
-            Notification::make()
-                ->title('Devolución registrada')
-                ->body("Guía {$data['guia']} · destino: " . DestinoDevolucion::from($data['destino'])->label() . " · movimientos: {$result['movimientos']}"
-                    .(($f = array_sum($result['faltantes'])) ? " · faltaron {$f} unidad(es), quedó anotado" : ''))
-                ->success()
-                ->send();
-
-            $this->redirect(DropiDevolucionResource::getUrl('index'));
         } catch (\Throwable $e) {
-            Notification::make()->title('No se pudo registrar')->body($e->getMessage())->danger()->send();
+            $this->rechazar($e->getMessage(), limpiar: false);
+
+            return;
+        }
+
+        $faltan = array_sum($r['faltantes']);
+        $this->ultimaRegistrada = [
+            'guia' => $this->pedido->guia,
+            'cliente' => $this->pedido->cliente_nombre,
+            'recibidas' => (int) $r['devolucion']->unidades_recibidas,
+            'esperadas' => (int) $r['devolucion']->unidades_esperadas,
+            'destino' => $destino->label(),
+            'faltan' => $faltan,
+            'sin_salida' => (bool) $r['sin_salida'],
+        ];
+        $this->guia = '';
+        $this->reiniciarPedido();
+        $this->destino = DestinoDevolucion::Reingreso->value;
+        $this->cambiarDestino = false;
+        $this->notas = '';
+        $this->sonar($faltan || $r['sin_salida'] ? 'warn' : 'ok');
+        $this->enfocar('guia');
+    }
+
+    /** Devoluciones registradas hoy (hora de Bogotá), para llevar la cuenta. */
+    public function registradasHoy(): int
+    {
+        return DropiDevolucion::where('recibido_at', '>=', now()->startOfDay())->count();
+    }
+
+    /** Guías que Dropi marcó como devolución y la bodega aún no recibe. */
+    public function vienenDeVuelta(): int
+    {
+        return DropiPedido::where('estado', \App\Modules\Dropi\Enums\EstadoPedidoDropi::DevolucionEnCamino)
+            ->whereDoesntHave('devolucion')
+            ->count();
+    }
+
+    private function reiniciarPedido(): void
+    {
+        $this->pedido = null;
+        $this->aviso = null;
+        $this->recibidos = [];
+        $this->lectura = '';
+        $this->ultimaLectura = null;
+    }
+
+    private function rechazar(string $mensaje, bool $limpiar = true): void
+    {
+        $this->aviso = $mensaje;
+        $this->sonar('error');
+        if ($limpiar) {
+            $this->guia = '';
+            $this->enfocar('guia');
         }
     }
 
-    protected function getFormActions(): array
+    private function sonar(string $tipo): void
     {
-        return [
-            Action::make('registrar')
-                ->label('Registrar devolución')
-                ->color('primary')
-                ->action('registrar'),
-        ];
+        $this->dispatch('devolucion-sonido', tipo: $tipo);
+    }
+
+    private function enfocar(string $campo): void
+    {
+        $this->dispatch('devolucion-enfocar', campo: $campo);
     }
 }

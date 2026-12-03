@@ -28,9 +28,19 @@ beforeEach(function () {
     $corte = \App\Modules\Dropi\Actions\AsignarCorteACarga::run(\Carbon\CarbonImmutable::now());
     $this->pedido = DropiPedido::create([
         'corte_id' => $corte->id, 'guia' => 'GUIA-TRZ-1', 'dropi_orden_id' => '7001', 'cliente_nombre' => 'Ana',
-        'monto_esperado_proveedor' => 1000, 'estado' => 'devolucion_en_camino',
+        'monto_esperado_proveedor' => 1000,
     ]);
+    // `estado` no es asignable en masa: sin esto el pedido quedaba «Nuevo», y
+    //   desde el 3-dic no se puede devolver lo que no salió de bodega.
+    $this->pedido->forceFill(['estado' => 'devolucion_en_camino', 'despachado_at' => now()->subDays(5)])->save();
 });
+
+/** El empaque descontó estas unidades: sin esa salida la devolución no reingresa nada (3-dic-2026). */
+function trzSalio(DropiPedido $pedido, Producto $producto, ?int $varianteId, int $cantidad, int $bodegaId): void
+{
+    InventarioMovimiento::create(['producto_id' => $producto->id, 'variante_id' => $varianteId, 'ubicacion_id' => $bodegaId, 'tipo' => 'egreso',
+        'cantidad' => -$cantidad, 'referencia_tipo' => DescontarInventarioAlEmpacar::REFERENCIA_TIPO, 'referencia_id' => $pedido->id, 'notas' => 'Empaque']);
+}
 
 function trzAgregado(string $ref = 'AGR-1'): Producto
 {
@@ -44,10 +54,11 @@ function trzAgregado(string $ref = 'AGR-1'): Producto
 it('la devolución reingresa los productos agregados y apunta al pedido devuelto', function () {
     $agregado = trzAgregado();
     DropiPedidoItem::create(['pedido_id' => $this->pedido->id, 'producto_id' => $agregado->id, 'variante_id' => null, 'cantidad' => 2, 'precio_proveedor_unit' => 1000]);
+    trzSalio($this->pedido, $agregado, null, 2, $this->bodega->id);
 
     $r = RegistrarDevolucion::run('GUIA-TRZ-1', DestinoDevolucion::Reingreso, $this->gerente->id, 'Cliente no estaba');
 
-    $mov = InventarioMovimiento::where('producto_id', $agregado->id)->whereNull('variante_id')->sole();
+    $mov = InventarioMovimiento::where('producto_id', $agregado->id)->whereNull('variante_id')->where('referencia_tipo', 'devolucion')->sole();
     expect($r['movimientos'])->toBe(1)
         ->and((int) $mov->cantidad)->toBe(2)
         ->and($mov->referencia_tipo)->toBe('devolucion')
@@ -61,6 +72,7 @@ it('la devolución reingresa también los granulares, una vez por variante', fun
     $p = Producto::create(['referencia' => 'GRA-1', 'nombre' => 'Granular test', 'desglose_stock' => true]);
     $v = ProductoVariante::create(['producto_id' => $p->id, 'color_codigo' => 'ROJ', 'color_nombre' => 'Rojo', 'codigo_barras' => '7700000099991']);
     DropiPedidoItem::create(['pedido_id' => $this->pedido->id, 'producto_id' => $p->id, 'variante_id' => $v->id, 'cantidad' => 3, 'precio_proveedor_unit' => 1000]);
+    trzSalio($this->pedido, $p, $v->id, 3, $this->bodega->id);
 
     $r = RegistrarDevolucion::run('GUIA-TRZ-1', DestinoDevolucion::Reingreso, $this->gerente->id);
 
