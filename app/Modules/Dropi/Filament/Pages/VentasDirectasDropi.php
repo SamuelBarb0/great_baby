@@ -38,9 +38,10 @@ class VentasDirectasDropi extends PaginaTablaDropi
 
     protected static ?string $navigationLabel = 'Ventas directas';
 
-    protected static string|\UnitEnum|null $navigationGroup = 'Contabilidad';
+    // En «Productos» (Lahida, 3-dic-2026): es vender producto, junto a buscar e inventario.
+    protected static string|\UnitEnum|null $navigationGroup = 'Productos';
 
-    protected static ?int $navigationSort = 1;
+    protected static ?int $navigationSort = 3;
 
     protected static ?string $title = 'Ventas directas · fuera de Dropi';
 
@@ -61,8 +62,8 @@ class VentasDirectasDropi extends PaginaTablaDropi
         return Permisos::puedeAccion(auth()->user(), 'facturas', 'crear');
     }
 
-    /** El formulario de la cotización (nueva o corregida). */
-    private static function formulario(): array
+    /** El formulario del pedido (nuevo o corregido); $cotizacion muestra la vigencia. */
+    private static function formulario(bool $cotizacion = false): array
     {
         return [
             Grid::make(3)->schema([
@@ -71,9 +72,46 @@ class VentasDirectasDropi extends PaginaTablaDropi
                         ->where(fn ($q) => $q->where('nombre_completo', 'like', "%{$s}%")->orWhere('razon_social', 'like', "%{$s}%")->orWhere('numero_documento', 'like', "{$s}%"))
                         ->limit(30)->get()->mapWithKeys(fn ($c) => [$c->id => trim(($c->razon_social ?: $c->nombre_completo).' · '.$c->numero_documento, ' ·')])->all())
                     ->getOptionLabelUsing(fn ($value) => ($c = Contacto::find($value)) ? trim(($c->razon_social ?: $c->nombre_completo).' · '.$c->numero_documento, ' ·') : $value)
-                    ->helperText('Si el cliente no existe, créelo primero en Terceros.'),
+                    // Lahida, 3-dic-2026: el cliente se crea aquí mismo, sin ir a
+                    //   Terceros. Una ficha por documento: si ya existe, se usa esa.
+                    ->createOptionForm([
+                        TextInput::make('nombre')->label('Nombre o razón social')->required()->maxLength(180),
+                        Grid::make(2)->schema([
+                            Select::make('tipo_documento')->label('Tipo de documento')->required()->default('CC')
+                                ->options(['CC' => 'CC', 'NIT' => 'NIT', 'CE' => 'CE', 'PP' => 'Pasaporte']),
+                            TextInput::make('numero_documento')->label('Número de documento')->required()->maxLength(30),
+                            TextInput::make('telefono')->label('Teléfono')->tel()->maxLength(30),
+                            TextInput::make('email')->label('Correo')->email()->maxLength(120),
+                            TextInput::make('ciudad')->maxLength(80),
+                            TextInput::make('direccion')->label('Dirección')->maxLength(180),
+                        ]),
+                    ])
+                    ->createOptionModalHeading('Cliente nuevo')
+                    ->createOptionAction(fn (Action $action) => $action->modalSubmitActionLabel('Crear cliente')->modalCancelActionLabel('Cancelar'))
+                    ->createOptionUsing(fn (array $data) => \App\Modules\Dropi\Actions\RegistrarTerceroDropi::run($data + ['es_cliente' => true])['contacto']->id)
+                    ->helperText('¿No aparece? Créelo con el «+» de este campo.'),
                 DatePicker::make('fecha')->required()->default(now('America/Bogota')->toDateString()),
             ]),
+            // La pistola (3-dic-2026): cada lectura suma el producto al pedido. El
+            //   Enter del lector no envía el formulario: saca el foco (eso guarda
+            //   la lectura) y lo devuelve al campo para la siguiente.
+            TextInput::make('escanear')->label('Escanear producto')->dehydrated(false)->autofocus()
+                ->placeholder('Escanee con la pistola y se agrega abajo')
+                ->prefixIcon('heroicon-o-qr-code')
+                // `autofocus()` no alcanza dentro del modal (el modal enfoca otra cosa al abrir).
+                ->extraInputAttributes(['autocomplete' => 'off', 'x-init' => 'let n = 0; const f = () => { if ($el.offsetParent && document.activeElement !== $el) $el.focus(); if (document.activeElement !== $el && ++n < 20) setTimeout(f, 100) }; setTimeout(f, 100)', 'x-on:keydown.enter.prevent' => '$el.blur(); setTimeout(() => $el.focus(), 450)'])
+                ->live(onBlur: true)
+                ->helperText(fn (Get $get) => $get('escaneo_msg') ?: 'O agregue los productos a mano con «Agregar producto».')
+                ->afterStateUpdated(function (?string $state, Get $get, Set $set) {
+                    if (trim((string) $state) === '') {
+                        return;
+                    }
+                    $r = VentasDirectas::agregarPorCodigo((array) $get('items'), (string) $state);
+                    $set('items', $r['items']);
+                    $set('escaneo_msg', $r['mensaje']);
+                    $set('escanear', '');
+                }),
+            \Filament\Forms\Components\Hidden::make('escaneo_msg')->dehydrated(false),
             Repeater::make('items')->label('Productos')->required()->minItems(1)->maxItems(100)->defaultItems(1)
                 ->addActionLabel('Agregar producto')->columns(12)
                 ->schema([
@@ -112,7 +150,7 @@ class VentasDirectasDropi extends PaginaTablaDropi
                 TextInput::make('motivo_destino')->label('Por qué no va a lo fiscal')->columnSpan(2)
                     ->visible(fn (Get $get) => $get('destino_fiscal') && $get('destino_fiscal') !== DestinoFiscal::Siigo->value)
                     ->required(fn (Get $get) => $get('destino_fiscal') && $get('destino_fiscal') !== DestinoFiscal::Siigo->value),
-                DatePicker::make('valida_hasta')->label('Cotización válida hasta'),
+                DatePicker::make('valida_hasta')->label('Cotización válida hasta')->visible($cotizacion),
                 Textarea::make('observaciones')->columnSpan(2)->maxLength(1000),
             ]),
         ];
@@ -121,19 +159,22 @@ class VentasDirectasDropi extends PaginaTablaDropi
     protected function getHeaderActions(): array
     {
         return [
-            Action::make('nueva')->label('Nueva cotización')->icon('heroicon-o-plus')->modalWidth('7xl')
+            // «Nuevo pedido» (3-dic-2026): antes era «Nueva cotización» y había que
+            //   «Aceptar» antes de facturar; el pedido nace listo para facturar.
+            Action::make('nueva')->label('Nuevo pedido')->icon('heroicon-o-plus')->modalWidth('7xl')
+                ->modalHeading('Nuevo pedido')->modalSubmitActionLabel('Guardar pedido')->modalCancelActionLabel('Cancelar')
                 ->visible(fn () => self::puedeFacturar())
                 ->schema(self::formulario())
                 ->action(function (array $data) {
                     try {
-                        $v = VentasDirectas::guardar($data, auth()->user());
+                        $v = VentasDirectas::crearPedido($data, auth()->user());
                     } catch (PasoNoPermitido $e) {
                         Notification::make()->title('No se guardó')->body($e->getMessage())->danger()->send();
 
                         return;
                     }
-                    Notification::make()->title("Cotización {$v->numero} guardada")
-                        ->body('Por $'.number_format((float) $v->total, 0, ',', '.').'. Descárguela en PDF para el cliente; cuando la acepte, «Aceptar».')
+                    Notification::make()->title("Pedido {$v->numero} guardado")
+                        ->body('Por $'.number_format((float) $v->total, 0, ',', '.').'. Cuando esté listo, «Facturar y despachar».')
                         ->success()->send();
                 }),
             ...parent::getHeaderActions(),
@@ -170,7 +211,8 @@ class VentasDirectasDropi extends PaginaTablaDropi
                     ->visible(fn (VentaDirecta $record) => in_array($record->estado, [VentaDirecta::COTIZACION, VentaDirecta::PEDIDO], true))
                     ->url(fn (VentaDirecta $record) => route('dropi.venta-directa.pdf', $record), shouldOpenInNewTab: true),
                 Action::make('editar')->label('Corregir')->icon('heroicon-o-pencil-square')->color('gray')->modalWidth('7xl')
-                    ->visible(fn (VentaDirecta $record) => $record->estado === VentaDirecta::COTIZACION && self::puedeFacturar())
+                    ->modalSubmitActionLabel('Guardar')->modalCancelActionLabel('Cancelar')
+                    ->visible(fn (VentaDirecta $record) => in_array($record->estado, [VentaDirecta::COTIZACION, VentaDirecta::PEDIDO], true) && self::puedeFacturar())
                     ->fillForm(fn (VentaDirecta $record) => [
                         'contacto_id' => $record->contacto_id, 'fecha' => $record->fecha->toDateString(),
                         'valida_hasta' => $record->valida_hasta?->toDateString(), 'observaciones' => $record->observaciones,
@@ -180,7 +222,7 @@ class VentasDirectasDropi extends PaginaTablaDropi
                             'precio_unit' => (float) $it->precio_unit, 'descuento_pct' => (float) $it->descuento_pct,
                         ])->all(),
                     ])
-                    ->schema(self::formulario())
+                    ->schema(fn (VentaDirecta $record) => self::formulario($record->estado === VentaDirecta::COTIZACION))
                     ->action(function (VentaDirecta $record, array $data) use ($avisar) {
                         try {
                             VentasDirectas::guardar($data, auth()->user(), $record);
@@ -189,7 +231,7 @@ class VentasDirectasDropi extends PaginaTablaDropi
 
                             return;
                         }
-                        Notification::make()->title("Cotización {$record->numero} corregida")->success()->send();
+                        Notification::make()->title("{$record->numero} corregido")->success()->send();
                     }),
                 Action::make('aceptar')->label('Aceptar')->icon('heroicon-o-check')->color('warning')
                     ->visible(fn (VentaDirecta $record) => $record->estado === VentaDirecta::COTIZACION && self::puedeFacturar())
@@ -238,6 +280,6 @@ class VentasDirectasDropi extends PaginaTablaDropi
                     }),
             ])
             ->emptyStateHeading('Todavía no hay ventas directas')
-            ->emptyStateDescription('Para los clientes que no compran por Dropi: «Nueva cotización».');
+            ->emptyStateDescription('Para los clientes que no compran por Dropi: «Nuevo pedido».');
     }
 }

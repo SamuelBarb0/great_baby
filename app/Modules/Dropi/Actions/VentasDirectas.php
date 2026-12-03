@@ -24,8 +24,11 @@ use Illuminate\Support\Facades\DB;
  * cotización, el pedido y la factura de los clientes que no compran por Dropi,
  * desde el panel de Dropi.
  *
- *   guardar()  — crea o corrige la cotización (precios con IVA, como Dropi).
+ *   guardar()  — crea o corrige la cotización o el pedido (precios con IVA, como Dropi).
  *   aceptar()  — la cotización pasa a pedido.
+ *   crearPedido() — «Nuevo pedido» (3-dic-2026): nace como pedido, sin cotización
+ *                ni «Aceptar», que era un paso de más para la bodega.
+ *   agregarPorCodigo() — suma a los renglones el producto escaneado con la pistola.
  *   facturar() — en UNA transacción: la factura (CrearFacturaManual, línea
  *                Dropi, con su destino fiscal) y la salida del inventario con
  *                su costo promedio y el asiento de costo de ventas con las
@@ -46,12 +49,12 @@ final class VentasDirectas
      */
     public static function guardar(array $datos, User $quien, ?VentaDirecta $venta = null): VentaDirecta
     {
-        if ($venta && $venta->estado !== VentaDirecta::COTIZACION) {
-            throw new PasoNoPermitido('Sólo se corrige una cotización: este documento ya es '.mb_strtolower($venta->etiquetaEstado()).'.');
+        if ($venta && ! in_array($venta->estado, [VentaDirecta::COTIZACION, VentaDirecta::PEDIDO], true)) {
+            throw new PasoNoPermitido('Sólo se corrige una cotización o un pedido: este documento ya está '.mb_strtolower($venta->etiquetaEstado()).'.');
         }
         $items = array_values(array_filter($datos['items'] ?? [], fn ($i) => (float) ($i['cantidad'] ?? 0) > 0 && ! empty($i['producto_id'])));
         if (! $items) {
-            throw new PasoNoPermitido('La cotización necesita al menos un producto con cantidad.');
+            throw new PasoNoPermitido('Agregue al menos un producto con cantidad.');
         }
         foreach ($items as $i) {
             $p = Producto::find((int) $i['producto_id']);
@@ -101,6 +104,58 @@ final class VentasDirectas
 
             return $venta->refresh();
         });
+    }
+
+    /** «Nuevo pedido»: se guarda y queda como pedido en el mismo paso. */
+    public static function crearPedido(array $datos, User $quien): VentaDirecta
+    {
+        return DB::transaction(fn () => self::aceptar(self::guardar($datos, $quien)));
+    }
+
+    /**
+     * La pistola en «Nuevo pedido»: el código (barras de la variante, referencia
+     * del agregado o código corto de la etiqueta, como en la Estación de Empaque)
+     * suma una unidad si el producto ya está en el pedido o agrega el renglón con
+     * el precio de Dropi. Los renglones vacíos se quitan.
+     *
+     * @param  array<string, array<string, mixed>>  $items  los renglones del formulario
+     * @return array{items: array<string, array<string, mixed>>, ok: bool, mensaje: string}
+     */
+    public static function agregarPorCodigo(array $items, string $codigo): array
+    {
+        $codigo = strtoupper(trim($codigo));
+        if ($codigo === '') {
+            return ['items' => $items, 'ok' => false, 'mensaje' => ''];
+        }
+
+        [$variante, $agregado] = ProcesarEscaneoEmpaque::productoDelCodigo($codigo);
+        $producto = $variante?->producto ?? $agregado;
+        if (! $producto) {
+            return ['items' => $items, 'ok' => false, 'mensaje' => "✖ {$codigo} no es de ningún producto."];
+        }
+
+        $nombre = $producto->referencia.' · '.$producto->nombre
+            .($variante ? ' · '.collect([$variante->color_nombre, $variante->diseno_nombre, $variante->talla])->filter()->implode(' · ') : '');
+        $items = array_filter($items, fn ($i) => ! empty($i['producto_id']));
+
+        foreach ($items as $k => $i) {
+            if ((int) $i['producto_id'] === $producto->id && (int) ($i['variante_id'] ?? 0) === (int) ($variante?->id ?? 0)) {
+                $items[$k]['cantidad'] = (float) ($i['cantidad'] ?? 0) + 1;
+
+                return ['items' => $items, 'ok' => true, 'mensaje' => "✓ {$nombre} · ahora {$items[$k]['cantidad']}"];
+            }
+        }
+
+        $precio = $variante?->precio_dropi ?: $producto->precio_dropi;
+        $items[(string) \Illuminate\Support\Str::uuid()] = [
+            'producto_id' => $producto->id,
+            'variante_id' => $variante?->id,
+            'cantidad' => 1,
+            'precio_unit' => $precio ? (float) $precio : null,
+            'descuento_pct' => 0,
+        ];
+
+        return ['items' => $items, 'ok' => true, 'mensaje' => "✓ {$nombre}".($precio ? '' : ' · ponga el precio')];
     }
 
     public static function aceptar(VentaDirecta $venta): VentaDirecta

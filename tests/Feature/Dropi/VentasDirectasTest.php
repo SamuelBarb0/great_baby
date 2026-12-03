@@ -104,10 +104,16 @@ it('pide la variante en los productos por variante y el motivo si no va a SIIGO'
     $v = vdCotizacion([['producto_id' => $porColor->id, 'variante_id' => $azul->id, 'cantidad' => 1, 'precio_unit' => 5000, 'descuento_pct' => 10]]);
     expect($v->items->first()->descripcion)->toBe('Chupo · Azul')->and((float) $v->total)->toBe(4500.0);
 
-    // Corregir sólo mientras es cotización.
+    // Se corrige mientras es cotización o pedido (3-dic-2026: el pedido nace
+    //   directo y hay que poder arreglarlo antes de facturar); anulada, ya no.
     VentasDirectas::aceptar($v);
+    $v = VentasDirectas::guardar(['contacto_id' => $this->cliente->id, 'items' => [
+        ['producto_id' => $porColor->id, 'variante_id' => $azul->id, 'cantidad' => 2, 'precio_unit' => 5000],
+    ]], $this->user, $v->refresh());
+    expect($v->estado)->toBe(VentaDirecta::PEDIDO)->and((float) $v->total)->toBe(10000.0);
+    VentasDirectas::anular($v);
     expect(fn () => VentasDirectas::guardar(['contacto_id' => $this->cliente->id, 'items' => []], $this->user, $v->refresh()))
-        ->toThrow(PasoNoPermitido::class, 'Sólo se corrige una cotización');
+        ->toThrow(PasoNoPermitido::class, 'Sólo se corrige una cotización o un pedido');
 });
 
 it('la pantalla se abre con permiso de facturas y el PDF sale', function () {
@@ -131,4 +137,41 @@ it('la pantalla se abre con permiso de facturas y el PDF sale', function () {
 
     $this->actingAs(User::factory()->create());
     expect(VentasDirectasDropi::canAccess())->toBeFalse();
+});
+
+it('«Nuevo pedido» nace como pedido y se factura sin pasar por cotización ni «Aceptar»', function () {
+    $v = VentasDirectas::crearPedido([
+        'contacto_id' => $this->cliente->id,
+        'items' => [['producto_id' => $this->producto->id, 'cantidad' => 2, 'precio_unit' => 20000]],
+    ], $this->user);
+
+    expect($v->estado)->toBe(VentaDirecta::PEDIDO)
+        ->and(VentasDirectas::facturar($v, $this->user)->estado)->toBe(VentaDirecta::FACTURADA)
+        ->and(vdSaldo($this->producto->id))->toBe(8);
+});
+
+it('la pistola agrega el producto con su precio de Dropi y suma si se escanea otra vez', function () {
+    $p = Producto::create(['referencia' => 'COCHE-VD', 'nombre' => 'Coche', 'activo' => true, 'desglose_stock' => true]);
+    $p->forceFill(['precio_dropi' => 90000])->save();
+    $azul = ProductoVariante::create(['producto_id' => $p->id, 'color_codigo' => 'AZU', 'color_nombre' => 'Azul', 'codigo_barras' => '7700000000111']);
+
+    // El renglón vacío con que abre el formulario se reemplaza.
+    $r = VentasDirectas::agregarPorCodigo(['x' => ['producto_id' => null, 'cantidad' => 1]], ' 7700000000111 ');
+    expect($r['ok'])->toBeTrue()
+        ->and(array_values($r['items']))->toHaveCount(1)
+        ->and(array_values($r['items'])[0])->toMatchArray(['producto_id' => $p->id, 'variante_id' => $azul->id, 'cantidad' => 1, 'precio_unit' => 90000.0]);
+
+    $r = VentasDirectas::agregarPorCodigo($r['items'], '7700000000111');
+    $r = VentasDirectas::agregarPorCodigo($r['items'], 'cubo-1'); // agregado: por referencia
+    $items = array_values($r['items']);
+    expect($items)->toHaveCount(2)
+        ->and((float) $items[0]['cantidad'])->toBe(2.0)
+        ->and($items[1])->toMatchArray(['producto_id' => $this->producto->id, 'variante_id' => null, 'precio_unit' => 20000.0]);
+
+    $r = VentasDirectas::agregarPorCodigo($r['items'], 'NO-EXISTE');
+    expect($r['ok'])->toBeFalse()->and($r['mensaje'])->toContain('NO-EXISTE')->and($r['items'])->toHaveCount(2);
+
+    // Y el pedido se guarda con lo escaneado.
+    $v = VentasDirectas::crearPedido(['contacto_id' => $this->cliente->id, 'items' => $r['items']], $this->user);
+    expect($v->items()->count())->toBe(2);
 });
