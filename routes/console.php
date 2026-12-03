@@ -183,6 +183,10 @@ Schedule::command('compras:avisar-contenedores-atrasados')
 Schedule::command('compras:avisar-pagos-exterior')
     ->dailyAt('07:05')->timezone('America/Bogota')->withoutOverlapping();
 
+// Tareas del equipo que vencen mañana, hoy o ya se vencieron (3-dic-2026).
+Schedule::command('tareas:avisar-vencimientos')
+    ->dailyAt('07:10')->timezone('America/Bogota')->withoutOverlapping();
+
 /*
  * Acá iba `rrhh:avisar-periodos-prueba`, y se quitó.
  *

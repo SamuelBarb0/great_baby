@@ -77,6 +77,10 @@ class MarketingController extends Controller implements HasMiddleware
                 ->where('producto_id', $p->id)->latest()->get()
                 ->map(fn (MarketingCreativo $c) => $c->paraVista($r->user())),
             'max_kb' => MarketingCreativo::limiteKb(),
+            // Lo que Compras registró de esta referencia en las solicitudes (4.4).
+            'caracteristicas' => \App\Modules\Solicitudes\Models\ProductoCaracteristica::with(['importacion:id,numero', 'solicitud:id,numero', 'autor:id,name'])
+                ->where('producto_id', $p->id)->latest('id')->get()
+                ->map(fn ($c) => $c->paraVista())->values(),
         ]);
     }
 

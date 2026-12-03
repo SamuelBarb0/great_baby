@@ -33,6 +33,7 @@ class LanzamientoTarjeta extends Model
 
     protected $fillable = [
         'lanzamiento_id', 'clave', 'numero', 'titulo', 'area', 'lista', 'requiere_aprobacion',
+        'prioridad', 'unidad', 'intervienen',
         'responsable_id', 'vence_en',
         'bloqueo_motivo', 'bloqueo_responsable_id', 'bloqueo_accion',
         'aprobada_por', 'aprobada_en', 'finalizada_en',
@@ -40,6 +41,7 @@ class LanzamientoTarjeta extends Model
 
     protected $casts = [
         'requiere_aprobacion' => 'boolean',
+        'intervienen' => 'array',
         'vence_en' => 'date',
         'aprobada_en' => 'datetime',
         'finalizada_en' => 'datetime',
@@ -51,6 +53,14 @@ class LanzamientoTarjeta extends Model
     public function aprobador(): BelongsTo { return $this->belongsTo(User::class, 'aprobada_por'); }
     public function items(): HasMany { return $this->hasMany(LanzamientoItem::class, 'tarjeta_id')->orderBy('posicion'); }
     public function comentarios(): HasMany { return $this->hasMany(LanzamientoComentario::class, 'tarjeta_id')->latest('id'); }
+    public function adjuntos(): HasMany { return $this->hasMany(LanzamientoAdjunto::class, 'tarjeta_id')->latest('id'); }
+    public function vinculos(): HasMany { return $this->hasMany(LanzamientoVinculo::class, 'tarjeta_id')->oldest('id'); }
+
+    /** Abierta y con la fecha ya pasada. */
+    public function vencida(): bool
+    {
+        return $this->vence_en && $this->lista !== 'finalizado' && $this->vence_en->lt(now()->startOfDay());
+    }
 
     public function checklistCompleto(): bool
     {

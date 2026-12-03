@@ -203,7 +203,7 @@ final class Permisos
         'bodega'           => ['AdminBodega'],
         'logistica'        => ['AdminBodega', 'Alistador', 'Despachador'],
         'facturacion'      => ['Facturador'],
-        'marketing'        => ['Marketing'],
+        'marketing'        => ['Marketing', 'Director de Marketing'],
 
         // Secciones que no existían y por eso no se podían delegar: el acceso
         //   se decidía con `hasRole('Vendedor')` / `hasRole('Gerente')` escrito
@@ -259,13 +259,24 @@ final class Permisos
         //   Marketing la veía en el menú y recibía 403. Es permiso propio, y de
         //   Marketing por defecto: la parrilla es su trabajo diario, y dependía
         //   de que alguien marcara la casilla en cada instalación.
-        'marketing_parrilla' => ['Marketing'],
+        'marketing_parrilla' => ['Marketing', 'Director de Marketing'],
         // Ver y bajar los creativos que Marketing comparte: los vendedores
         //   (mayorista) los usan con sus clientes. Dropship es Aracely, root.
-        'marketing_material' => ['Vendedor', 'Marketing'],
+        'marketing_material' => ['Vendedor', 'Marketing', 'Director de Marketing'],
         // Tablero de lanzamiento por contenedor: lo trabajan Marketing (Anny),
         //   Compras (gerente) y Bodega; Dropshipping es Aracely, root.
-        'marketing_lanzamientos' => ['Marketing', 'Gerente', 'AdminBodega'],
+        'marketing_lanzamientos' => ['Marketing', 'Gerente', 'AdminBodega', 'Director de Marketing'],
+        // Informe mensual en PDF (3-dic-2026, «Requerimientos Marketing V5», 6):
+        //   lo arma Marketing; los roots lo ven.
+        'marketing_informe' => ['Marketing', 'Director de Marketing'],
+        // Tareas del equipo (3-dic-2026, «Requerimientos Marketing V5»): el
+        //   equipo ve y trabaja lo suyo; quien dirige asigna, aprueba y mira a
+        //   todos («Seguimiento del equipo»).
+        'tareas' => ['Marketing', 'Director de Marketing'],
+        'tareas_equipo' => ['Director de Marketing'],
+        // Solicitudes entre áreas (3-dic-2026, «Requerimientos Marketing V5»,
+        //   punto 3): cada área pide y atiende lo suyo; root ve todas.
+        'solicitudes' => ['Marketing', 'Director de Marketing', 'Compras', 'AdminBodega', 'Vendedor', 'Gerente', 'Contador', 'ServicioCliente'],
 
         // CONFIGURACIÓN — solo root
         'empresa'          => [],
@@ -315,7 +326,7 @@ final class Permisos
         'Inventario' => ['traslados', 'tomas_fisicas', 'alertas_stock', 'kardex', 'stock_bodegas'],
         'Catálogo' => ['productos', 'ubicaciones', 'importar_productos', 'productos.push_siigo'],
         'Servicio al cliente' => ['garantias', 'servicio_cliente', 'bandeja_importaciones'],
-        'Perfiles operativos' => ['bodega', 'logistica', 'facturacion', 'marketing', 'marketing_parrilla', 'marketing_material', 'marketing_lanzamientos', 'vendedor', 'rrhh', 'rrhh_requisiciones', 'rrhh_seleccion', 'rrhh_novedades', 'rrhh_orden_contratacion', 'rrhh_nomina', 'rrhh_nomina_aprobar', 'portal_colaborador', 'mapa_colombia'],
+        'Perfiles operativos' => ['bodega', 'logistica', 'facturacion', 'marketing', 'marketing_parrilla', 'marketing_material', 'marketing_lanzamientos', 'marketing_informe', 'tareas', 'tareas_equipo', 'solicitudes', 'vendedor', 'rrhh', 'rrhh_requisiciones', 'rrhh_seleccion', 'rrhh_novedades', 'rrhh_orden_contratacion', 'rrhh_nomina', 'rrhh_nomina_aprobar', 'portal_colaborador', 'mapa_colombia'],
         'Configuración' => ['empresa', 'siigo', 'usuarios', 'plantillas'],
     ];
 
@@ -396,6 +407,10 @@ final class Permisos
         'marketing_parrilla' => 'Parrilla de contenido',
         'marketing_material' => 'Material de marketing (ver y descargar creativos)',
         'marketing_lanzamientos' => 'Tablero de lanzamiento (por contenedor)',
+        'marketing_informe' => 'Informe mensual de Marketing (PDF)',
+        'tareas' => 'Tareas (mis tareas y actividades registradas)',
+        'tareas_equipo' => 'Tareas · asignar, aprobar y seguir al equipo',
+        'solicitudes' => 'Solicitudes entre áreas',
         'empresa' => 'Datos de la empresa',
         'siigo' => 'Integración SIIGO',
         'usuarios' => 'Usuarios',

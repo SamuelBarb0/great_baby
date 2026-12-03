@@ -9,9 +9,17 @@ use App\Modules\Compras\Models\Importacion;
 use App\Modules\Marketing\Models\Lanzamiento;
 use App\Modules\Marketing\Models\LanzamientoComentario;
 use App\Modules\Marketing\Models\LanzamientoItem;
+use App\Modules\Marketing\Models\LanzamientoAdjunto;
 use App\Modules\Marketing\Models\LanzamientoTarjeta;
+use App\Modules\Marketing\Models\LanzamientoVinculo;
+use App\Modules\Dropi\Models\Producto;
+use App\Modules\Solicitudes\Models\Solicitud;
+use App\Modules\Tareas\Models\Tarea;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use InvalidArgumentException;
 
 /**
@@ -261,7 +269,135 @@ class TableroLanzamiento
     public function actualizar(LanzamientoTarjeta $t, User $u, array $datos): void
     {
         $this->exigirTrabajo($u, $t);
-        $t->update(array_intersect_key($datos, array_flip(['responsable_id', 'vence_en'])));
+        $datos = array_intersect_key($datos, array_flip(['responsable_id', 'vence_en', 'prioridad', 'unidad', 'intervienen']));
+        if (array_key_exists('intervienen', $datos)) {
+            $datos['intervienen'] = array_values(array_intersect(array_keys(Solicitud::AREAS), (array) $datos['intervienen'])) ?: null;
+        }
+        $antes = ['prioridad' => $t->prioridad, 'unidad' => $t->unidad, 'intervienen' => $t->intervienen ?? []];
+        $t->update($datos);
+
+        // Lo que cambia de prioridad, unidad o áreas queda en el historial.
+        $cambios = [];
+        if (isset($datos['prioridad']) && $datos['prioridad'] !== $antes['prioridad']) {
+            $cambios[] = 'prioridad «'.(Tarea::PRIORIDADES[$datos['prioridad']] ?? $datos['prioridad']).'»';
+        }
+        if (isset($datos['unidad']) && $datos['unidad'] !== $antes['unidad']) {
+            $cambios[] = 'unidad «'.(Tarea::UNIDADES[$datos['unidad']] ?? $datos['unidad']).'»';
+        }
+        if (array_key_exists('intervienen', $datos) && ($datos['intervienen'] ?? []) !== $antes['intervienen']) {
+            $cambios[] = 'intervienen: '.($this->nombresDeAreas($datos['intervienen'] ?? []) ?: 'nadie más');
+        }
+        if ($cambios) {
+            $this->registrar($t, $u, 'edicion', 'Cambió '.implode(', ', $cambios).'.');
+        }
+    }
+
+    /** @param  UploadedFile[]  $archivos */
+    public function adjuntar(LanzamientoTarjeta $t, User $u, array $archivos, ?string $enlace): int
+    {
+        $this->exigirTrabajo($u, $t);
+        $n = 0;
+        foreach ($archivos as $archivo) {
+            $ext = strtolower($archivo->getClientOriginalExtension());
+            $t->adjuntos()->create([
+                'user_id' => $u->id,
+                'nombre' => Str::limit($archivo->getClientOriginalName(), 250, ''),
+                'path' => $archivo->storeAs('lanzamientos/'.now()->format('Y/m'), Str::uuid().($ext ? ".{$ext}" : ''), LanzamientoAdjunto::DISCO),
+                'mime' => $archivo->getMimeType(),
+                'tamano' => $archivo->getSize(),
+            ]);
+            $n++;
+        }
+        $enlace = trim((string) $enlace);
+        if ($enlace !== '') {
+            $t->adjuntos()->create(['user_id' => $u->id, 'nombre' => Str::limit($enlace, 250, ''), 'enlace' => $enlace]);
+            $n++;
+        }
+        if ($n === 0) {
+            throw new InvalidArgumentException('Suba un archivo o pegue un enlace.');
+        }
+        $this->registrar($t, $u, 'adjunto', $n === 1 ? 'Adjuntó un archivo o enlace.' : "Adjuntó {$n} archivos o enlaces.");
+        if ($t->responsable_id && $t->responsable_id !== $u->id) {
+            $this->avisarResponsable($t, "Archivos en «{$t->titulo}»", "{$u->name} adjuntó {$n} archivo(s) o enlace(s).", 'info');
+        }
+
+        return $n;
+    }
+
+    /**
+     * Liga una referencia o una solicitud con la tarjeta. Las solicitudes deben
+     * ser de este contenedor o de este lanzamiento.
+     */
+    public function vincular(LanzamientoTarjeta $t, User $u, string $tipo, int $id): LanzamientoVinculo
+    {
+        $this->exigirTrabajo($u, $t);
+        $modelo = match ($tipo) {
+            'producto' => Producto::find($id),
+            'solicitud' => $this->solicitudesDe($t->lanzamiento)->firstWhere('id', $id),
+            default => throw new InvalidArgumentException('Sólo se ligan productos o solicitudes.'),
+        };
+        if (! $modelo) {
+            throw new InvalidArgumentException($tipo === 'solicitud' ? 'Esa solicitud no es de este contenedor.' : 'Ese producto no existe.');
+        }
+        if ($t->vinculos()->where('tipo', $tipo)->where('vinculo_id', $id)->exists()) {
+            throw new InvalidArgumentException('Ya estaba ligado a la tarjeta.');
+        }
+        $v = $t->vinculos()->create(['tipo' => $tipo, 'vinculo_id' => $id, 'user_id' => $u->id]);
+        $this->registrar($t, $u, 'vinculo', 'Ligó '.$this->describirVinculo($tipo, $modelo)['etiqueta'].'.');
+
+        return $v;
+    }
+
+    public function desvincular(LanzamientoVinculo $v, User $u): void
+    {
+        $t = $v->tarjeta;
+        $this->exigirTrabajo($u, $t);
+        $modelo = LanzamientoVinculo::TIPOS[$v->tipo]['modelo']::find($v->vinculo_id);
+        $v->delete();
+        $this->registrar($t, $u, 'vinculo', 'Quitó '.($modelo ? $this->describirVinculo($v->tipo, $modelo)['etiqueta'] : "#{$v->vinculo_id}").'.');
+    }
+
+    /** Las solicitudes del contenedor y del lanzamiento. */
+    public function solicitudesDe(Lanzamiento $l): Collection
+    {
+        return Solicitud::query()
+            ->where(fn ($q) => $q->where(fn ($w) => $w->where('relacionado_tipo', 'lanzamiento')->where('relacionado_id', $l->id))
+                ->when($l->importacion_id, fn ($w) => $w->orWhere(fn ($x) => $x->where('relacionado_tipo', 'contenedor')->where('relacionado_id', $l->importacion_id))))
+            ->latest('id')->get();
+    }
+
+    /** @return array{etiqueta: string, url: string} */
+    public function describirVinculo(string $tipo, $modelo): array
+    {
+        return Solicitud::describirRelacionado($tipo, $modelo) ?? ['etiqueta' => "#{$modelo->getKey()}", 'url' => '#'];
+    }
+
+    /**
+     * Avance del contenedor: pasos de checklist hechos sobre el total, de todas
+     * sus tarjetas. @return array<int, array{hechos: int, total: int, porcentaje: int}>
+     */
+    public function avance(array $lanzamientoIds): array
+    {
+        if (! $lanzamientoIds) {
+            return [];
+        }
+
+        return LanzamientoItem::query()
+            ->join('marketing_lanzamiento_tarjetas as t', 't.id', '=', 'marketing_lanzamiento_items.tarjeta_id')
+            ->whereIn('t.lanzamiento_id', $lanzamientoIds)
+            ->groupBy('t.lanzamiento_id')
+            ->selectRaw('t.lanzamiento_id, COUNT(*) as total, SUM(marketing_lanzamiento_items.hecho_en IS NOT NULL) as hechos')
+            ->get()
+            ->mapWithKeys(fn ($f) => [(int) $f->lanzamiento_id => [
+                'hechos' => (int) $f->hechos,
+                'total' => (int) $f->total,
+                'porcentaje' => $f->total ? (int) floor($f->hechos * 100 / $f->total) : 0,
+            ]])->all();
+    }
+
+    public function nombresDeAreas(?array $areas): string
+    {
+        return collect($areas ?? [])->map(fn ($a) => Solicitud::AREAS[$a] ?? $a)->implode(', ');
     }
 
     public function comentar(LanzamientoTarjeta $t, User $u, string $cuerpo): void

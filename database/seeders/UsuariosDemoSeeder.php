@@ -52,6 +52,8 @@ class UsuariosDemoSeeder extends Seeder
         ['despachador.bog@greatbaby.com',       'Despachador · Bodega principal', 'Despachador'],
         ['sac.demo@greatbaby.com',              'Servicio Cliente Demo',      'ServicioCliente'],
         ['marketing.demo@greatbaby.com',        'Mia Marketing Demo',         'Marketing'],
+        // Quien asigna las tareas del equipo y las aprueba (3-dic-2026).
+        ['director.marketing.demo@greatbaby.com', 'Director de Marketing Demo', 'Director de Marketing'],
         ['facturador.demo@greatbaby.com',       'Facturador Demo',            'Facturador'],
         // Gestión Humana y el líder de área no tenían usuario demo, aunque el
         //   módulo entero está construido alrededor de los dos: ella maneja

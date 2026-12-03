@@ -112,6 +112,12 @@ final class MenuApp
             'marketing_tablero' => $puede('marketing') || $puede('marketing_parrilla'),
             // MarketingLanzamientosController · puede('marketing_lanzamientos')
             'marketing_lanzamientos' => $puede('marketing_lanzamientos'),
+            // MarketingInformesController · puede('marketing_informe')
+            'marketing_informe' => $puede('marketing_informe'),
+            // TareasController · GestionTareas::puedeEntrar()
+            'tareas' => $puede('tareas') || $puede('tareas_equipo'),
+            // SolicitudesController · puede('solicitudes')
+            'solicitudes' => $puede('solicitudes'),
             // MarketingCreativosController@index · gestiona o ve el material compartido
             'marketing_material' => $puede('marketing') || $puede('marketing_parrilla') || $puede('marketing_material'),
 

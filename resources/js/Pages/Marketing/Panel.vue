@@ -107,11 +107,11 @@ const firmas = (p) => [
 </script>
 
 <template>
-    <Head title="Lo que me toca"/>
+    <Head title="Pendientes y préstamos"/>
     <AppLayout>
         <div class="space-y-5 max-w-6xl mx-auto">
             <div>
-                <h1 class="text-2xl font-bold">Lo que me toca</h1>
+                <h1 class="text-2xl font-bold">Pendientes y préstamos</h1>
                 <p class="text-sm text-surface-500 mt-1">Lo que está esperando por Marketing hoy.</p>
             </div>
 

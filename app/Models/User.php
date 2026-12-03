@@ -180,6 +180,9 @@ class User extends Authenticatable implements FilamentUser
             $this->hasRole('Vendedor') => '/app/vendedor',
             $this->hasRole('Contador') => '/app/cartera',
             $this->esSac()             => '/app/garantias',
+            // Marketing arranca por sus tareas (3-dic-2026): es lo que le
+            //   asignaron y lo que espera por el equipo.
+            $this->tieneAcceso('tareas') => '/app/tareas',
             $this->esMarketing()       => '/app/marketing',
             // Gestión Humana y los líderes de área arrancan por las solicitudes
             //   de personal: para ella es lo que espera su decisión, y para él

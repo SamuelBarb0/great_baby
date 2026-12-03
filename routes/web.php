@@ -827,12 +827,58 @@ Route::middleware(['web', 'auth'])->prefix('app')->group(function () {
     Route::put('/marketing/lanzamientos/tarjeta/{tarjeta}', [\App\Http\Controllers\App\MarketingLanzamientosController::class, 'actualizar'])->name('app.marketing.lanzamiento.actualizar');
     Route::post('/marketing/lanzamientos/tarjeta/{tarjeta}/comentario', [\App\Http\Controllers\App\MarketingLanzamientosController::class, 'comentar'])->middleware('throttle:60,1')->name('app.marketing.lanzamiento.comentar');
     Route::post('/marketing/lanzamientos/item/{item}', [\App\Http\Controllers\App\MarketingLanzamientosController::class, 'marcar'])->middleware('throttle:240,1')->name('app.marketing.lanzamiento.marcar');
+    // Informe mensual de Marketing («Requerimientos Marketing V5», 6).
+    Route::get('/marketing/informes', [\App\Http\Controllers\App\MarketingInformesController::class, 'index'])->name('app.marketing.informes');
+    Route::post('/marketing/informes', [\App\Http\Controllers\App\MarketingInformesController::class, 'crear'])->name('app.marketing.informes.crear');
+    Route::get('/marketing/informes/imagen/{tipo}/{id}', [\App\Http\Controllers\App\MarketingInformesController::class, 'imagen'])->whereNumber('id')->name('app.marketing.informes.imagen');
+    Route::post('/marketing/informes/publicacion/{publicacion}', [\App\Http\Controllers\App\MarketingInformesController::class, 'publicacionActualizar'])->name('app.marketing.informes.publicacion.actualizar');
+    Route::delete('/marketing/informes/publicacion/{publicacion}', [\App\Http\Controllers\App\MarketingInformesController::class, 'publicacionBorrar'])->name('app.marketing.informes.publicacion.borrar');
+    Route::post('/marketing/informes/campana/{campana}', [\App\Http\Controllers\App\MarketingInformesController::class, 'campanaActualizar'])->name('app.marketing.informes.campana.actualizar');
+    Route::delete('/marketing/informes/campana/{campana}', [\App\Http\Controllers\App\MarketingInformesController::class, 'campanaBorrar'])->name('app.marketing.informes.campana.borrar');
+    Route::get('/marketing/informes/{informe}', [\App\Http\Controllers\App\MarketingInformesController::class, 'show'])->name('app.marketing.informe');
+    Route::put('/marketing/informes/{informe}/metricas', [\App\Http\Controllers\App\MarketingInformesController::class, 'metricas'])->name('app.marketing.informe.metricas');
+    Route::put('/marketing/informes/{informe}/resultados', [\App\Http\Controllers\App\MarketingInformesController::class, 'resultados'])->name('app.marketing.informe.resultados');
+    Route::post('/marketing/informes/{informe}/erp', [\App\Http\Controllers\App\MarketingInformesController::class, 'erp'])->middleware('throttle:20,1')->name('app.marketing.informe.erp');
+    Route::put('/marketing/informes/{informe}/textos', [\App\Http\Controllers\App\MarketingInformesController::class, 'textos'])->name('app.marketing.informe.textos');
+    Route::post('/marketing/informes/{informe}/publicaciones', [\App\Http\Controllers\App\MarketingInformesController::class, 'publicacionCrear'])->name('app.marketing.informe.publicacion');
+    Route::post('/marketing/informes/{informe}/parrilla', [\App\Http\Controllers\App\MarketingInformesController::class, 'desdeParrilla'])->name('app.marketing.informe.parrilla');
+    Route::post('/marketing/informes/{informe}/campanas', [\App\Http\Controllers\App\MarketingInformesController::class, 'campanaCrear'])->name('app.marketing.informe.campana');
+    Route::get('/marketing/informes/{informe}/pdf', [\App\Http\Controllers\App\MarketingInformesController::class, 'pdf'])->middleware('throttle:20,1')->name('app.marketing.informe.pdf');
+    Route::post('/marketing/lanzamientos/tarjeta/{tarjeta}/adjunto', [\App\Http\Controllers\App\MarketingLanzamientosController::class, 'adjuntar'])->middleware('throttle:60,1')->name('app.marketing.lanzamiento.adjuntar');
+    Route::get('/marketing/lanzamientos/adjunto/{adjunto}', [\App\Http\Controllers\App\MarketingLanzamientosController::class, 'verAdjunto'])->name('app.marketing.lanzamiento.adjunto');
+    Route::post('/marketing/lanzamientos/tarjeta/{tarjeta}/vinculo', [\App\Http\Controllers\App\MarketingLanzamientosController::class, 'vincular'])->name('app.marketing.lanzamiento.vincular');
+    Route::delete('/marketing/lanzamientos/vinculo/{vinculo}', [\App\Http\Controllers\App\MarketingLanzamientosController::class, 'desvincular'])->name('app.marketing.lanzamiento.desvincular');
+    Route::get('/marketing/lanzamientos/tarjeta/{tarjeta}/vinculables', [\App\Http\Controllers\App\MarketingLanzamientosController::class, 'vinculables'])->middleware('throttle:120,1')->name('app.marketing.lanzamiento.vinculables');
     Route::get('/marketing/creativos', [\App\Http\Controllers\App\MarketingCreativosController::class, 'index'])->name('app.marketing.creativos');
     Route::post('/marketing/creativos', [\App\Http\Controllers\App\MarketingCreativosController::class, 'subir'])->middleware('throttle:60,1')->name('app.marketing.creativo.subir');
     Route::put('/marketing/creativos/{creativo}', [\App\Http\Controllers\App\MarketingCreativosController::class, 'actualizar'])->name('app.marketing.creativo.actualizar');
     Route::delete('/marketing/creativos/{creativo}', [\App\Http\Controllers\App\MarketingCreativosController::class, 'eliminar'])->name('app.marketing.creativo.eliminar');
     Route::get('/marketing/creativos/{creativo}/ver', [\App\Http\Controllers\App\MarketingCreativosController::class, 'ver'])->name('app.marketing.creativo.ver');
     Route::get('/marketing/creativos/{creativo}/descargar', [\App\Http\Controllers\App\MarketingCreativosController::class, 'descargar'])->name('app.marketing.creativo.descargar');
+
+    // Tareas del equipo (3-dic-2026, «Requerimientos Marketing V5», punto 2).
+    Route::get('/tareas', [\App\Http\Controllers\App\TareasController::class, 'index'])->name('app.tareas');
+    Route::post('/tareas', [\App\Http\Controllers\App\TareasController::class, 'crear'])->middleware('throttle:60,1')->name('app.tareas.crear');
+    Route::post('/tareas/actividad', [\App\Http\Controllers\App\TareasController::class, 'registrarActividad'])->middleware('throttle:60,1')->name('app.tareas.actividad');
+    Route::get('/tareas/relacionables', [\App\Http\Controllers\App\TareasController::class, 'relacionables'])->middleware('throttle:120,1')->name('app.tareas.relacionables');
+    Route::get('/tareas/adjunto/{adjunto}', [\App\Http\Controllers\App\TareasController::class, 'verAdjunto'])->name('app.tareas.adjunto');
+    Route::put('/tareas/{tarea}', [\App\Http\Controllers\App\TareasController::class, 'actualizar'])->name('app.tareas.actualizar');
+    Route::post('/tareas/{tarea}/mover', [\App\Http\Controllers\App\TareasController::class, 'mover'])->middleware('throttle:120,1')->name('app.tareas.mover');
+    Route::post('/tareas/{tarea}/aprobar', [\App\Http\Controllers\App\TareasController::class, 'aprobar'])->name('app.tareas.aprobar');
+    Route::post('/tareas/{tarea}/devolver', [\App\Http\Controllers\App\TareasController::class, 'devolver'])->name('app.tareas.devolver');
+    Route::post('/tareas/{tarea}/comentario', [\App\Http\Controllers\App\TareasController::class, 'comentar'])->middleware('throttle:60,1')->name('app.tareas.comentar');
+    Route::post('/tareas/{tarea}/adjunto', [\App\Http\Controllers\App\TareasController::class, 'adjuntar'])->middleware('throttle:60,1')->name('app.tareas.adjuntar');
+    // Solicitudes entre áreas («Requerimientos Marketing V5», 3 y 4).
+    Route::get('/solicitudes', [\App\Http\Controllers\App\SolicitudesController::class, 'index'])->name('app.solicitudes');
+    Route::post('/solicitudes', [\App\Http\Controllers\App\SolicitudesController::class, 'crear'])->middleware('throttle:60,1')->name('app.solicitudes.crear');
+    Route::get('/solicitudes/relacionables', [\App\Http\Controllers\App\SolicitudesController::class, 'relacionables'])->middleware('throttle:120,1')->name('app.solicitudes.relacionables');
+    Route::get('/solicitudes/adjunto/{adjunto}', [\App\Http\Controllers\App\SolicitudesController::class, 'verAdjunto'])->name('app.solicitudes.adjunto');
+    Route::post('/solicitudes/{solicitud}/mover', [\App\Http\Controllers\App\SolicitudesController::class, 'mover'])->middleware('throttle:120,1')->name('app.solicitudes.mover');
+    Route::post('/solicitudes/{solicitud}/asignar', [\App\Http\Controllers\App\SolicitudesController::class, 'asignar'])->name('app.solicitudes.asignar');
+    Route::post('/solicitudes/{solicitud}/comentario', [\App\Http\Controllers\App\SolicitudesController::class, 'comentar'])->middleware('throttle:60,1')->name('app.solicitudes.comentar');
+    Route::post('/solicitudes/{solicitud}/adjunto', [\App\Http\Controllers\App\SolicitudesController::class, 'adjuntar'])->middleware('throttle:60,1')->name('app.solicitudes.adjuntar');
+    Route::post('/solicitudes/{solicitud}/caracteristica', [\App\Http\Controllers\App\SolicitudesController::class, 'caracteristica'])->middleware('throttle:60,1')->name('app.solicitudes.caracteristica');
+    Route::post('/solicitudes/{solicitud}/tarea', [\App\Http\Controllers\App\SolicitudesController::class, 'crearTarea'])->name('app.solicitudes.tarea');
 
     // M7 · Garantías
     Route::get('/garantias', [\App\Http\Controllers\App\GarantiasController::class, 'index'])->name('app.garantias.index');

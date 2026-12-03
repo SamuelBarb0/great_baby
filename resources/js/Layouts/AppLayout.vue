@@ -8,7 +8,7 @@ import {
     Menu as MenuIcon, X, ChevronDown, Home, BarChart3, MessageSquare,
     Boxes, Camera, Scissors, Wallet, MapPin, AlertTriangle, Radio, Upload,
     Undo2, ScanLine, Tag, Layers, CreditCard, LayoutGrid, Images, Rocket, ClipboardList, RefreshCw,
-    Target,
+    Target, Inbox,
 } from 'lucide-vue-next';
 import AvisoPagoVencido from '@/Components/AvisoPagoVencido.vue';
 import CommandPalette from '@/Components/CommandPalette.vue';
@@ -272,13 +272,23 @@ const groups = [
         key: 'marketing',
         label: 'Marketing',
         items: [
-            { name: '🎬 Lo que me toca', href: '/app/marketing', icon: Package, permiso: 'marketing' },
+            // «Tareas» (3-dic-2026): lo asignado y lo que cada quien anota. El
+            //   documento de Marketing pide no usar «Lo que me toca»; esa
+            //   pantalla queda con lo que de verdad tiene: pendientes de
+            //   lanzamientos, muestras y préstamos.
+            { name: 'Tareas', href: '/app/tareas', icon: ClipboardList, permiso: 'tareas' },
+            // Solicitudes entre áreas (3-dic-2026): también va en Compras, que es
+            //   quien más las atiende.
+            { name: 'Solicitudes', href: '/app/solicitudes', icon: Inbox, permiso: 'solicitudes' },
+            { name: 'Pendientes y préstamos', href: '/app/marketing', icon: Package, permiso: 'marketing' },
             // La parrilla la gatea `esAracely()`: el rol Marketing la veía en el
             // menú y recibía 403 al entrar. Ahora sólo la ve quien puede abrirla.
             { name: 'Parrilla de contenido', href: '/app/marketing/parrilla', icon: BarChart3, permiso: 'marketing_parrilla' },
             // MKT-4 · dónde va cada producto, de la compra a la publicación.
             // Tablero de lanzamiento: las 10 tarjetas de cada contenedor.
             { name: 'Lanzamientos', href: '/app/marketing/lanzamientos', icon: Rocket, permiso: 'marketing_lanzamientos' },
+            // Informe mensual en PDF (3-dic-2026, «Requerimientos Marketing V5», 6).
+            { name: 'Informe mensual', href: '/app/marketing/informes', icon: FileText, permiso: 'marketing_informe' },
             { name: 'Productos', href: '/app/marketing/tablero', icon: LayoutGrid, permiso: 'marketing_tablero' },
             // MKT-2 · lo ven también los vendedores: es el material para vender.
             { name: 'Creativos', href: '/app/marketing/creativos', icon: Images, permiso: 'marketing_material' },
@@ -333,6 +343,7 @@ const groups = [
             { name: 'Órdenes de compra', href: '/app/compras', icon: ShoppingCart, permiso: 'compras_lista' },
             { name: '＋ Nueva OC', href: '/app/compras/oc/nueva', icon: ShoppingCart, permiso: 'compras_gestion' },
             { name: 'Importaciones · contenedores', href: '/app/compras/importacion', icon: ShoppingCart, permiso: 'compras_importacion' },
+            { name: 'Solicitudes', href: '/app/solicitudes', icon: Inbox, permiso: 'solicitudes' },
             { name: 'Devoluciones a proveedor', href: '/app/compras/devoluciones', icon: ShoppingCart, permiso: 'devoluciones_proveedor' },
             // F0 · Pagos a proveedor vivía en «Cartera y CRM», que es lo que el
             //   cliente nos debe. Un pago a proveedor es lo contrario.

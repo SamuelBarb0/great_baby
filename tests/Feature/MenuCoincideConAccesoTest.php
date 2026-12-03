@@ -61,10 +61,13 @@ const MENU_APP = [
     '/app/cartera/metodos-pago' => 'metodos_pago',
     '/app/garantias' => 'garantias',
     '/app/garantias/nueva' => 'garantias',
+    '/app/tareas' => 'tareas',
+    '/app/solicitudes' => 'solicitudes',
     '/app/marketing' => 'marketing',
     '/app/marketing/parrilla' => 'marketing_parrilla',
     '/app/marketing/tablero' => 'marketing_tablero',
     '/app/marketing/creativos' => 'marketing_material',
+    '/app/marketing/informes' => 'marketing_informe',
     /*
      * Gestión Humana entero. Estaban sólo vacantes y empleados, así que las
      * otras ocho entradas del grupo no las cubría nadie —y es el grupo con más
@@ -140,7 +143,7 @@ const MENU_APP = [
 const ROLES_ERP = [
     'Aracely', 'Gerencia', 'Gerente', 'Contador', 'Vendedor', 'AdminBodega',
     'Alistador', 'Despachador', 'ServicioCliente', 'Marketing', 'Facturador',
-    'GestionHumana', 'LiderArea', 'Colaborador',
+    'GestionHumana', 'LiderArea', 'Colaborador', 'Director de Marketing',
 ];
 
 beforeEach(function () {

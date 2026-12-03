@@ -7,14 +7,23 @@ use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Modules\Compras\Models\Importacion;
 use App\Modules\Marketing\Models\Lanzamiento;
+use App\Modules\Marketing\Models\LanzamientoAdjunto;
 use App\Modules\Marketing\Models\LanzamientoComentario;
 use App\Modules\Marketing\Models\LanzamientoItem;
 use App\Modules\Marketing\Models\LanzamientoTarjeta;
+use App\Modules\Marketing\Models\LanzamientoVinculo;
+use App\Modules\Dropi\Models\Producto;
+use App\Modules\Solicitudes\Models\Solicitud;
+use App\Modules\Tareas\Models\Tarea;
 use App\Modules\Marketing\Services\PlantillaLanzamiento;
 use App\Modules\Marketing\Services\TableroLanzamiento;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\Rule;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 use Illuminate\Routing\Controllers\HasMiddleware;
 use Illuminate\Routing\Controllers\Middleware;
 use Inertia\Inertia;
@@ -40,7 +49,7 @@ class MarketingLanzamientosController extends Controller implements HasMiddlewar
         ];
     }
 
-    public function index(): Response
+    public function index(Request $r): Response
     {
         $importaciones = Importacion::query()
             ->latest('id')
@@ -55,9 +64,11 @@ class MarketingLanzamientosController extends Controller implements HasMiddlewar
                 'tarjetas as por_aprobar_count' => fn ($q) => $q->where('lista', 'pendiente_aprobacion'),
             ])
             ->get()->keyBy('importacion_id');
+        $avance = $this->tablero->avance($lanzamientos->pluck('id')->all());
 
         return Inertia::render('Marketing/Lanzamientos/Index', [
-            'contenedores' => $importaciones->map(function (Importacion $i) use ($lanzamientos) {
+            'pendientes' => $this->pendientes($r->user()),
+            'contenedores' => $importaciones->map(function (Importacion $i) use ($lanzamientos, $avance) {
                 $l = $lanzamientos[$i->id] ?? null;
 
                 return [
@@ -72,6 +83,7 @@ class MarketingLanzamientosController extends Controller implements HasMiddlewar
                         'finalizadas' => $l->finalizadas_count,
                         'bloqueadas' => $l->bloqueadas_count,
                         'por_aprobar' => $l->por_aprobar_count,
+                        'avance' => $avance[$l->id] ?? ['hechos' => 0, 'total' => 0, 'porcentaje' => 0],
                         'finalizado_en' => $l->finalizado_en?->toDateString(),
                     ] : null,
                 ];
@@ -122,9 +134,12 @@ class MarketingLanzamientosController extends Controller implements HasMiddlewar
             'tarjetas.bloqueoResponsable:id,name',
             'tarjetas.aprobador:id,name',
             'tarjetas.comentarios.autor:id,name',
+            'tarjetas.adjuntos.autor:id,name',
+            'tarjetas.vinculos',
         ]);
         $u = $r->user();
         $hoy = now()->startOfDay();
+        $vinculados = $this->vinculados($lanzamiento->tarjetas->flatMap->vinculos);
 
         return Inertia::render('Marketing/Lanzamientos/Show', [
             'lanzamiento' => [
@@ -133,8 +148,9 @@ class MarketingLanzamientosController extends Controller implements HasMiddlewar
                 'contenedor' => $lanzamiento->importacion?->contenedor,
                 'eta' => $lanzamiento->importacion?->eta?->toDateString(),
                 'finalizado_en' => $lanzamiento->finalizado_en?->toDateString(),
+                'avance' => $this->tablero->avance([$lanzamiento->id])[$lanzamiento->id] ?? ['hechos' => 0, 'total' => 0, 'porcentaje' => 0],
             ],
-            'tarjetas' => $lanzamiento->tarjetas->map(function (LanzamientoTarjeta $t) use ($u, $hoy) {
+            'tarjetas' => $lanzamiento->tarjetas->map(function (LanzamientoTarjeta $t) use ($u, $hoy, $vinculados) {
                 $plantilla = PlantillaLanzamiento::de($t->clave);
 
                 return [
@@ -148,6 +164,19 @@ class MarketingLanzamientosController extends Controller implements HasMiddlewar
                     'entregable' => $plantilla['entregable'] ?? null,
                     'lista' => $t->lista,
                     'requiere_aprobacion' => $t->requiere_aprobacion,
+                    'prioridad' => $t->prioridad,
+                    'unidad' => $t->unidad,
+                    'unidad_label' => Tarea::UNIDADES[$t->unidad] ?? $t->unidad,
+                    'intervienen' => $t->intervienen ?? [],
+                    'intervienen_label' => $this->tablero->nombresDeAreas($t->intervienen),
+                    'adjuntos' => $t->adjuntos->map(fn (LanzamientoAdjunto $a) => [
+                        'id' => $a->id, 'nombre' => $a->nombre, 'es_enlace' => (bool) $a->enlace,
+                        'tamano' => $a->tamano, 'autor' => $a->autor?->name, 'en' => $a->created_at?->format('Y-m-d H:i'),
+                    ])->values(),
+                    'vinculos' => $t->vinculos->map(fn (LanzamientoVinculo $v) => [
+                        'id' => $v->id, 'tipo' => $v->tipo,
+                        ...($vinculados["{$v->tipo}:{$v->vinculo_id}"] ?? ['etiqueta' => "#{$v->vinculo_id} (ya no existe)", 'url' => null, 'estado' => null]),
+                    ])->values(),
                     'responsable' => $t->responsable ? ['id' => $t->responsable->id, 'nombre' => $t->responsable->name] : null,
                     'vence_en' => $t->vence_en?->toDateString(),
                     'vencida' => $t->vence_en && $t->lista !== 'finalizado' && $t->vence_en->lt($hoy),
@@ -181,7 +210,99 @@ class MarketingLanzamientosController extends Controller implements HasMiddlewar
             'compras' => $this->desdeCompras($lanzamiento, $u),
             'paso' => app(\App\Modules\Marketing\Services\PasoDeMarketing::class)->deLanzamiento($lanzamiento, $u),
             'usuarios' => $this->usuariosDelTablero(),
+            'solicitudes' => $this->solicitudesDelContenedor($lanzamiento, $u),
+            'catalogos' => [
+                'prioridades' => Tarea::PRIORIDADES,
+                'unidades' => Tarea::UNIDADES,
+                'areas' => Solicitud::AREAS,
+            ],
         ]);
+    }
+
+    /** Etiqueta, enlace y estado de lo ligado a las tarjetas, en dos consultas. */
+    private function vinculados($vinculos): array
+    {
+        $out = [];
+        foreach ($vinculos->groupBy('tipo') as $tipo => $grupo) {
+            $modelo = LanzamientoVinculo::TIPOS[$tipo]['modelo'] ?? null;
+            if (! $modelo) {
+                continue;
+            }
+            foreach ($modelo::whereKey($grupo->pluck('vinculo_id')->unique()->all())->get() as $m) {
+                $out["{$tipo}:{$m->getKey()}"] = [
+                    ...$this->tablero->describirVinculo($tipo, $m),
+                    'estado' => $tipo === 'solicitud' ? (Solicitud::ESTADOS[$m->estado] ?? $m->estado) : null,
+                ];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Lo que pide atención en los lanzamientos vigentes: vencido, por vencer
+     * (3 días), bloqueado o esperando aprobación.
+     */
+    private function pendientes(User $u): array
+    {
+        $hoy = now()->startOfDay();
+        $limite = $hoy->copy()->addDays(3);
+
+        return LanzamientoTarjeta::query()
+            ->with(['lanzamiento.importacion:id,numero,contenedor', 'responsable:id,name'])
+            ->whereHas('lanzamiento', fn ($q) => $q->whereNull('finalizado_en'))
+            ->where('lista', '!=', 'finalizado')
+            ->where(fn ($q) => $q->whereIn('lista', ['bloqueado', 'pendiente_aprobacion'])->orWhereDate('vence_en', '<=', $limite))
+            ->get()
+            ->map(function (LanzamientoTarjeta $t) use ($hoy, $u) {
+                $motivo = match (true) {
+                    $t->lista === 'bloqueado' => 'bloqueada',
+                    $t->lista === 'pendiente_aprobacion' => 'por_aprobar',
+                    $t->vence_en->lt($hoy) => 'vencida',
+                    default => 'por_vencer',
+                };
+
+                return [
+                    'id' => $t->id,
+                    'titulo' => $t->titulo,
+                    'motivo' => $motivo,
+                    'lista' => LanzamientoTarjeta::LISTAS[$t->lista] ?? $t->lista,
+                    'contenedor' => trim(($t->lanzamiento->importacion?->numero ?? '').($t->lanzamiento->importacion?->contenedor ? " · {$t->lanzamiento->importacion->contenedor}" : '')),
+                    'responsable' => $t->responsable?->name,
+                    'unidad' => $t->unidad,
+                    'prioridad' => $t->prioridad,
+                    'vence_en' => $t->vence_en?->toDateString(),
+                    'bloqueo' => $t->lista === 'bloqueado' ? $t->bloqueo_motivo : null,
+                    'mia' => $this->tablero->puedeTrabajar($u, $t),
+                    'url' => "/app/marketing/lanzamientos/{$t->lanzamiento_id}?tarjeta={$t->id}",
+                ];
+            })
+            ->sortBy(fn ($p) => [array_search($p['motivo'], ['vencida', 'bloqueada', 'por_aprobar', 'por_vencer'], true), $p['vence_en'] ?? '9999'])
+            ->values()->all();
+    }
+
+    /**
+     * Las solicitudes del contenedor y del lanzamiento (4.2): la que nace sola
+     * al registrar el contenedor y las que el equipo haya abierto después.
+     */
+    private function solicitudesDelContenedor(Lanzamiento $l, User $u): ?array
+    {
+        $gestion = app(\App\Modules\Solicitudes\Services\GestionSolicitudes::class);
+        if (! $gestion->puedeEntrar($u)) {
+            return null;
+        }
+
+        return $this->tablero->solicitudesDe($l)
+            ->filter(fn ($s) => $gestion->puedeVer($s, $u))
+            ->map(fn ($s) => [
+                'id' => $s->id,
+                'numero' => $s->numero,
+                'asunto' => $s->asunto,
+                'para' => \App\Modules\Solicitudes\Models\Solicitud::AREAS[$s->area_responsable] ?? $s->area_responsable,
+                'estado' => $s->estado,
+                'estado_label' => \App\Modules\Solicitudes\Models\Solicitud::ESTADOS[$s->estado] ?? $s->estado,
+                'vencida' => $s->vencida(),
+            ])->values()->all();
     }
 
     public function mover(Request $r, LanzamientoTarjeta $tarjeta): RedirectResponse
@@ -214,9 +335,81 @@ class MarketingLanzamientosController extends Controller implements HasMiddlewar
         $data = $r->validate([
             'responsable_id' => ['nullable', 'integer', 'exists:users,id'],
             'vence_en' => ['nullable', 'date'],
+            'prioridad' => ['sometimes', Rule::in(array_keys(Tarea::PRIORIDADES))],
+            'unidad' => ['sometimes', Rule::in(array_keys(Tarea::UNIDADES))],
+            'intervienen' => ['sometimes', 'nullable', 'array'],
+            'intervienen.*' => [Rule::in(array_keys(Solicitud::AREAS))],
         ]);
 
         return $this->intentar(fn () => $this->tablero->actualizar($tarjeta, $r->user(), $data), 'Tarjeta actualizada.');
+    }
+
+    public function adjuntar(Request $r, LanzamientoTarjeta $tarjeta): RedirectResponse
+    {
+        $data = $r->validate([
+            'enlace' => ['nullable', 'url', 'max:1000', 'required_without:archivos'],
+            'archivos' => ['nullable', 'array', 'max:10', 'required_without:enlace'],
+            'archivos.*' => ['file', 'max:'.LanzamientoAdjunto::MAX_KB, 'mimes:'.LanzamientoAdjunto::MIMES],
+        ], [
+            'archivos.*.max' => 'Cada archivo puede pesar hasta '.(LanzamientoAdjunto::MAX_KB / 1024).' MB. Lo más pesado súbalo como enlace.',
+            'archivos.*.mimes' => 'Ese tipo de archivo no se acepta.',
+            'enlace.url' => 'El enlace debe empezar por http:// o https://.',
+            'enlace.required_without' => 'Suba un archivo o pegue un enlace.',
+            'archivos.required_without' => 'Suba un archivo o pegue un enlace.',
+        ]);
+
+        return $this->intentar(fn () => $this->tablero->adjuntar($tarjeta, $r->user(), $r->file('archivos', []), $data['enlace'] ?? null), 'Adjunto guardado.');
+    }
+
+    public function verAdjunto(Request $r, LanzamientoAdjunto $adjunto): StreamedResponse|RedirectResponse
+    {
+        if ($adjunto->enlace) {
+            return redirect()->away($adjunto->enlace);
+        }
+        abort_unless($adjunto->path && Storage::disk(LanzamientoAdjunto::DISCO)->exists($adjunto->path), 404);
+
+        return $r->boolean('descargar')
+            ? Storage::disk(LanzamientoAdjunto::DISCO)->download($adjunto->path, $adjunto->nombre)
+            : Storage::disk(LanzamientoAdjunto::DISCO)->response($adjunto->path, $adjunto->nombre);
+    }
+
+    public function vincular(Request $r, LanzamientoTarjeta $tarjeta): RedirectResponse
+    {
+        $data = $r->validate([
+            'tipo' => ['required', Rule::in(array_keys(LanzamientoVinculo::TIPOS))],
+            'vinculo_id' => ['required', 'integer'],
+        ], ['vinculo_id.required' => 'Elija qué ligar.']);
+
+        return $this->intentar(fn () => $this->tablero->vincular($tarjeta, $r->user(), $data['tipo'], (int) $data['vinculo_id']), 'Quedó ligado a la tarjeta.');
+    }
+
+    public function desvincular(Request $r, LanzamientoVinculo $vinculo): RedirectResponse
+    {
+        return $this->intentar(fn () => $this->tablero->desvincular($vinculo, $r->user()));
+    }
+
+    /** Buscador para ligar: cualquier referencia, o las solicitudes de este contenedor. */
+    public function vinculables(Request $r, LanzamientoTarjeta $tarjeta): JsonResponse
+    {
+        $d = $r->validate([
+            'tipo' => ['required', Rule::in(array_keys(LanzamientoVinculo::TIPOS))],
+            'q' => ['nullable', 'string', 'max:80'],
+        ]);
+        $q = trim((string) ($d['q'] ?? ''));
+        $como = '%'.str_replace(['%', '_'], ['\\%', '\\_'], $q).'%';
+
+        $filas = $d['tipo'] === 'producto'
+            ? Producto::query()
+                ->when($q !== '', fn ($b) => $b->where(fn ($w) => $w->where('nombre', 'like', $como)->orWhere('referencia', 'like', $como)))
+                ->orderBy('nombre')->limit(20)->get(['id', 'nombre', 'referencia'])
+            : $this->tablero->solicitudesDe($tarjeta->lanzamiento)
+                ->filter(fn ($s) => $q === '' || str_contains(mb_strtolower("{$s->numero} {$s->asunto}"), mb_strtolower($q)))
+                ->take(20);
+
+        return response()->json($filas->map(fn ($m) => [
+            'id' => $m->getKey(),
+            'etiqueta' => $this->tablero->describirVinculo($d['tipo'], $m)['etiqueta'],
+        ])->values());
     }
 
     public function marcar(Request $r, LanzamientoItem $item): RedirectResponse

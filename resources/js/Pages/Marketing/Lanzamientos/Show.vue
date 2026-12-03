@@ -1,9 +1,10 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue';
 import { Head, Link, router } from '@inertiajs/vue3';
-import { Rocket, ArrowLeft, CheckSquare, User, CalendarDays, AlertTriangle, Check, X, MessageSquare, Lock } from 'lucide-vue-next';
+import { Rocket, ArrowLeft, CheckSquare, User, CalendarDays, AlertTriangle, Check, X, MessageSquare, Lock, Inbox, Plus, Paperclip, Link2, ExternalLink, Download, Trash2 } from 'lucide-vue-next';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import SiguientePaso from '@/Pages/Compras/SiguientePaso.vue';
+import SelectorRelacionado from '@/Pages/Tareas/SelectorRelacionado.vue';
 
 /**
  * Tablero de lanzamiento de un contenedor: 5 listas y 10 tarjetas.
@@ -19,6 +20,8 @@ const props = defineProps({
     compras: { type: Object, default: null },
     paso: { type: Object, required: true },
     usuarios: { type: Array, required: true },
+    solicitudes: { type: Array, default: null },
+    catalogos: { type: Object, required: true },
 });
 
 const COLORES = {
@@ -46,11 +49,16 @@ const hechos = (t) => t.items.filter(i => i.hecho).length;
 // ─── ventana de la tarjeta ───
 const abiertaId = ref(null);
 const abierta = computed(() => props.tarjetas.find(t => t.id === abiertaId.value) || null);
-const datos = reactive({ responsable_id: null, vence_en: '' });
+const datos = reactive({ responsable_id: null, vence_en: '', prioridad: 'normal', unidad: 'transversal', intervienen: [] });
 const abrir = (t) => {
     abiertaId.value = t.id;
     datos.responsable_id = t.responsable?.id ?? null;
     datos.vence_en = t.vence_en ?? '';
+    datos.prioridad = t.prioridad;
+    datos.unidad = t.unidad;
+    datos.intervienen = [...t.intervienen];
+    vinculo.tipo = 'producto';
+    vinculo.id = null;
     comentario.value = '';
     bloqueo.activo = false;
     devolucion.activo = false;
@@ -70,7 +78,33 @@ onMounted(() => {
 
 const marcar = (item, hecho) => router.post(`/app/marketing/lanzamientos/item/${item.id}`, { hecho }, opciones);
 const guardarDatos = () => router.put(`/app/marketing/lanzamientos/tarjeta/${abierta.value.id}`,
-    { responsable_id: datos.responsable_id, vence_en: datos.vence_en || null }, opciones);
+    { ...datos, vence_en: datos.vence_en || null }, opciones);
+
+// ─── ligar productos y solicitudes del contenedor ───
+const vinculo = reactive({ tipo: 'producto', id: null });
+const ligar = () => router.post(`/app/marketing/lanzamientos/tarjeta/${abierta.value.id}/vinculo`, { tipo: vinculo.tipo, vinculo_id: vinculo.id }, {
+    ...opciones, onSuccess: () => { vinculo.id = null; },
+});
+const desligar = (v) => router.delete(`/app/marketing/lanzamientos/vinculo/${v.id}`, opciones);
+
+// ─── adjuntos ───
+const archivos = ref(null);
+const enlace = ref('');
+const subiendo = ref(false);
+const erroresAdjunto = ref({});
+const adjuntar = () => {
+    const files = archivos.value?.files ? Array.from(archivos.value.files) : [];
+    if (!files.length && !enlace.value.trim()) return;
+    subiendo.value = true;
+    router.post(`/app/marketing/lanzamientos/tarjeta/${abierta.value.id}/adjunto`, { archivos: files, enlace: enlace.value || null }, {
+        ...opciones, forceFormData: true,
+        onSuccess: () => { enlace.value = ''; if (archivos.value) archivos.value.value = ''; erroresAdjunto.value = {}; },
+        onError: (e) => { erroresAdjunto.value = e; },
+        onFinish: () => { subiendo.value = false; },
+    });
+};
+const peso = (b) => b ? (b > 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`) : '';
+const PRIORIDAD = { urgente: 'bg-red-500/15 text-red-700', alta: 'bg-amber-500/15 text-amber-700' };
 const mover = (t, lista, extra = {}) => router.post(`/app/marketing/lanzamientos/tarjeta/${t.id}/mover`, { lista, ...extra }, opciones);
 
 // Bloquear exige motivo, quién lo resuelve y la acción.
@@ -118,7 +152,7 @@ const destinos = (t) => {
     }
     return d;
 };
-const ICONO_COMENTARIO = { movimiento: '↦', bloqueo: '⛔', aprobacion: '✅', devolucion: '↩', comentario: '💬' };
+const ICONO_COMENTARIO = { movimiento: '↦', bloqueo: '⛔', aprobacion: '✅', devolucion: '↩', comentario: '💬', edicion: '✏️', adjunto: '📎', vinculo: '🔗' };
 </script>
 
 <template>
@@ -134,6 +168,15 @@ const ICONO_COMENTARIO = { movimiento: '↦', bloqueo: '⛔', aprobacion: '✅',
                         <span v-if="lanzamiento.finalizado_en" class="text-emerald-700 font-semibold"> · Lanzado el {{ lanzamiento.finalizado_en }}</span>
                     </p>
                 </div>
+                <div class="w-full sm:w-72" :title="`${lanzamiento.avance.hechos} de ${lanzamiento.avance.total} pasos de checklist`">
+                    <div class="flex justify-between text-xs text-surface-500 mb-1">
+                        <span>Avance del contenedor</span><b class="text-surface-800 dark:text-surface-200">{{ lanzamiento.avance.porcentaje }}%</b>
+                    </div>
+                    <div class="h-2 rounded-full bg-surface-200 overflow-hidden">
+                        <div class="h-full bg-emerald-500" :style="{ width: lanzamiento.avance.porcentaje + '%' }"></div>
+                    </div>
+                    <div class="text-xs text-surface-400 mt-0.5">{{ lanzamiento.avance.hechos }} de {{ lanzamiento.avance.total }} pasos de checklist</div>
+                </div>
             </div>
 
             <SiguientePaso :paso="paso" @accion="hacer"/>
@@ -148,6 +191,22 @@ const ICONO_COMENTARIO = { movimiento: '↦', bloqueo: '⛔', aprobacion: '✅',
                     <Link v-if="compras.puede_productos" :href="`/app/marketing/tablero?contenedor=${compras.importacion_id}`" class="btn-ghost text-xs border border-surface-300 dark:border-surface-700">Ver sus productos</Link>
                     <Link v-if="compras.puede_contenedor" :href="`/app/compras/importacion/${compras.importacion_id}`" class="btn-ghost text-xs border border-surface-300 dark:border-surface-700">Ver el contenedor</Link>
                 </div>
+            </section>
+
+            <section v-if="solicitudes" class="card p-3 space-y-2 text-sm" aria-label="Solicitudes del contenedor">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <h2 class="font-semibold flex items-center gap-1"><Inbox class="h-4 w-4 text-brand-600"/>Solicitudes del contenedor</h2>
+                    <Link :href="`/app/solicitudes?nueva=1&para=compras&relacionado_tipo=lanzamiento&relacionado_id=${lanzamiento.id}`" class="btn-ghost text-xs border border-brand-300"><Plus class="h-3.5 w-3.5"/>Nueva solicitud</Link>
+                </div>
+                <ul v-if="solicitudes.length" class="divide-y divide-surface-100 dark:divide-surface-800">
+                    <li v-for="s in solicitudes" :key="s.id">
+                        <Link :href="`/app/solicitudes?abierta=${s.id}`" class="py-1.5 flex flex-wrap items-center justify-between gap-2 hover:text-brand-600">
+                            <span class="min-w-0 truncate"><b>{{ s.numero }}</b> · {{ s.asunto }} <span class="text-surface-500">→ {{ s.para }}</span></span>
+                            <span class="text-xs" :class="s.vencida ? 'text-red-600 font-semibold' : 'text-surface-500'">{{ s.estado_label }}</span>
+                        </Link>
+                    </li>
+                </ul>
+                <p v-else class="text-xs text-surface-500">Este contenedor no tiene solicitudes.</p>
             </section>
 
             <div v-if="$page.props.flash?.success" class="p-3 rounded-lg bg-emerald-500/15 border-l-4 border-emerald-500 text-emerald-700 text-sm">{{ $page.props.flash.success }}</div>
@@ -184,6 +243,12 @@ const ICONO_COMENTARIO = { movimiento: '↦', bloqueo: '⛔', aprobacion: '✅',
                                     <CalendarDays class="h-3 w-3"/>{{ t.vence_en }}
                                 </span>
                                 <span v-if="t.requiere_aprobacion && t.lista !== 'finalizado'" class="text-violet-700">requiere aprobación</span>
+                                <span v-if="t.adjuntos.length" class="flex items-center gap-0.5"><Paperclip class="h-3 w-3"/>{{ t.adjuntos.length }}</span>
+                                <span v-if="t.vinculos.length" class="flex items-center gap-0.5"><Link2 class="h-3 w-3"/>{{ t.vinculos.length }}</span>
+                            </div>
+                            <div v-if="PRIORIDAD[t.prioridad] || t.unidad !== 'transversal'" class="flex flex-wrap gap-1 text-[11px]">
+                                <span v-if="PRIORIDAD[t.prioridad]" class="px-1.5 rounded-full font-semibold" :class="PRIORIDAD[t.prioridad]">{{ catalogos.prioridades[t.prioridad] }}</span>
+                                <span v-if="t.unidad !== 'transversal'" class="px-1.5 rounded-full bg-surface-100 dark:bg-surface-800 text-surface-600">{{ t.unidad_label }}</span>
                             </div>
                             <div v-if="t.bloqueo" class="text-xs text-red-700 bg-red-500/10 rounded p-1.5">{{ t.bloqueo.motivo }}</div>
                         </button>
@@ -204,7 +269,10 @@ const ICONO_COMENTARIO = { movimiento: '↦', bloqueo: '⛔', aprobacion: '✅',
             <div class="card p-5 max-w-2xl w-full max-h-[90vh] overflow-y-auto space-y-4">
                 <div class="flex justify-between gap-3">
                     <div>
-                        <div class="text-xs text-surface-500">Tarjeta {{ abierta.numero }} · {{ abierta.area_label }}</div>
+                        <div class="text-xs text-surface-500">
+                            Tarjeta {{ abierta.numero }} · {{ abierta.area_label }} · {{ abierta.unidad_label }}
+                            <template v-if="abierta.intervienen_label"> · intervienen {{ abierta.intervienen_label }}</template>
+                        </div>
                         <h3 class="text-lg font-bold">{{ abierta.titulo }}</h3>
                         <span class="inline-block mt-1 text-xs text-white px-2 py-0.5 rounded-full" :class="COLORES[abierta.lista]">{{ listas[abierta.lista] }}</span>
                     </div>
@@ -244,20 +312,88 @@ const ICONO_COMENTARIO = { movimiento: '↦', bloqueo: '⛔', aprobacion: '✅',
                     </ul>
                 </div>
 
-                <!-- Responsable y vencimiento -->
-                <div class="grid sm:grid-cols-[1fr_1fr_auto] gap-2 items-end">
-                    <div>
-                        <label class="text-xs font-semibold">Responsable</label>
-                        <select v-model="datos.responsable_id" class="input w-full" :disabled="!abierta.puede_trabajar">
-                            <option :value="null">Sin asignar</option>
-                            <option v-for="u in usuarios" :key="u.id" :value="u.id">{{ u.nombre }}</option>
-                        </select>
+                <!-- Responsable, vencimiento, prioridad, unidad y áreas que intervienen -->
+                <div class="space-y-2">
+                    <div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                        <div>
+                            <label class="text-xs font-semibold">Responsable</label>
+                            <select v-model="datos.responsable_id" class="input w-full" :disabled="!abierta.puede_trabajar">
+                                <option :value="null">Sin asignar</option>
+                                <option v-for="u in usuarios" :key="u.id" :value="u.id">{{ u.nombre }}</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="text-xs font-semibold">Vence</label>
+                            <input type="date" v-model="datos.vence_en" class="input w-full" :disabled="!abierta.puede_trabajar"/>
+                        </div>
+                        <div>
+                            <label class="text-xs font-semibold">Prioridad</label>
+                            <select v-model="datos.prioridad" class="input w-full" :disabled="!abierta.puede_trabajar">
+                                <option v-for="(l, k) in catalogos.prioridades" :key="k" :value="k">{{ l }}</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="text-xs font-semibold">Unidad de negocio</label>
+                            <select v-model="datos.unidad" class="input w-full" :disabled="!abierta.puede_trabajar">
+                                <option v-for="(l, k) in catalogos.unidades" :key="k" :value="k">{{ l }}</option>
+                            </select>
+                        </div>
                     </div>
-                    <div>
-                        <label class="text-xs font-semibold">Vence</label>
-                        <input type="date" v-model="datos.vence_en" class="input w-full" :disabled="!abierta.puede_trabajar"/>
+                    <fieldset>
+                        <legend class="text-xs font-semibold">Áreas que intervienen</legend>
+                        <div class="flex flex-wrap gap-x-4 gap-y-1 text-sm mt-1">
+                            <label v-for="(l, k) in catalogos.areas" :key="k" class="flex items-center gap-1.5">
+                                <input type="checkbox" :value="k" v-model="datos.intervienen" :disabled="!abierta.puede_trabajar"/>{{ l }}
+                            </label>
+                        </div>
+                    </fieldset>
+                    <button v-if="abierta.puede_trabajar" @click="guardarDatos" class="btn-ghost border border-brand-300 text-sm">Guardar datos</button>
+                </div>
+
+                <!-- Ligado a productos y solicitudes del contenedor -->
+                <div class="space-y-2">
+                    <div class="text-sm font-semibold flex items-center gap-1"><Link2 class="h-4 w-4"/>Productos y solicitudes</div>
+                    <ul v-if="abierta.vinculos.length" class="space-y-1 text-sm">
+                        <li v-for="v in abierta.vinculos" :key="v.id" class="flex items-center justify-between gap-2">
+                            <span class="min-w-0 truncate">
+                                <span class="text-xs text-surface-500 mr-1">{{ v.tipo === 'producto' ? 'Producto' : 'Solicitud' }}</span>
+                                <Link v-if="v.url" :href="v.url" class="text-brand-600 hover:underline">{{ v.etiqueta }}</Link>
+                                <span v-else>{{ v.etiqueta }}</span>
+                                <span v-if="v.estado" class="text-xs text-surface-500"> · {{ v.estado }}</span>
+                            </span>
+                            <button v-if="abierta.puede_trabajar" @click="desligar(v)" class="text-surface-400 hover:text-red-600 shrink-0" :aria-label="`Quitar ${v.etiqueta}`"><Trash2 class="h-3.5 w-3.5"/></button>
+                        </li>
+                    </ul>
+                    <p v-else class="text-xs text-surface-400">Nada ligado todavía.</p>
+                    <div v-if="abierta.puede_trabajar" class="grid sm:grid-cols-[1fr_auto] gap-2 items-start">
+                        <SelectorRelacionado :key="abierta.id" :tipos="{ producto: 'Producto', solicitud: 'Solicitud del contenedor' }"
+                                             :url="`/app/marketing/lanzamientos/tarjeta/${abierta.id}/vinculables`"
+                                             v-model:tipo="vinculo.tipo" v-model:id="vinculo.id"/>
+                        <button @click="ligar" :disabled="!vinculo.tipo || !vinculo.id" class="btn-ghost border border-brand-300 text-sm disabled:opacity-50">Ligar</button>
                     </div>
-                    <button v-if="abierta.puede_trabajar" @click="guardarDatos" class="btn-ghost border border-brand-300 text-sm">Guardar</button>
+                </div>
+
+                <!-- Adjuntos -->
+                <div class="space-y-2">
+                    <div class="text-sm font-semibold flex items-center gap-1"><Paperclip class="h-4 w-4"/>Archivos y enlaces</div>
+                    <ul v-if="abierta.adjuntos.length" class="space-y-1 text-sm">
+                        <li v-for="a in abierta.adjuntos" :key="a.id" class="flex items-center justify-between gap-2">
+                            <a :href="`/app/marketing/lanzamientos/adjunto/${a.id}`" target="_blank" rel="noopener" class="text-brand-600 hover:underline truncate inline-flex items-center gap-1">
+                                <ExternalLink v-if="a.es_enlace" class="h-3 w-3 shrink-0"/>{{ a.nombre }}
+                            </a>
+                            <span class="text-xs text-surface-400 shrink-0 flex items-center gap-2">
+                                {{ peso(a.tamano) }} · {{ a.autor }}
+                                <a v-if="!a.es_enlace" :href="`/app/marketing/lanzamientos/adjunto/${a.id}?descargar=1`" class="hover:text-brand-600" aria-label="Descargar"><Download class="h-3.5 w-3.5"/></a>
+                            </span>
+                        </li>
+                    </ul>
+                    <div v-if="abierta.puede_trabajar" class="grid sm:grid-cols-[1fr_1fr_auto] gap-2 items-center">
+                        <input ref="archivos" type="file" multiple class="text-sm"/>
+                        <input v-model="enlace" class="input w-full" placeholder="o pegue un enlace (Drive, Canva…)"/>
+                        <button @click="adjuntar" :disabled="subiendo" class="btn-ghost border border-brand-300 text-sm disabled:opacity-50">{{ subiendo ? 'Subiendo…' : 'Adjuntar' }}</button>
+                    </div>
+                    <p v-else-if="!abierta.adjuntos.length" class="text-xs text-surface-400">Sin archivos.</p>
+                    <p v-for="(m, k) in erroresAdjunto" :key="k" class="text-xs text-red-600">{{ m }}</p>
                 </div>
 
                 <!-- Movimientos -->

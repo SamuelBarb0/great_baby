@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, reactive, ref } from 'vue';
 import { Head, Link, router } from '@inertiajs/vue3';
-import { ArrowLeft, Star, Plus, Trash2, Save, Eye, EyeOff, Images } from 'lucide-vue-next';
+import { ArrowLeft, Star, Plus, Trash2, Save, Eye, EyeOff, Images, ListChecks } from 'lucide-vue-next';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import CreativosGaleria from '@/Components/Marketing/CreativosGaleria.vue';
 import SiguientePaso from '@/Pages/Compras/SiguientePaso.vue';
@@ -13,6 +13,7 @@ const props = defineProps({
     etapas: { type: Object, required: true },
     creativos: { type: Array, default: () => [] },
     max_kb: { type: Number, required: true },
+    caracteristicas: { type: Array, default: () => [] },
 });
 
 const form = reactive({
@@ -98,6 +99,21 @@ const faltaParaListo = computed(() => {
             </div>
 
             <SiguientePaso :paso="paso" @accion="hacer"/>
+
+            <!-- Lo que informó Compras en las solicitudes -->
+            <section v-if="caracteristicas.length" id="compras" class="card p-4 space-y-2">
+                <h2 class="font-semibold flex items-center gap-2"><ListChecks class="h-4 w-4 text-brand-600"/> Lo que informó Compras</h2>
+                <ul class="space-y-2 text-sm">
+                    <li v-for="c in caracteristicas" :key="c.id" class="border-l-2 border-brand-300 pl-2">
+                        <div class="text-xs font-semibold text-surface-500">{{ c.categoria_label }}</div>
+                        <div class="whitespace-pre-line">{{ c.texto }}</div>
+                        <div class="text-xs text-surface-400">
+                            {{ c.autor }} · {{ c.en }}<template v-if="c.contenedor"> · contenedor {{ c.contenedor }}</template>
+                            <template v-if="c.solicitud"> · <Link :href="`/app/solicitudes?abierta=${c.solicitud_id}`" class="text-brand-600 hover:underline">{{ c.solicitud }}</Link></template>
+                        </div>
+                    </li>
+                </ul>
+            </section>
 
             <!-- 1. Qué lleva -->
             <section id="piezas" class="card p-4">
