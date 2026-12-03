@@ -52,9 +52,18 @@ class EstacionEmpaque extends Page
         $this->pestana = in_array($pestana, ['empaque', 'no_salio'], true) ? $pestana : 'empaque';
     }
 
+    /** El producto que se filtra en «Lo que no salió del corte» (llave de NoSalioDelCorte::llaveProducto). */
+    public ?string $productoNoSalio = null;
+
     public function escogerCorteNoSalio(int $corteId): void
     {
         $this->corteNoSalio = $corteId;
+        $this->productoNoSalio = null;
+    }
+
+    public function filtrarProductoNoSalio(string $llave): void
+    {
+        $this->productoNoSalio = $llave !== '' ? $llave : null;
     }
 
     /** «Empacar →» desde el informe: vuelve a la pestaña de empaque con ese pedido abierto. */
@@ -71,8 +80,20 @@ class EstacionEmpaque extends Page
         $cortes = $servicio->cortes();
         $corteId = $this->corteNoSalio
             ?? ($cortes->first(fn ($c) => $c['faltan'] > 0) ?? $cortes->first())['id'] ?? null;
+        $ns = $corteId !== null && ($cortes->isNotEmpty() || $corteId === \App\Modules\Dropi\Support\NoSalioDelCorte::TODOS)
+            ? $servicio->delCorte($corteId)
+            : ['corte' => null, 'filas' => collect(), 'resumen' => []];
 
-        return ['cortes' => $cortes, 'corteId' => $corteId] + ($corteId ? $servicio->delCorte($corteId) : ['corte' => null, 'filas' => collect(), 'resumen' => []]);
+        // El filtro por producto (3-dic-2026): las opciones salen de todo lo que hay;
+        //   las filas y el resumen, sólo de ese producto.
+        $ns['productos'] = \App\Modules\Dropi\Support\NoSalioDelCorte::productosDe($ns['filas']);
+        $producto = $this->productoNoSalio !== null && isset($ns['productos'][$this->productoNoSalio]) ? $this->productoNoSalio : null;
+        if ($producto !== null) {
+            $ns['filas'] = $ns['filas']->filter(fn ($f) => collect($f['items'])->contains('llave', $producto))->values();
+            $ns['resumen'] = $ns['filas']->countBy('motivo')->sortDesc()->all();
+        }
+
+        return ['cortes' => $cortes, 'corteId' => $corteId, 'producto' => $producto] + $ns;
     }
 
     /**
@@ -299,6 +320,39 @@ class EstacionEmpaque extends Page
         $this->ultimoResultado = $resultado;
         $this->codigo = '';
 
+        $this->dispatch('empaque-scan', sonido: $resultado['sonido'], mensaje: $resultado['mensaje']);
+
+        if ($resultado['tipo'] === 'variante_marcada') {
+            $this->alCompletar();
+        }
+    }
+
+    /**
+     * «Sí, enviar este color» (3-dic-2026): tras escanear otro color del mismo
+     * producto, la línea pasa a ese color y el escaneo cuenta como cualquier otro.
+     */
+    public function enviarOtraVariante(): void
+    {
+        $r = $this->ultimoResultado;
+        if (($r['tipo'] ?? null) !== 'otra_variante' || ! $this->pedidoActivoId) {
+            return;
+        }
+
+        $cambio = \App\Modules\Dropi\Actions\CambiarVarianteAlEmpacar::run(
+            $this->pedidoActivoId, (int) $r['item_id'], (int) $r['variante_id'], (int) auth()->id(),
+        );
+        if (! $cambio['ok']) {
+            $this->ultimoResultado = ['tipo' => 'error', 'mensaje' => $cambio['mensaje'], 'sonido' => 'error'];
+            $this->dispatch('empaque-scan', sonido: 'error', mensaje: $cambio['mensaje']);
+
+            return;
+        }
+
+        $resultado = ProcesarEscaneoEmpaque::run(codigo: (string) $r['codigo'], pedidoActivoId: $this->pedidoActivoId, operarioId: (int) auth()->id());
+        if ($resultado['tipo'] === 'variante_marcada') {
+            $resultado['mensaje'] = $cambio['mensaje'] . ' ' . $resultado['mensaje'];
+        }
+        $this->ultimoResultado = $resultado;
         $this->dispatch('empaque-scan', sonido: $resultado['sonido'], mensaje: $resultado['mensaje']);
 
         if ($resultado['tipo'] === 'variante_marcada') {

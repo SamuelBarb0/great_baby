@@ -287,6 +287,73 @@ class ImprimirGuiasDropi
         $this->iniciar($lote);
     }
 
+    /** Cuántas guías caben en un PDF de «Imprimir guías» (se arma mientras se espera). */
+    public const MAX_VARIAS = 300;
+
+    /**
+     * Dónde se guarda el sticker de un pedido (lo comparte StickerPedidoController).
+     * El nombre lleva la ruta de Dropi: si la guía se anula y sale otra, es otro archivo.
+     */
+    public static function rutaSticker(DropiPedido $p): string
+    {
+        return "dropi/stickers/{$p->id}-" . md5((string) $p->sticker_path) . '.pdf';
+    }
+
+    /**
+     * «Imprimir guías» de pedidos escogidos (bodega, 3-dic-2026: Nicolás sacaba
+     * los 100 limpiadores pendientes de tres cortes uno por uno, aceptando la
+     * impresión de cada uno). Un solo PDF con sus stickers, en el orden de la
+     * pila. Sólo imprime: no los marca ni les cambia el puesto en la cola de
+     * empaque, ni lleva lista de recolección.
+     *
+     * Se arma en el momento: los que ya se imprimieron están guardados y los
+     * demás se bajan de a 15 a la vez.
+     *
+     * @param  list<int>  $pedidoIds
+     * @return array{pdf: string, impresos: int, sin_sticker: list<string>}
+     */
+    public function unirStickers(array $pedidoIds): array
+    {
+        $disco = Storage::disk('local');
+        $pedidos = self::ordenar(DropiPedido::query()->whereIn('id', array_slice($pedidoIds, 0, self::MAX_VARIAS))->with('items')->get());
+        $faltan = $pedidos->filter(fn (DropiPedido $p) => $p->tieneGuiaReal() && $p->stickerUrl() && ! $disco->exists(self::rutaSticker($p)));
+
+        foreach ($faltan->chunk(self::POR_TRABAJO) as $tanda) {
+            $respuestas = Http::pool(fn ($pool) => $tanda->map(
+                fn (DropiPedido $p) => $pool->as((string) $p->id)->timeout(20)->get($p->stickerUrl())
+            )->all());
+            foreach ($tanda as $p) {
+                $r = $respuestas[(string) $p->id] ?? null;
+                $bytes = $r instanceof \Illuminate\Http\Client\Response && $r->successful() ? $r->body() : null;
+                if ($bytes && str_starts_with($bytes, '%PDF') && $this->legible($bytes)) {
+                    $disco->put(self::rutaSticker($p), $bytes);
+                }
+            }
+        }
+
+        $out = new Fpdi();
+        $out->SetAutoPageBreak(false);
+        $impresos = 0;
+        $sin = [];
+        foreach ($pedidos as $p) {
+            $ruta = self::rutaSticker($p);
+            if ($p->tieneGuiaReal() && $p->stickerUrl() && $disco->exists($ruta) && $this->anexar($out, $disco->get($ruta))) {
+                $impresos++;
+            } else {
+                $sin[] = (string) ($p->guia ?: $p->dropi_orden_id);
+            }
+        }
+        if ($sin) {
+            $out->AddPage('P', 'Letter');
+            $out->SetFont('Helvetica', 'B', 14);
+            $out->Cell(0, 10, $this->latin1('Pedidos sin sticker (' . count($sin) . ')'), 0, 1);
+            $out->SetFont('Helvetica', '', 10);
+            $out->MultiCell(0, 6, $this->latin1('Dropi todavía no publicó su guía o no se pudo descargar. Vuelve a imprimirlos en un momento: ' . implode(', ', $sin)));
+        }
+
+        return ['pdf' => $out->Output('S'), 'impresos' => $impresos, 'sin_sticker' => $sin];
+    }
+
     private function legible(string $bytes): bool
     {
         try {

@@ -50,7 +50,7 @@ class ProcesarEscaneoEmpaque
 
     /**
      * @return array{
-     *   tipo: 'pedido_abierto'|'variante_marcada'|'pedido_no_encontrado'|'variante_sin_pedido'|'variante_ya_marcada'|'error',
+     *   tipo: 'pedido_abierto'|'variante_marcada'|'pedido_no_encontrado'|'variante_sin_pedido'|'variante_ya_marcada'|'otra_variante'|'error',
      *   mensaje: string,
      *   pedido_id?: int,
      *   variante_id?: int,
@@ -214,6 +214,32 @@ class ProcesarEscaneoEmpaque
                 : ($pedido?->items->filter(fn ($i) => $i->variante_id === null && $i->producto_id === $productoAgregado->id) ?? collect());
             $item = $lineas->first(fn ($i) => (int) ($i->cantidad_pickeada ?? 0) < $i->unidadesErp()) ?? $lineas->first();
             $etiquetaSujeto = $variante ? "La variante {$codigo}" : "El producto agregado {$productoAgregado->referencia}";
+
+            // Otro color o diseño del mismo producto (WhatsApp de la señora Lahida,
+            //   3-dic-2026: la clienta negoció otro color o el que pidió se agotó): no
+            //   se rechaza, se pregunta si va ese en lugar del pedido. Sólo una línea
+            //   que todavía no tiene nada escaneado (CambiarVarianteAlEmpacar).
+            $sustituible = $variante && ! $item && $pedido
+                ? $pedido->items->first(fn ($i) => $i->variante_id !== null
+                    && $i->variante_id !== $variante->id
+                    && (int) $i->variante?->producto_id === (int) $variante->producto_id
+                    && (int) ($i->cantidad_pickeada ?? 0) === 0)
+                : null;
+            if ($sustituible) {
+                $pedia = $sustituible->variante?->color_nombre ?: (trim((string) $sustituible->variacion) ?: 'otro color');
+                $nombre = $variante->producto?->nombre ?? 'el producto';
+
+                return [
+                    'tipo' => 'otra_variante',
+                    'mensaje' => "El pedido es {$nombre} — {$pedia}. Escaneaste {$variante->color_nombre}. ¿Lo envías en su lugar?",
+                    'item_id' => $sustituible->id,
+                    'variante_id' => $variante->id,
+                    'codigo' => $codigo,
+                    'pedia' => $pedia,
+                    'va' => $variante->color_nombre,
+                    'sonido' => 'warn',
+                ];
+            }
 
             if (! $item) {
                 return [

@@ -149,6 +149,15 @@
                             🖨 Reimprimir guía
                         </button>
                     @endif
+                    {{-- Otro color del mismo producto (3-dic-2026): se confirma con un clic;
+                         si no, se escanea el color que pide el pedido. --}}
+                    @if(($ultimoResultado['tipo'] ?? null) === 'otra_variante')
+                        <button type="button" onmousedown="event.preventDefault()" wire:click="enviarOtraVariante" wire:loading.attr="disabled"
+                                style="min-height:44px;padding:.45rem 1rem;background:#d97706;color:#111827;border:0;border-radius:.5rem;font-weight:800;font-size:.95rem;cursor:pointer;">
+                            Sí, enviar {{ $ultimoResultado['va'] }}
+                        </button>
+                        <span style="font-size:.85rem;opacity:.85;">o escanea {{ $ultimoResultado['pedia'] }}</span>
+                    @endif
                 </div>
             @endif
         </div>

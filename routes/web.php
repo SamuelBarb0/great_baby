@@ -1168,6 +1168,11 @@ Route::middleware(['web', 'auth'])->group(function () {
         ->middleware('throttle:30,1')
         ->name('dropi.guias.parte');
 
+    // Varias guías escogidas en un solo PDF, desde «Lo que no salió del corte» (3-dic-2026).
+    Route::get('/dropi/guias/varias', \App\Http\Controllers\Dropi\GuiasVariasController::class)
+        ->middleware('throttle:20,1')
+        ->name('dropi.guias.varias');
+
     // El sticker de la guía de un pedido desde el ERP, para imprimirlo en la
     //   estación de empaque sin abrir pestañas (25-nov-2026).
     Route::get('/dropi/pedido/{pedido}/sticker', \App\Http\Controllers\Dropi\StickerPedidoController::class)

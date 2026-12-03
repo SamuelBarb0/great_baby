@@ -28,6 +28,18 @@ class NoSalioDelCorte
     ];
 
     /**
+     * «Todos los cortes» (bodega, 3-dic-2026): lo que sigue pendiente de cualquier
+     * corte, para sacar de una vez las guías de un producto que se quedó en
+     * varios (los limpiadores sin stock repartidos en tres cortes). Sin los
+     * cancelados: esos no se van a empacar.
+     */
+    public const TODOS = 0;
+
+    public const ESTADOS_PENDIENTES = [
+        EstadoPedidoDropi::Pending, EstadoPedidoDropi::PendienteInventario, EstadoPedidoDropi::Alistando,
+    ];
+
+    /**
      * Los cortes recientes, del más nuevo al más viejo, con cuántos no salieron.
      *
      * @return Collection<int, array{id:int, etiqueta:string, faltan:int}>
@@ -49,15 +61,17 @@ class NoSalioDelCorte
      */
     public function delCorte(int $corteId): array
     {
-        $corte = DropiCorte::find($corteId);
-        $pedidos = DropiPedido::query()->where('corte_id', $corteId)
-            ->whereIn('estado', array_map(fn ($e) => $e->value, self::ESTADOS))
-            ->with(['items.variante.producto', 'items.producto', 'huella'])
+        $todos = $corteId === self::TODOS;
+        $corte = $todos ? null : DropiCorte::find($corteId);
+        $pedidos = DropiPedido::query()
+            ->when($todos, fn ($q) => $q->whereNotNull('corte_id'), fn ($q) => $q->where('corte_id', $corteId))
+            ->whereIn('estado', array_map(fn ($e) => $e->value, $todos ? self::ESTADOS_PENDIENTES : self::ESTADOS))
+            ->with(['items.variante.producto', 'items.producto', 'huella', 'corte'])
             ->orderByRaw('orden_empaque IS NULL')->orderBy('orden_empaque')->orderBy('id')
             ->get();
         $empacando = RecoleccionDelCorte::empacandoAhora();
         $anulados = \App\Modules\Dropi\Actions\AnularGuiaEnErp::anulados($pedidos->pluck('id')->all());
-        $rechazos = $this->rechazosDeDropi($corteId, $pedidos->pluck('id')->all());
+        $rechazos = $this->rechazosDeDropi($pedidos->pluck('corte_id')->unique()->filter()->values()->all(), $pedidos->pluck('id')->all());
 
         $filas = $pedidos->map(function (DropiPedido $p) use ($empacando, $anulados, $rechazos) {
             $rechazo = $p->tieneGuiaReal() ? null : ($rechazos[$p->id] ?? null);
@@ -65,6 +79,10 @@ class NoSalioDelCorte
 
             return [
                 'id' => $p->id,
+                'corte' => $p->corte?->etiqueta(),
+                // Se puede sacar su sticker para imprimirlo con otros (3-dic-2026).
+                'imprimible' => $p->tieneGuiaReal() && $p->stickerUrl() !== null
+                    && ! in_array($p->estado, [EstadoPedidoDropi::CanceladoDropi, EstadoPedidoDropi::CanceladoGb], true),
                 'guia' => $p->tieneGuiaReal() ? (string) $p->guia : null,
                 'orden' => (string) $p->dropi_orden_id,
                 'cliente' => (string) $p->cliente_nombre,
@@ -79,6 +97,7 @@ class NoSalioDelCorte
                 // Uno por renglón en la pantalla (2-dic-2026: dos zapatos en un solo
                 //   texto con comas se leían como uno).
                 'items' => $p->items->map(fn (DropiPedidoItem $i) => [
+                    'llave' => self::llaveProducto($i),
                     'nombre' => (string) ($i->variante?->producto?->nombre ?? $i->producto?->nombre ?? $i->producto_nombre ?? $i->sku_dropi),
                     'variacion' => $i->nombreVariante(),
                     'cantidad' => (int) $i->cantidad,
@@ -99,14 +118,45 @@ class NoSalioDelCorte
     }
 
     /**
+     * El producto de una línea para filtrar: la variante del ERP (el color), el
+     * producto agregado o, sin vínculo, el SKU de Dropi.
+     */
+    public static function llaveProducto(DropiPedidoItem $i): string
+    {
+        return $i->variante_id ? "v{$i->variante_id}" : ($i->producto_id ? "p{$i->producto_id}" : 's' . $i->sku_dropi);
+    }
+
+    /**
+     * Los productos que hay en las filas, para el filtro: llave => «nombre ·
+     * color (N pedidos)», el de más pedidos primero.
+     *
+     * @param  Collection<int, array>  $filas
+     * @return array<string, string>
+     */
+    public static function productosDe(Collection $filas): array
+    {
+        $por = [];
+        foreach ($filas as $f) {
+            foreach (collect($f['items'])->unique('llave') as $i) {
+                $por[$i['llave']] ??= ['etiqueta' => trim($i['nombre'] . ($i['variacion'] !== '' ? ' · ' . $i['variacion'] : '')), 'n' => 0];
+                $por[$i['llave']]['n']++;
+            }
+        }
+        uasort($por, fn ($a, $b) => [$b['n'], $a['etiqueta']] <=> [$a['n'], $b['etiqueta']]);
+
+        return array_map(fn ($p) => "{$p['etiqueta']} ({$p['n']} " . ($p['n'] === 1 ? 'pedido' : 'pedidos') . ')', $por);
+    }
+
+    /**
      * Lo último que respondió Dropi al pedir la guía de cada pedido: el reporte del
      * corte y, si no, la bitácora de acciones (1-dic-2026: «Sin guía de la
      * transportadora» no decía por qué; Dropi sí lo dice).
      *
+     * @param  list<int>  $corteIds
      * @param  list<int>  $pedidoIds
      * @return array<int, string>  pedido => mensaje de Dropi, limpio
      */
-    private function rechazosDeDropi(int $corteId, array $pedidoIds): array
+    private function rechazosDeDropi(array $corteIds, array $pedidoIds): array
     {
         if (! $pedidoIds) {
             return [];
@@ -118,7 +168,7 @@ class NoSalioDelCorte
             $out[$a->pedido_id] = self::limpiar((string) $a->respuesta);
         }
         // El reporte del corte manda: es el último intento y ya trae el motivo de Dropi.
-        foreach (\App\Modules\Dropi\Models\DropiLoteImpresion::where('corte_id', $corteId)->orderBy('id')->get(['resultados']) as $lote) {
+        foreach (\App\Modules\Dropi\Models\DropiLoteImpresion::whereIn('corte_id', $corteIds)->orderBy('id')->get(['resultados']) as $lote) {
             foreach ($lote->resultados ?? [] as $r) {
                 if (in_array($r['tipo'] ?? null, ['error', 'sin_cobertura'], true) && filled($r['detalle'] ?? null) && in_array($r['pedido_id'] ?? null, $pedidoIds, true)) {
                     $out[$r['pedido_id']] = self::limpiar((string) $r['detalle']);

@@ -46,6 +46,9 @@ it('lee las unidades del nombre de la variación, sin confundir tallas', functio
 })->with([
     ['X 1 CAJA', 1], ['X 2 CAJAS', 2], ['x3', 3], ['PACK 2', 2], ['KIT X 4', 4], ['2 UNIDADES', 2], ['3 CAJAS', 3],
     ['ROJO', 1], ['18-20', 1], ['TALLA 2', 1], ['SALMÓN / 20-21', 1], ['', 1],
+    // Piezas de un juego, no cajas (3-dic-2026: «x 36 pz» pedía 36 juegos).
+    ['magneticos x 36 pz', 1], ['magneticos x 63 pz', 1], ['36 PIEZAS', 1], ['SET 75 PZ', 1],
+    ['Minecraft 88pcs', 1], ['42PZS', 1], ['68 PZS', 1], ['X 2 CAJAS 36 PZ', 2], ['KIT X 4 (12 piezas)', 4],
 ]);
 
 it('al vincular, «X 2 CAJAS» queda de 2 unidades y lo que se corrige a mano se respeta', function () {

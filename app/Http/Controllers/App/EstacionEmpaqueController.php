@@ -121,6 +121,10 @@ class EstacionEmpaqueController extends Controller implements HasMiddleware
         if ($resultado['tipo'] === 'pedido_abierto') {
             $request->session()->put('empaque.pedidoActivoId', $resultado['pedido_id']);
         }
+        // Enviar otro color se confirma en la Estación de /admin (3-dic-2026).
+        if ($resultado['tipo'] === 'otra_variante') {
+            $resultado['mensaje'] = "El pedido es {$resultado['pedia']}, no {$resultado['va']}. Para enviar {$resultado['va']} en su lugar, hazlo en la Estación de Empaque de /admin.";
+        }
 
         return back()->with([
             'success' => $resultado['sonido'] === 'ok' ? $resultado['mensaje'] : null,

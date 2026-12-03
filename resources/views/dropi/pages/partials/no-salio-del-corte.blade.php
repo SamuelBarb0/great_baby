@@ -7,21 +7,52 @@
         'azul' => ['#93c5fd', 'rgba(59,130,246,.12)'], 'gris' => ['#cbd5e1', 'rgba(148,163,184,.12)'],
     ];
     $tonoDe = fn (string $motivo) => $ns['filas']->firstWhere('motivo', $motivo)['tono'] ?? 'gris';
+    $todos = $ns['corteId'] === \App\Modules\Dropi\Support\NoSalioDelCorte::TODOS;
+    $productos = $ns['productos'] ?? [];
+    $imprimibles = $ns['filas']->where('imprimible', true)->pluck('id')->values()->all();
+    $campo = 'min-height:44px;padding:.4rem .7rem;font-size:1rem;border-radius:.5rem;border:1px solid rgba(148,163,184,.45);background:transparent;color:inherit;';
 @endphp
-<div style="display:grid;gap:1rem;">
+{{-- Las casillas viven en el navegador (Alpine): marcar no recarga la página. Se
+     reinician al cambiar de corte o de producto (wire:key). --}}
+<div style="display:grid;gap:1rem;" wire:key="ns-{{ $ns['corteId'] }}-{{ $ns['producto'] ?? 'todo' }}"
+     x-data="{ sel: [], todos: @js($imprimibles),
+               get todasMarcadas() { return this.todos.length > 0 && this.sel.length === this.todos.length },
+               alternarTodas() { this.sel = this.todasMarcadas ? [] : [...this.todos] } }">
     <div style="display:flex;flex-wrap:wrap;gap:.75rem;align-items:end;justify-content:space-between;">
-        <div>
-            <label for="corte-no-salio" style="display:block;font-size:.8rem;opacity:.75;margin-bottom:.25rem;">Corte</label>
-            <select id="corte-no-salio" wire:change="escogerCorteNoSalio($event.target.value)"
-                    style="min-height:44px;min-width:18rem;padding:.4rem .7rem;font-size:1rem;border-radius:.5rem;border:1px solid rgba(148,163,184,.45);background:transparent;color:inherit;">
-                @foreach ($ns['cortes'] as $c)
-                    <option value="{{ $c['id'] }}" @selected($c['id'] === $ns['corteId']) style="color:#111827;">
-                        {{ $c['etiqueta'] }} — {{ $c['faltan'] === 0 ? 'salió todo' : "no salieron {$c['faltan']}" }}
-                    </option>
-                @endforeach
-            </select>
+        <div style="display:flex;flex-wrap:wrap;gap:.75rem;align-items:end;">
+            <div>
+                <label for="corte-no-salio" style="display:block;font-size:.8rem;opacity:.75;margin-bottom:.25rem;">Corte</label>
+                <select id="corte-no-salio" wire:change="escogerCorteNoSalio($event.target.value)" style="{{ $campo }}min-width:18rem;">
+                    <option value="{{ \App\Modules\Dropi\Support\NoSalioDelCorte::TODOS }}" @selected($todos) style="color:#111827;">Todos los cortes — lo pendiente</option>
+                    @foreach ($ns['cortes'] as $c)
+                        <option value="{{ $c['id'] }}" @selected($c['id'] === $ns['corteId']) style="color:#111827;">
+                            {{ $c['etiqueta'] }} — {{ $c['faltan'] === 0 ? 'salió todo' : "no salieron {$c['faltan']}" }}
+                        </option>
+                    @endforeach
+                </select>
+            </div>
+            @if ($productos)
+                <div>
+                    <label for="producto-no-salio" style="display:block;font-size:.8rem;opacity:.75;margin-bottom:.25rem;">Producto</label>
+                    <select id="producto-no-salio" wire:change="filtrarProductoNoSalio($event.target.value)" style="{{ $campo }}min-width:18rem;max-width:32rem;">
+                        <option value="" style="color:#111827;">Todos los productos</option>
+                        @foreach ($productos as $llave => $etiqueta)
+                            <option value="{{ $llave }}" @selected($llave === ($ns['producto'] ?? null)) style="color:#111827;">{{ $etiqueta }}</option>
+                        @endforeach
+                    </select>
+                </div>
+            @endif
         </div>
-        @if ($ns['corteId'] && $ns['filas']->isNotEmpty())
+        @if ($imprimibles)
+            {{-- 3-dic-2026: las guías escogidas en un solo PDF, un solo «aceptar». --}}
+            <a :href="sel.length ? @js(route('dropi.guias.varias')) + '?ids=' + sel.join(',') : null" target="_blank"
+               :aria-disabled="sel.length === 0" @click="if (! sel.length) $event.preventDefault()"
+               :style="sel.length ? 'opacity:1;cursor:pointer' : 'opacity:.45;cursor:not-allowed'"
+               style="display:inline-flex;align-items:center;gap:.4rem;min-height:44px;padding:0 1rem;border-radius:.5rem;background:#d97706;color:#111827;font-weight:800;text-decoration:none;">
+                🖨 <span x-text="sel.length ? `Imprimir ${sel.length} ${sel.length === 1 ? 'guía' : 'guías'} en un PDF` : 'Marca las guías para imprimirlas juntas'"></span>
+            </a>
+        @endif
+        @if ($ns['corteId'] && ! $todos && $ns['filas']->isNotEmpty())
             <div style="display:flex;gap:.5rem;">
                 <x-filament::button tag="a" color="gray" icon="heroicon-o-printer" target="_blank"
                     :href="route('dropi.no-salio.pdf', $ns['corteId'])">Imprimir / PDF</x-filament::button>
@@ -31,8 +62,12 @@
         @endif
     </div>
 
-    @if (! $ns['corteId'])
+    @if ($ns['corteId'] === null)
         <p style="opacity:.8;">Todavía no hay cortes.</p>
+    @elseif ($todos && $ns['filas']->isEmpty())
+        <div style="padding:1rem;border-radius:.75rem;background:rgba(22,163,74,.1);border:1px solid rgba(22,163,74,.4);color:#86efac;font-weight:700;font-size:1.05rem;">
+            ✔ No queda nada pendiente de ningún corte.
+        </div>
     @elseif ($ns['filas']->isEmpty())
         <div style="padding:1rem;border-radius:.75rem;background:rgba(22,163,74,.1);border:1px solid rgba(22,163,74,.4);color:#86efac;font-weight:700;font-size:1.05rem;">
             ✔ De {{ $ns['corte']?->etiqueta() }} salió todo.
@@ -56,7 +91,14 @@
             <table style="width:100%;border-collapse:collapse;font-size:.95rem;">
                 <thead style="background:rgba(148,163,184,.12);">
                     <tr>
+                        @if ($imprimibles)
+                            <th style="padding:.6rem;width:2.5rem;">
+                                <input type="checkbox" aria-label="Marcar todas las guías" :checked="todasMarcadas" @change="alternarTodas()"
+                                       style="width:22px;height:22px;cursor:pointer;">
+                            </th>
+                        @endif
                         <th style="text-align:left;padding:.6rem;">Guía</th>
+                        @if ($todos)<th style="text-align:left;padding:.6rem;">Corte</th>@endif
                         <th style="text-align:left;padding:.6rem;">Orden</th>
                         <th style="text-align:left;padding:.6rem;">Transportadora</th>
                         <th style="text-align:left;padding:.6rem;">Cliente</th>
@@ -69,7 +111,16 @@
                     @foreach ($ns['filas'] as $f)
                         @php [$fg, $bg] = $tonos[$f['tono']]; @endphp
                         <tr wire:key="ns-{{ $f['id'] }}" style="border-top:1px solid rgba(148,163,184,.2);">
+                            @if ($imprimibles)
+                                <td style="padding:.55rem .6rem;text-align:center;">
+                                    @if ($f['imprimible'] ?? false)
+                                        <input type="checkbox" value="{{ $f['id'] }}" x-model.number="sel" aria-label="Marcar la guía {{ $f['guia'] }}"
+                                               style="width:22px;height:22px;cursor:pointer;">
+                                    @endif
+                                </td>
+                            @endif
                             <td style="padding:.55rem .6rem;font-family:ui-monospace,monospace;font-weight:700;">{{ $f['guia'] ?? '—' }}</td>
+                            @if ($todos)<td style="padding:.55rem .6rem;font-size:.85rem;">{{ $f['corte'] ?? '—' }}</td>@endif
                             <td style="padding:.55rem .6rem;font-family:ui-monospace,monospace;">{{ $f['orden'] }}</td>
                             <td style="padding:.55rem .6rem;">{{ ($f['transportadora'] ?? '') !== '' ? $f['transportadora'] : '—' }}</td>
                             <td style="padding:.55rem .6rem;">{{ $f['cliente'] }}<div style="font-size:.8rem;opacity:.7;">{{ $f['ciudad'] }}</div></td>

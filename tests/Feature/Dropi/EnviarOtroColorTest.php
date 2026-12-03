@@ -1,0 +1,134 @@
+<?php
+
+/**
+ * Enviar otro color al empacar (WhatsApp de la señora Lahida, 3-dic-2026: la
+ * clienta negoció otro color o el diseño que pidió se agotó). Escanear otro
+ * color del mismo producto pregunta; al confirmar, la línea pasa a ese color y
+ * el inventario descuenta lo que de verdad sale.
+ */
+
+use App\Models\User;
+use App\Modules\Dropi\Actions\CambiarVarianteAlEmpacar;
+use App\Modules\Dropi\Actions\ProcesarEscaneoEmpaque;
+use App\Modules\Dropi\Enums\EstadoPedidoDropi;
+use App\Modules\Dropi\Filament\Pages\EstacionEmpaque;
+use App\Modules\Dropi\Models\DropiCorte;
+use App\Modules\Dropi\Models\DropiPedido;
+use App\Modules\Dropi\Models\Producto;
+use App\Modules\Dropi\Models\ProductoVariante;
+use App\Support\Reglas;
+use Filament\Facades\Filament;
+use Illuminate\Support\Facades\Queue;
+use Livewire\Livewire;
+use Spatie\Permission\Models\Role;
+
+beforeEach(function () {
+    Queue::fake();
+    $this->seed(\Database\Seeders\PermisosSeeder::class);
+    Filament::setCurrentPanel('admin');
+    Reglas::set('empaque.foto_obligatoria', '0');
+
+    $this->empacador = User::factory()->create();
+    $this->empacador->assignRole(Role::firstOrCreate(['name' => 'Aracely', 'guard_name' => 'web']));
+    $this->actingAs($this->empacador);
+
+    $this->corte = DropiCorte::create(['fecha' => now()->toDateString(), 'numero' => 1]);
+    $carro = Producto::create(['referencia' => 'OC-CAR', 'nombre' => 'Carrito', 'desglose_stock' => true, 'activo' => true]);
+    $this->rojo = ProductoVariante::create(['producto_id' => $carro->id, 'color_codigo' => 'ROJ', 'color_nombre' => 'Rojo', 'codigo_barras' => 'OC-CAR-ROJ']);
+    $this->azul = ProductoVariante::create(['producto_id' => $carro->id, 'color_codigo' => 'AZU', 'color_nombre' => 'Azul', 'codigo_barras' => 'OC-CAR-AZU']);
+    $pelota = Producto::create(['referencia' => 'OC-PEL', 'nombre' => 'Pelota', 'desglose_stock' => true, 'activo' => true]);
+    $this->pelota = ProductoVariante::create(['producto_id' => $pelota->id, 'color_codigo' => 'VER', 'color_nombre' => 'Verde', 'codigo_barras' => 'OC-PEL-VER']);
+});
+
+/** Un pedido de un carrito rojo, listo para empacar. */
+function ocPedido(string $orden, int $cantidad = 1): DropiPedido
+{
+    $p = DropiPedido::create([
+        'corte_id' => test()->corte->id, 'guia' => "0641095{$orden}", 'dropi_orden_id' => $orden, 'transportadora' => 'X',
+        'cliente_nombre' => 'Ana', 'monto_esperado_proveedor' => 1000, 'dropi_creado_at' => now()->subDay(),
+    ]);
+    $p->items()->create([
+        'sku_dropi' => 'SKU-CAR', 'producto_nombre' => 'Carrito', 'variacion' => 'ROJO', 'cantidad' => $cantidad,
+        'precio_proveedor_unit' => 1000, 'variante_id' => test()->rojo->id,
+    ]);
+    DropiPedido::whereKey($p->id)->update(['estado' => EstadoPedidoDropi::Pending->value, 'guia_impresa_at' => now()]);
+
+    return $p->fresh();
+}
+
+it('escanear otro color del mismo producto pregunta, y al confirmar la línea pasa a ese color y queda escaneada', function () {
+    $p = ocPedido('990001');
+
+    $estacion = Livewire::test(EstacionEmpaque::class)
+        ->set('codigo', $p->guia)->call('escanear')
+        ->assertSet('pedidoActivoId', $p->id)
+        ->set('codigo', 'OC-CAR-AZU')->call('escanear')
+        ->assertSet('ultimoResultado.tipo', 'otra_variante')
+        ->assertSee('Sí, enviar Azul')
+        ->assertSee('o escanea Rojo');
+
+    // Todavía no se cambió nada: sólo se preguntó.
+    expect($p->items()->first()->variante_id)->toBe($this->rojo->id);
+
+    $estacion->call('enviarOtraVariante')
+        ->assertSet('ultimoResultado.tipo', 'variante_marcada')
+        ->assertDispatched('empaque-completo');
+
+    $item = $p->items()->first();
+    expect($item->variante_id)->toBe($this->azul->id)
+        ->and($item->cantidad_pickeada)->toBe(1)
+        ->and($item->pickeado_at)->not->toBeNull()
+        // Lo que pidió la clienta en Dropi queda como estaba.
+        ->and($item->variacion)->toBe('ROJO');
+});
+
+it('escanear el color pedido después de la pregunta sigue como siempre', function () {
+    $p = ocPedido('990002');
+
+    Livewire::test(EstacionEmpaque::class)
+        ->set('codigo', $p->guia)->call('escanear')
+        ->set('codigo', 'OC-CAR-AZU')->call('escanear')
+        ->assertSet('ultimoResultado.tipo', 'otra_variante')
+        ->set('codigo', 'OC-CAR-ROJ')->call('escanear')
+        ->assertSet('ultimoResultado.tipo', 'variante_marcada')
+        // La pregunta ya no está: no se puede confirmar el cambio con lo último escaneado.
+        ->call('enviarOtraVariante');
+
+    expect($p->items()->first()->variante_id)->toBe($this->rojo->id);
+});
+
+it('otro producto no es «otro color»: sigue siendo un error', function () {
+    $p = ocPedido('990003');
+    $r1 = ProcesarEscaneoEmpaque::run(codigo: $p->guia, pedidoActivoId: null, operarioId: $this->empacador->id);
+
+    $r = ProcesarEscaneoEmpaque::run(codigo: 'OC-PEL-VER', pedidoActivoId: $r1['pedido_id'], operarioId: $this->empacador->id);
+
+    expect($r['tipo'])->toBe('error')
+        ->and($r['mensaje'])->toContain('no está en el pedido actual');
+});
+
+it('una línea con unidades ya escaneadas no se cambia de color a medias', function () {
+    $p = ocPedido('990004', cantidad: 2);
+    ProcesarEscaneoEmpaque::run(codigo: $p->guia, pedidoActivoId: null, operarioId: $this->empacador->id);
+    ProcesarEscaneoEmpaque::run(codigo: 'OC-CAR-ROJ', pedidoActivoId: $p->id, operarioId: $this->empacador->id);
+
+    $r = ProcesarEscaneoEmpaque::run(codigo: 'OC-CAR-AZU', pedidoActivoId: $p->id, operarioId: $this->empacador->id);
+    expect($r['tipo'])->toBe('error');
+
+    $directo = CambiarVarianteAlEmpacar::run($p->id, $p->items()->first()->id, $this->azul->id, $this->empacador->id);
+    expect($directo['ok'])->toBeFalse()
+        ->and($p->items()->first()->variante_id)->toBe($this->rojo->id);
+});
+
+it('el cambio sólo lo hace quien tiene el pedido abierto, y sólo por un color del mismo producto', function () {
+    $p = ocPedido('990005');
+    ProcesarEscaneoEmpaque::run(codigo: $p->guia, pedidoActivoId: null, operarioId: $this->empacador->id);
+    $item = $p->items()->first();
+    $otro = User::factory()->create();
+
+    expect(CambiarVarianteAlEmpacar::run($p->id, $item->id, $this->azul->id, $otro->id)['ok'])->toBeFalse()
+        ->and(CambiarVarianteAlEmpacar::run($p->id, $item->id, $this->pelota->id, $this->empacador->id)['ok'])->toBeFalse()
+        ->and($item->fresh()->variante_id)->toBe($this->rojo->id)
+        ->and(CambiarVarianteAlEmpacar::run($p->id, $item->id, $this->azul->id, $this->empacador->id)['ok'])->toBeTrue()
+        ->and($item->fresh()->variante_id)->toBe($this->azul->id);
+});

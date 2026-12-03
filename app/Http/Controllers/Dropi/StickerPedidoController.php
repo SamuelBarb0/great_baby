@@ -28,7 +28,7 @@ class StickerPedidoController extends Controller
         abort_unless($pedido->stickerUrl(), 404, 'Este pedido todavía no tiene sticker de Dropi.');
 
         $disco = Storage::disk('local');
-        $ruta = "dropi/stickers/{$pedido->id}-" . md5((string) $pedido->sticker_path) . '.pdf';
+        $ruta = \App\Modules\Dropi\Services\ImprimirGuiasDropi::rutaSticker($pedido);
 
         if (! $disco->exists($ruta)) {
             $r = rescue(fn () => Http::timeout(20)->get($pedido->stickerUrl()), null, false);
