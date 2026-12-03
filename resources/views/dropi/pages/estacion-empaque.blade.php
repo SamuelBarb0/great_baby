@@ -190,7 +190,16 @@
             <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:1rem;">
                 <div>
                     <div style="font-size:.75rem;color:#f59e0b;text-transform:uppercase;letter-spacing:2px;font-weight:700;">📦 Pedido activo</div>
-                    <div style="font-family:ui-monospace,monospace;font-size:2.25rem;font-weight:800;color:#f59e0b;line-height:1.1;">{{ $p->guia }}</div>
+                    {{-- La transportadora grande y con su color, al lado de la guía (3-dic-2026). --}}
+                    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:.4rem .9rem;">
+                        <div style="font-family:ui-monospace,monospace;font-size:2.25rem;font-weight:800;color:#f59e0b;line-height:1.1;">{{ $p->guia }}</div>
+                        @if(filled($p->transportadora))
+                            @php [$fondoT, $textoT] = \App\Modules\Dropi\Support\ColorTransportadora::de($p->transportadora); @endphp
+                            <span style="display:inline-flex;align-items:center;gap:.35rem;padding:.3rem .85rem;border-radius:.55rem;background:{{ $fondoT }};color:{{ $textoT }};font-size:1.35rem;font-weight:900;letter-spacing:.04em;line-height:1.2;">
+                                🚚 {{ mb_strtoupper($p->transportadora) }}
+                            </span>
+                        @endif
+                    </div>
                     @if($p->tieneGuiaReal())
                         <div style="font-size:.85rem;color:#fbbf24;">🏷 Pega el sticker de esta guía</div>
                     @endif
@@ -202,7 +211,7 @@
                         </div>
                     @endif
                     <div style="color:#e5e7eb;margin-top:.25rem;">{{ $p->cliente_nombre }} · {{ $p->cliente_ciudad }}</div>
-                    <div style="font-size:.85rem;color:#9ca3af;">{{ $p->transportadora }} · Corte {{ $p->corte?->numero }}</div>
+                    <div style="font-size:.85rem;color:#9ca3af;">Corte {{ $p->corte?->numero }}</div>
                 </div>
                 <div style="display:flex;gap:.5rem;flex-wrap:wrap;">
                     {{-- Sin «Cancelar» (1-dic-2026, Samuel): se usaba como «ya terminé» con pedidos
