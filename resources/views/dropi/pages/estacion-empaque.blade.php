@@ -140,7 +140,27 @@
                     background:{{ $ultimoResultado['sonido']==='ok' ? 'rgba(16,185,129,.15)' : ($ultimoResultado['sonido']==='warn' ? 'rgba(245,158,11,.15)' : 'rgba(239,68,68,.15)') }};
                     color:{{ $ultimoResultado['sonido']==='ok' ? '#10b981' : ($ultimoResultado['sonido']==='warn' ? '#f59e0b' : '#ef4444') }};
                     border-left:3px solid currentColor;display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1rem;">
-                    <span style="flex:1;min-width:12rem;">{{ $ultimoResultado['mensaje'] }}</span>
+                    {{-- La foto de lo que se acaba de escanear (3-dic-2026, FotosDropi), como la
+                         pantalla de las empacadoras automáticas: chica, pero se ve qué producto es.
+                         Una variante muestra la foto de su producto (ni Dropi ni el ERP tienen
+                         foto por color); el color va escrito en el mensaje. --}}
+                    @php
+                        $prodEscaneado = ! empty($ultimoResultado['variante_id'])
+                            ? \App\Modules\Dropi\Models\ProductoVariante::whereKey($ultimoResultado['variante_id'])->value('producto_id')
+                            : ($ultimoResultado['producto_id'] ?? null);
+                        $fotosDropi = app(\App\Modules\Dropi\Services\FotosDropi::class);
+                        // La línea del pedido abierto que se escaneó (su llave trae la foto exacta, también de un pack).
+                        $lineaEscaneada = $pedidoActivoId && ! empty($ultimoResultado['variante_id'])
+                            ? \App\Modules\Dropi\Models\DropiPedidoItem::where('pedido_id', $pedidoActivoId)->where('variante_id', $ultimoResultado['variante_id'])->first()
+                            : null;
+                        $fotoEscaneo = ($lineaEscaneada ? $fotosDropi->urlDeItem($lineaEscaneada) : null)
+                            ?? ($prodEscaneado ? $fotosDropi->urlDeProducto((int) $prodEscaneado) : null);
+                    @endphp
+                    @if($fotoEscaneo)
+                        <img src="{{ $fotoEscaneo }}" alt="" onerror="this.remove()"
+                             style="width:160px;height:160px;object-fit:contain;border-radius:.6rem;background:#fff;flex-shrink:0;border:2px solid currentColor;">
+                    @endif
+                    <span style="flex:1;min-width:12rem;{{ $fotoEscaneo ? 'font-size:1.35rem;font-weight:800;line-height:1.3;' : '' }}">{{ $ultimoResultado['mensaje'] }}</span>
                     {{-- Guía ya empacada (27-nov-2026): su guía a la mano para reimprimirla. --}}
                     @if(! empty($ultimoResultado['reimprimir']))
                         <button type="button" tabindex="-1" onmousedown="event.preventDefault()"
@@ -255,10 +275,13 @@
                     @php $isPicked = ! is_null($it->pickeado_at ?? null); @endphp
                     <div style="padding:.75rem 1rem;background:{{ $isPicked ? 'rgba(16,185,129,.18)' : '#0f172a' }};border-left:3px solid {{ $isPicked ? '#10b981' : '#6b7280' }};border-radius:.5rem;">
                         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:.5rem;">
-                            {{-- La foto del producto, para reconocerlo en la mesa sin leer (24-nov-2026). --}}
-                            @if($img = ($it->variante?->producto ?? $it->producto)?->imagenes->first())
-                                <img src="{{ $img->url() }}" alt="" loading="lazy"
-                                     style="width:72px;height:72px;object-fit:cover;border-radius:.5rem;flex-shrink:0;background:#1f2937;">
+                            {{-- La foto del producto, para reconocerlo en la mesa sin leer (24-nov-2026):
+                                 la que se subió al ERP y, si no hay, la de Dropi (3-dic-2026, FotosDropi). --}}
+                            @php $fotoItem = ($it->variante?->producto ?? $it->producto)?->imagenes->first()?->url()
+                                ?? app(\App\Modules\Dropi\Services\FotosDropi::class)->urlDeItem($it); @endphp
+                            @if($fotoItem)
+                                <img src="{{ $fotoItem }}" alt="" loading="lazy" onerror="this.remove()"
+                                     style="width:48px;height:48px;object-fit:contain;border-radius:.4rem;flex-shrink:0;background:#fff;">
                             @endif
                             <div style="flex:1;min-width:0;">
                                 {{-- Un ítem es de una variante o de un producto agregado (sin variantes):

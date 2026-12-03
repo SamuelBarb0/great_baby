@@ -13,6 +13,7 @@
             'no' => ['Sin vincular', '#6b7280', 'rgba(107,114,128,.12)'],
         ];
         $puedeVincular = \App\Modules\Dropi\Filament\Pages\ProductosDeDropi::canAccess();
+        $fotos = app(\App\Modules\Dropi\Services\FotosDropi::class);
         $urlVincular = fn ($p) => \App\Modules\Dropi\Filament\Pages\ProductosDeDropi::getUrl(['filtro' => 'todos', 'buscar' => $p['nombre']]);
     @endphp
 
@@ -55,6 +56,11 @@
                 @foreach(array_slice($lista, 0, $this->mostrar) as $p)
                     <div wire:key="mp-{{ $p['id'] }}" x-data="{ abierto: false }"
                          style="border:1px solid rgba(148,163,184,.25);border-radius:.85rem;overflow:hidden;display:flex;flex-direction:column;">
+                        {{-- La foto principal de Dropi (3-dic-2026, FotosDropi). --}}
+                        @if($fotoUrl = $fotos->urlDeDropi((int) $p['id']))
+                            <img src="{{ $fotoUrl }}" alt="" loading="lazy" onerror="this.remove()"
+                                 style="display:block;width:100%;aspect-ratio:1/1;object-fit:contain;background:#fff;border-bottom:1px solid rgba(148,163,184,.25);">
+                        @endif
                         <div style="padding:.75rem;display:flex;flex-direction:column;gap:.35rem;flex:1;">
                             <div style="font-weight:600;line-height:1.25;">{{ $p['nombre'] }}</div>
                             <div style="font-size:.72rem;color:#9ca3af;">

@@ -4,7 +4,6 @@ namespace App\Modules\Dropi\Services;
 
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
@@ -73,7 +72,8 @@ class CatalogoParaClientes
         ['entran' => $entran, 'fuera' => $fuera] = self::seleccionar($foto['productos'] ?? []);
 
         foreach ($entran as &$p) {
-            [$p['foto_pdf'], $p['foto_zip']] = $this->bajarFoto($p['foto']);
+            // Las mismas fotos que se ven en las pantallas del ERP (FotosDropi).
+            [$p['foto_pdf'], $p['foto_zip']] = app(FotosDropi::class)->bajar($p['foto']);
             $p['foto_url'] = $p['foto'] ? self::urlCdn($p['foto']) : null;
         }
         unset($p);
@@ -211,59 +211,6 @@ class CatalogoParaClientes
         $ref = trim(preg_replace('/[^A-Za-z0-9]+/', '-', Str::ascii((string) ($p['sku'] ?: $p['id']))), '-');
 
         return trim($base . '-' . $ref, '-') . '.jpg';
-    }
-
-    /**
-     * Baja la foto del CDN una sola vez y guarda dos copias en JPG: la del PDF
-     * y la del ZIP. Si Dropi no la entrega, el producto sale sin foto.
-     *
-     * @return array{0: ?string, 1: ?string}  rutas absolutas [pdf, zip]
-     */
-    private function bajarFoto(?string $ruta): array
-    {
-        if (! $ruta) {
-            return [null, null];
-        }
-        $disco = Storage::disk('local');
-        $clave = substr(sha1($ruta), 0, 16);
-        $chica = self::DIR . "/fotos/{$clave}-pdf.jpg";
-        $grande = self::DIR . "/fotos/{$clave}-zip.jpg";
-
-        if (! $disco->exists($chica) || ! $disco->exists($grande)) {
-            $resp = rescue(fn () => Http::timeout(30)->retry(2, 2000, throw: false)->get(self::urlCdn($ruta)), null, false);
-            $bytes = $resp?->successful() ? $resp->body() : null;
-            $img = $bytes ? @imagecreatefromstring($bytes) : false;
-            if (! $img) {
-                return [null, null];
-            }
-            $disco->makeDirectory(self::DIR . '/fotos');
-            $disco->put($chica, self::jpg($img, self::LADO_PDF, 80));
-            $disco->put($grande, self::jpg($img, self::LADO_ZIP, 88));
-            imagedestroy($img);
-        }
-
-        return [$disco->path($chica), $disco->path($grande)];
-    }
-
-    /** La imagen reducida (nunca agrandada) a JPG, sobre fondo blanco (los PNG traen transparencia). */
-    private static function jpg(\GdImage $img, int $lado, int $calidad): string
-    {
-        $w = imagesx($img);
-        $h = imagesy($img);
-        $escala = min(1, $lado / max($w, $h));
-        $nw = max(1, (int) round($w * $escala));
-        $nh = max(1, (int) round($h * $escala));
-
-        $lienzo = imagecreatetruecolor($nw, $nh);
-        imagefill($lienzo, 0, 0, imagecolorallocate($lienzo, 255, 255, 255));
-        imagecopyresampled($lienzo, $img, 0, 0, 0, 0, $nw, $nh, $w, $h);
-
-        ob_start();
-        imagejpeg($lienzo, null, $calidad);
-        $jpg = (string) ob_get_clean();
-        imagedestroy($lienzo);
-
-        return $jpg;
     }
 
     /** Las fotos grandes con nombre legible; si dos productos se llaman igual, el segundo lleva «-2». */

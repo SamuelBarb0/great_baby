@@ -30,6 +30,9 @@ class DropiServiceProvider extends ServiceProvider
             );
         });
 
+        // Una por petición: el mapa de fotos se arma una vez y lo usan todas las filas.
+        $this->app->scoped(\App\Modules\Dropi\Services\FotosDropi::class);
+
         $this->app->singleton(DropiWebAuth::class, fn ($app) => new DropiWebAuth($app['config']->get('dropi.web')));
 
         // Driver `api` (token de integración, ver DropiApiClient). Antes mandaba

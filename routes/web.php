@@ -1173,6 +1173,11 @@ Route::middleware(['web', 'auth'])->group(function () {
         ->middleware('throttle:20,1')
         ->name('dropi.guias.varias');
 
+    // La foto de un producto de Dropi, reducida y guardada en el ERP (3-dic-2026, FotosDropi).
+    Route::get('/dropi/foto/{dropiId}', \App\Http\Controllers\Dropi\FotoProductoController::class)
+        ->whereNumber('dropiId')
+        ->name('dropi.foto');
+
     // El sticker de la guía de un pedido desde el ERP, para imprimirlo en la
     //   estación de empaque sin abrir pestañas (25-nov-2026).
     Route::get('/dropi/pedido/{pedido}/sticker', \App\Http\Controllers\Dropi\StickerPedidoController::class)

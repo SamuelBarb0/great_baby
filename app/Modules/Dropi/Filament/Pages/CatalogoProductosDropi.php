@@ -66,8 +66,10 @@ class CatalogoProductosDropi extends Page implements HasTable
     public function table(Table $table): Table
     {
         return $table
-            ->query(fn () => Producto::query()->with('categoriaMaestra:id,nombre'))
+            ->query(fn () => Producto::query()->with(['categoriaMaestra:id,nombre', 'imagenes']))
             ->columns([
+                // La foto, de Dropi si el ERP no tiene una (3-dic-2026, FotosDropi).
+                \Filament\Tables\Columns\ViewColumn::make('foto')->label('')->view('dropi.columns.foto-producto'),
                 TextColumn::make('referencia')->label('Referencia')->searchable()->sortable()->weight('bold')->copyable(),
                 // También por el nombre que tiene en Dropi (27-nov-2026: en bodega buscaban
                 //   «abejita» y en el ERP se llama «ABEJA BAILARINA»). Debajo, ese nombre.
