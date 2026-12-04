@@ -496,29 +496,57 @@
 
 
     {{-- Desde aquí se imprime el sticker: fuera de lo que Livewire repinta, para que
-         abrir el siguiente pedido no corte la impresión. No va con display:none
-         porque así Chrome no carga el PDF. --}}
-    <div wire:ignore>
-        <iframe id="gb-print-frame" title="Impresión del sticker" tabindex="-1" aria-hidden="true"
-                style="position:fixed;right:0;bottom:0;width:2px;height:2px;border:0;opacity:0;pointer-events:none;"></iframe>
-    </div>
+         abrir el siguiente pedido no corte la impresión. Cada sticker trae su propio
+         marco (ver gbImprimirSticker). --}}
+    <div wire:ignore id="gb-print-frames"></div>
 
     {{-- Sonidos + voz + flash + auto-focus --}}
     <script>
         // Imprime el sticker de una guía sin abrir pestañas. Con Chrome abierto con
         //   --kiosk-printing va directo a la impresora; si no, sale el cuadro de
         //   imprimir y basta un Enter. Si el navegador no lo deja, se abre el PDF.
-        window.gbImprimirSticker = function (url) {
-            const f = document.getElementById('gb-print-frame');
-            const imprimir = () => {
+        //
+        // A veces no imprimía (cliente, 4-dic-2026). Por eso:
+        //   - Un marco nuevo por sticker: Chrome ignora en silencio los print() seguidos
+        //     del mismo marco («Ignoring too frequent calls to print()»), y con cientos
+        //     de paquetes seguidos se perdían guías sin ningún error.
+        //   - Primero se baja y se revisa que sea un PDF: si Dropi aún no publica el
+        //     sticker, el ERP responde 404 y antes se «imprimía» esa página de error.
+        //   - El PDF va desde memoria y se espera un segundo a que el visor lo dibuje:
+        //     el onload llega antes de que el PDF esté pintado y salía en blanco.
+        //   - El marco se quita un minuto después, no antes: si llega otro sticker
+        //     mientras este se imprime, no se lo lleva por delante.
+        window.gbImprimirSticker = async function (url) {
+            let pdf;
+            try {
+                const r = await fetch(url, { credentials: 'same-origin' });
+                if (!r.ok || !(r.headers.get('Content-Type') || '').includes('application/pdf')) {
+                    throw new Error('HTTP ' + r.status);
+                }
+                pdf = await r.blob();
+            } catch (e) {
+                console.warn('gbImprimirSticker: el sticker no llegó', url, e);
+                window.dispatchEvent(new CustomEvent('empaque-scan', {
+                    detail: { sonido: 'error', mensaje: 'La guía no está lista: reimprímela en un momento' },
+                }));
+                hablar('La guía no está lista. Reimprímela en un momento.');
+                return;
+            }
+
+            const src = URL.createObjectURL(pdf);
+            const f = document.createElement('iframe');
+            f.title = 'Impresión del sticker';
+            f.tabIndex = -1;
+            f.setAttribute('aria-hidden', 'true');
+            // No va con display:none porque así Chrome no carga el PDF.
+            f.style.cssText = 'position:fixed;right:0;bottom:0;width:2px;height:2px;border:0;opacity:0;pointer-events:none;';
+            f.onload = () => setTimeout(() => {
                 try { f.contentWindow.focus(); f.contentWindow.print(); }
-                catch (e) { window.open(url, '_blank'); }
-            };
-            if (f.dataset.url === url && f.dataset.listo === '1') { imprimir(); return; }
-            f.dataset.url = url;
-            f.dataset.listo = '0';
-            f.onload = () => { f.dataset.listo = '1'; setTimeout(imprimir, 300); };
-            f.src = url;
+                catch (e) { window.open(src, '_blank'); }
+                setTimeout(() => { f.remove(); URL.revokeObjectURL(src); }, 60000);
+            }, 1000);
+            f.src = src;
+            (document.getElementById('gb-print-frames') || document.body).appendChild(f);
         };
 
         // Lo último escaneado: confirma (si la foto no es obligatoria) e imprime.
