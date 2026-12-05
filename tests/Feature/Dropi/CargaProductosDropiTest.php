@@ -861,3 +861,184 @@ function vdProducto(string $ref, string $nombre, array $colores = []): Producto
 
     return $p->load('variantes');
 }
+
+// ───────────────────────── plantilla del ERP (4-dic-2026) ─────────────────────────
+
+function dcPlantilla(array $filas): UploadedFile
+{
+    $libro = new Spreadsheet();
+    $libro->getActiveSheet()->fromArray(array_merge([\App\Modules\Dropi\Services\LeerExcelProductosDropi::PLANTILLA], $filas));
+    $ruta = tempnam(sys_get_temp_dir(), 'dcp') . '.xlsx';
+    (new Xlsx($libro))->save($ruta);
+
+    return new UploadedFile($ruta, 'plantilla.xlsx', null, null, true);
+}
+
+it('la plantilla se descarga con sus columnas, la hoja vacía y los ejemplos aparte', function () {
+    $this->actingAs(dcGerente());
+
+    $r = $this->get('/app/dropi/carga-productos/plantilla')->assertOk();
+    $ruta = tempnam(sys_get_temp_dir(), 'pl') . '.xlsx';
+    file_put_contents($ruta, $r->streamedContent());
+    $libro = \PhpOffice\PhpSpreadsheet\IOFactory::load($ruta);
+
+    expect($libro->getSheetNames())->toBe(['Productos', 'Cómo se llena', 'Categorías', 'Racks'])
+        ->and($libro->getSheet(0)->toArray()[0])->toBe(\App\Modules\Dropi\Services\LeerExcelProductosDropi::PLANTILLA)
+        ->and($libro->getSheet(0)->getHighestRow())->toBe(1);
+});
+
+it('con la plantilla, un producto nuevo con sus precios queda listo y se crea con sus medidas y su categoría', function () {
+    $this->actingAs(dcGerente());
+
+    $this->post('/app/dropi/carga-productos/excel', [
+        'archivo' => dcPlantilla([
+            // Ya existe en Dropi: solo stock.
+            ['8899-303', 'Patito Juan', '', '', 300, '', '', '', '', '', '', '', ''],
+            // Nuevo, sin variaciones, con todo.
+            ['CEP-001', 'Cepillo dental infantil', 'Cepillo con base', '', 24, 9000, 19900, 5200, 0.2, 25, 8, 8, 'Jugueteria'],
+            // Nuevo con tres colores: los datos solo en su primera fila.
+            ['CUAT-002', 'Cuatrimoto montable', '', 'ROJO', 4, 320000, 459900, '', 12, 90, 50, 55, 'jugueteria'],
+            ['CUAT-002', '', '', 'AZUL', 6, '', '', '', '', '', '', '', ''],
+            ['CUAT-002', '', '', 'ROSADO', 2, '', '', '', '', '', '', '', ''],
+            // Sin precio y con una categoría que no está en Dropi: a revisar.
+            ['SINP-1', 'Sin precio', '', '', 5, '', '', '', '', '', '', '', ''],
+            ['CAT-9', 'Categoría rara', '', '', 5, 1000, 2000, '', '', '', '', '', 'Inventada'],
+        ]),
+        'modo' => 'sumar',
+        'concepto' => 'Productos nuevos diciembre',
+    ])->assertRedirect()->assertSessionHasNoErrors();
+
+    $carga = dcLeer(Carga::latest('id')->first());
+    $ops = $carga->operaciones->keyBy('ref_excel');
+
+    expect($ops)->toHaveCount(5)
+        ->and($ops['8899-303']->tipo)->toBe(Op::ACTUALIZAR)
+        ->and($ops['CEP-001']->only(['tipo', 'estado']))->toBe(['tipo' => Op::CREAR, 'estado' => Op::LISTO])
+        ->and($ops['CEP-001']->detalle)->toMatchArray(['precio' => 9000.0, 'sugerido' => 19900.0, 'descripcion' => 'Cepillo con base', 'peso' => 0.2, 'categoria' => ['id' => 26, 'name' => 'Jugueteria', 'parent_category' => 0]])
+        ->and($ops['CUAT-002']->estado)->toBe(Op::LISTO)
+        ->and((float) $ops['CUAT-002']->cantidad_excel)->toBe(12.0)
+        ->and(array_column($ops['CUAT-002']->detalle['variaciones'], 'valor'))->toBe(['Rojo', 'Azul', 'Rosado'])
+        ->and(array_column($ops['CUAT-002']->detalle['variaciones'], 'cantidad'))->toEqual([4, 6, 2])
+        ->and($ops['SINP-1']->estado)->toBe(Op::REVISAR)
+        ->and($ops['SINP-1']->motivo)->toContain('precio')
+        ->and($ops['CAT-9']->estado)->toBe(Op::REVISAR)
+        ->and($ops['CAT-9']->motivo)->toContain('Inventada');
+
+    // Las filas traen categoría y medidas: de la carga solo hace falta la garantía.
+    $this->put("/app/dropi/carga-productos/{$carga->id}", ['concepto' => 'Productos nuevos diciembre', 'modo' => 'sumar', 'defaults' => [
+        'privado' => false, 'garantia_dias' => 10, 'garantia_texto' => 'Con video',
+    ]])->assertSessionHasNoErrors();
+    $this->post("/app/dropi/carga-productos/{$carga->id}/confirmar")->assertSessionHasNoErrors();
+    $r = $this->postJson("/app/dropi/carga-productos/{$carga->id}/procesar")->assertOk()->json();
+    expect($r)->toMatchArray(['estado' => 'terminado', 'errores' => 0]);
+
+    $lav = collect($this->dropi->creados)->first(fn ($c) => ($c['cuerpo']['sku'] ?? null) === 'CEP-001')['cuerpo'];
+    expect($lav)->toMatchArray(['name' => 'Cepillo Dental Infantil', 'sale_price' => 9000.0, 'suggested_price' => 19900.0, 'weight' => 0.2, 'length' => 25.0, 'type' => 'SIMPLE'])
+        ->and($lav['categories'][0]['id'])->toBe(26);
+    $cuat = collect($this->dropi->creados)->first(fn ($c) => ($c['cuerpo']['sku'] ?? null) === 'CUAT-002')['cuerpo'];
+    expect($cuat['type'])->toBe('VARIABLE')->and($cuat['weight'])->toBe(12.0)->and($cuat['variations'])->toHaveCount(3);
+});
+
+it('sin categoría ni medidas en la fila, se piden en los datos de la carga como antes', function () {
+    $this->actingAs(dcGerente());
+    $this->post('/app/dropi/carga-productos/excel', [
+        'archivo' => dcPlantilla([['NUEVO-1', 'Producto nuevo', '', '', 3, 1000, 2500, '', '', '', '', '', '']]),
+        'modo' => 'sumar', 'concepto' => 'Productos nuevos diciembre',
+    ]);
+    $carga = dcLeer(Carga::latest('id')->first());
+    expect($carga->operaciones->first()->estado)->toBe(Op::LISTO);
+
+    $this->post("/app/dropi/carga-productos/{$carga->id}/confirmar")->assertSessionHasErrors('confirmar');
+});
+
+// ───────────────────────── RACK en la plantilla (5-dic-2026) ─────────────────────────
+
+function dcRack(string $codigo, \App\Modules\Dropi\Models\InventarioUbicacion $bodega): \App\Modules\Dropi\Models\InventarioUbicacion
+{
+    [$r, $s, $n] = explode('-', $codigo);
+
+    return \App\Modules\Dropi\Models\InventarioUbicacion::create([
+        'codigo' => $codigo, 'nombre' => "Rack {$codigo}", 'bodega_id' => $bodega->id,
+        'pasillo' => ltrim($r, 'R'), 'estante' => ltrim($s, 'S'), 'nivel' => ltrim($n, 'N'),
+        'activa' => true, 'categoria' => 'venta',
+    ]);
+}
+
+/** Sube la plantilla y deja la carga lista para confirmar (con o sin ingreso al ERP). */
+function dcPlantillaCarga(array $filas, ?array $ingreso = null): Carga
+{
+    test()->post('/app/dropi/carga-productos/excel', ['archivo' => dcPlantilla($filas), 'modo' => 'sumar', 'concepto' => 'Mercancia con rack'])
+        ->assertSessionHasNoErrors();
+    $carga = dcLeer(Carga::latest('id')->first());
+    test()->put("/app/dropi/carga-productos/{$carga->id}", ['concepto' => 'Mercancia con rack', 'modo' => 'sumar'] + ($ingreso === null ? [] : ['ingreso_erp' => $ingreso + [
+        'activo' => true, 'motivo' => 'saldo_inicial', 'observacion' => 'Inventario recibido en bodega',
+    ]]))->assertSessionHasNoErrors();
+
+    return $carga->refresh();
+}
+
+it('el RACK de la plantilla deja las unidades en esa posición de la bodega y el producto recuerda dónde vive', function () {
+    \Illuminate\Support\Facades\Queue::fake();
+    $this->actingAs(dcGerente());
+    $bodega = dcBodegaErp();
+    $r1 = dcRack('R12-S1-N1', $bodega);
+    $r2 = dcRack('R12-S1-N2', $bodega);
+    $patito = Producto::create(['referencia' => '8899-303', 'nombre' => 'Patito Juan', 'desglose_stock' => false, 'precio_proveedor' => 1000]);
+
+    $carga = dcPlantillaCarga([
+        ['8899-303', 'Patito Juan', '', '', 10, '', '', '', '', '', '', '', '', 'R12-S1-N1'],
+        ['8899-303', '', '', '', 5, '', '', '', '', '', '', '', '', 'r12 - s1 - n2'], // se escribe como sea
+        ['8899-303', '', '', '', 3, '', '', '', '', '', '', '', '', ''],              // sin rack: a la bodega
+    ], ['ubicacion_id' => $bodega->id]);
+    expect($carga->operaciones->first()->estado)->toBe(Op::LISTO);
+
+    $this->post("/app/dropi/carga-productos/{$carga->id}/confirmar")->assertSessionHasNoErrors();
+
+    $saldo = fn ($u) => (int) InventarioMovimiento::where('producto_id', $patito->id)->where('ubicacion_id', $u)->sum('cantidad');
+    expect($saldo($r1->id))->toBe(10)
+        ->and($saldo($r2->id))->toBe(5)
+        ->and($saldo($bodega->id))->toBe(3)
+        ->and($patito->fresh()->posicion_bodega)->toBe('R12-S1-N1, R12-S1-N2')
+        ->and((float) \App\Modules\Inventario\Models\CargaInventario::findOrFail($carga->fresh()->carga_inventario_id)->total_unidades)->toBe(18.0);
+
+    // Dropi recibe las 18 juntas: allá no hay racks.
+    $this->postJson("/app/dropi/carga-productos/{$carga->id}/procesar")->assertOk();
+    expect($this->dropi->stock(100))->toBe(450);
+});
+
+it('un RACK que no existe en el ERP deja la fila a revisar y no inventa la posición', function () {
+    $this->actingAs(dcGerente());
+    dcRack('R12-S1-N1', dcBodegaErp());
+
+    $carga = dcPlantillaCarga([['8899-303', 'Patito Juan', '', '', 10, '', '', '', '', '', '', '', '', 'R99-S9-N9']]);
+    $op = $carga->operaciones->first();
+
+    expect($op->estado)->toBe(Op::REVISAR)
+        ->and($op->motivo)->toContain('R99-S9-N9')
+        ->and(\App\Modules\Dropi\Models\InventarioUbicacion::where('codigo', 'R99-S9-N9')->exists())->toBeFalse();
+});
+
+it('no confirma el ingreso si el RACK es de otra bodega', function () {
+    $this->actingAs(dcGerente());
+    $otra = \App\Modules\Dropi\Models\InventarioUbicacion::create(['codigo' => 'OTRA', 'nombre' => 'Otra bodega', 'activa' => true, 'categoria' => 'venta']);
+    dcRack('R5-S1-N1', $otra);
+
+    $carga = dcPlantillaCarga([['8899-303', 'Patito Juan', '', '', 10, '', '', '', '', '', '', '', '', 'R5-S1-N1']], ['ubicacion_id' => dcBodegaErp()->id]);
+
+    $this->post("/app/dropi/carga-productos/{$carga->id}/confirmar")->assertSessionHasErrors('confirmar');
+    expect(session('errors')->first('confirmar'))->toContain('R5-S1-N1')
+        ->and($carga->fresh()->estado)->toBe(Carga::BORRADOR)
+        ->and(InventarioMovimiento::count())->toBe(0);
+});
+
+it('sin ingreso al ERP el stock no se mueve, pero el producto anota su rack', function () {
+    $this->actingAs(dcGerente());
+    dcRack('R6-S2-N1', dcBodegaErp());
+    $patito = Producto::create(['referencia' => '8899-303', 'nombre' => 'Patito Juan', 'desglose_stock' => false, 'precio_proveedor' => 0]);
+
+    $carga = dcPlantillaCarga([['8899-303', 'Patito Juan', '', '', 10, '', '', '', '', '', '', '', '', 'R6-S2-N1']]);
+    $this->post("/app/dropi/carga-productos/{$carga->id}/confirmar")->assertSessionHasNoErrors();
+
+    expect($patito->fresh()->posicion_bodega)->toBe('R6-S2-N1')
+        ->and(InventarioMovimiento::where('producto_id', $patito->id)->count())->toBe(0);
+});

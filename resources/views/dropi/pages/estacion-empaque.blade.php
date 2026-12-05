@@ -351,9 +351,11 @@
     @php $stickers = $this->misStickers(); @endphp
     <aside class="estacion-lateral"
            x-data="{ tab: (() => { try { return localStorage.getItem('gb.estacion.tab') || 'corte' } catch (e) { return 'corte' } })() }"
-           x-effect="(() => { try { localStorage.setItem('gb.estacion.tab', tab) } catch (e) {} })()">
+           x-effect="(() => { try { localStorage.setItem('gb.estacion.tab', tab) } catch (e) {} })()"
+           {{-- «🖨 Guías» sólo se calcula con el panel abierto (ver EstacionEmpaque::$verGuias). --}}
+           x-init="$watch('tab', t => $wire.set('verGuias', t === 'guias')); if (tab === 'guias') $wire.set('verGuias', true)">
         <div role="tablist" aria-label="Panel de la estación" style="display:grid;grid-template-columns:repeat(3,1fr);gap:.35rem;margin-bottom:.75rem;padding:.35rem;background:#0f172a;border-radius:.8rem;">
-            @foreach(['corte' => '📦 Corte', 'stickers' => '🏷 Stickers · ' . count($stickers), 'equipo' => '🏆 Equipo'] as $clave => $texto)
+            @foreach(['corte' => '📦 Corte', 'guias' => '🖨 Guías', 'stickers' => '🏷 Stickers · ' . count($stickers), 'equipo' => '🏆 Equipo'] as $clave => $texto)
                 <button type="button" role="tab" tabindex="-1"
                         onmousedown="event.preventDefault()"
                         x-on:click="tab = '{{ $clave }}'"
@@ -373,6 +375,13 @@
     @livewire(\App\Livewire\AvanceCorteEmpaque::class)
         </div>
 
+        <div x-show="tab === 'guias'" x-cloak role="tabpanel">
+            @if ($verGuias)
+                @include('dropi.pages.partials.guias-por-producto')
+            @else
+                <p style="opacity:.7;">Cargando…</p>
+            @endif
+        </div>
         <div x-show="tab === 'stickers'" x-cloak role="tabpanel">
     {{-- Lo empacado hoy por este operario, con su guía de Dropi: el sticker se
          imprime desde aquí aunque la página se haya recargado (24-nov-2026). --}}

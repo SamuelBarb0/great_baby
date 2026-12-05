@@ -165,3 +165,35 @@ it('la vista marca las guías imprimibles y muestra el corte de cada pedido en �
         ->and($html)->toContain($this->corte1->etiqueta())
         ->and($html)->toContain('Producto A (1 pedido)');
 });
+
+it('el panel «🖨 Guías» de la pestaña Empaque filtra por producto y lleva esas guías al mismo PDF', function () {
+    $this->seed(\Database\Seeders\PermisosSeeder::class);
+    \Filament\Facades\Filament::setCurrentPanel('admin');
+    $aracely = User::factory()->create();
+    $aracely->assignRole(Role::firstOrCreate(['name' => 'Aracely', 'guard_name' => 'web']));
+    $this->actingAs($aracely);
+
+    $a1 = gvPedido($this->corte1, '880060', 'A');
+    $a2 = gvPedido($this->corte2, '880061', 'A');
+    $aSin = gvPedido($this->corte2, '880062', 'A', sticker: null);
+    $b = gvPedido($this->corte2, '880063', 'B');
+    $llaveA = NoSalioDelCorte::llaveProducto($a1->items->first());
+
+    $pagina = \Livewire\Livewire::test(\App\Modules\Dropi\Filament\Pages\EstacionEmpaque::class)
+        // Cerrado no calcula nada: cada escaneo vuelve a pintar la página.
+        ->assertDontSee('Escoge un producto…')
+        ->set('verGuias', true)
+        ->assertSee('Escoge un producto…')
+        ->call('filtrarProductoGuias', $llaveA);
+
+    $gp = $pagina->instance()->guiasPorProducto();
+    expect($gp['producto'])->toBe($llaveA)
+        ->and($gp['filas']->pluck('id')->sort()->values()->all())->toBe(collect([$a1->id, $a2->id])->sort()->values()->all())
+        ->and($gp['sin_sticker'])->toBe(1);
+    $pagina->assertSee(str_replace('/', '\/', route('dropi.guias.varias')), false)
+        ->assertSee('1 pedido de este producto sin sticker todavía')
+        ->assertDontSee('0641094880063');
+
+    // El filtro del informe «Lo que no salió del corte» no se mueve.
+    expect($pagina->get('productoNoSalio'))->toBeNull();
+});

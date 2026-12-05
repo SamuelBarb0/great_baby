@@ -68,7 +68,7 @@ class RegistrarIngresoErpDesdeCarga
                         if (! $producto) {
                             throw new \RuntimeException("La referencia {$ref} no existe en Great Baby: un traslado sólo mueve mercancía que ya está en el ERP.");
                         }
-                        $this->trasladar($carga, $ingreso, $motivo, $ubicacionId, $producto, $ref, $cantidad, $ci, $r);
+                        $this->trasladar($carga, $ingreso, $motivo, $ubicacionId, $producto, $ref, $cantidad, $ci, $r, $f);
 
                         continue;
                     }
@@ -124,18 +124,21 @@ class RegistrarIngresoErpDesdeCarga
                         $r['sin_costo']++;
                         $estado .= ' (sin costo: no suma al asiento)';
                     }
-                    InventarioMovimiento::create([
-                        'producto_id' => $producto->id,
-                        'variante_id' => null,
-                        'ubicacion_id' => $ubicacionId,
-                        'tipo' => 'carga_inicial_cliente',
-                        'cantidad' => $cantidad,
-                        'costo_unit' => $costoUnit,
-                        'notas' => $marker,
-                        'referencia_tipo' => CargaInventario::class,
-                        'referencia_id' => $ci->id,
-                        'user_id' => $carga->user_id,
-                    ]);
+                    foreach (self::repartoPorRack($f, $ubicacionId, $cantidad) as [$ubic, $cant]) {
+                        InventarioMovimiento::create([
+                            'producto_id' => $producto->id,
+                            'variante_id' => null,
+                            'ubicacion_id' => $ubic,
+                            'tipo' => 'carga_inicial_cliente',
+                            'cantidad' => $cant,
+                            'costo_unit' => $costoUnit,
+                            'notas' => $marker,
+                            'referencia_tipo' => CargaInventario::class,
+                            'referencia_id' => $ci->id,
+                            'user_id' => $carga->user_id,
+                        ]);
+                    }
+                    self::recordarRack($producto, $f);
                     $r['movimientos']++;
                     $r['filas'][$ref] = $estado;
                 }
@@ -160,7 +163,7 @@ class RegistrarIngresoErpDesdeCarga
      * Sin stock suficiente en el origen no se mueve NADA (la excepción deshace
      * la transacción entera y no se manda nada a Dropi).
      */
-    private function trasladar(Carga $carga, array $ingreso, MotivoCargaInventario $motivo, int $destinoId, Producto $producto, string $ref, int $cantidad, ?CargaInventario &$ci, array &$r): void
+    private function trasladar(Carga $carga, array $ingreso, MotivoCargaInventario $motivo, int $destinoId, Producto $producto, string $ref, int $cantidad, ?CargaInventario &$ci, array &$r, array $f = []): void
     {
         $origenId = (int) ($ingreso['origen_ubicacion_id'] ?? 0);
         $marker = "{$carga->numero} · Traslado desde Great Baby · ref {$ref}";
@@ -196,7 +199,9 @@ class RegistrarIngresoErpDesdeCarga
             'user_id' => $carga->user_id,
         ]);
 
-        foreach ([[$origenId, 'traslado_salida', -$cantidad], [$destinoId, 'traslado_entrada', $cantidad]] as [$ubic, $tipo, $cant]) {
+        $entradas = array_map(fn ($p) => [$p[0], 'traslado_entrada', $p[1]], self::repartoPorRack($f, $destinoId, $cantidad));
+        self::recordarRack($producto, $f);
+        foreach ([[$origenId, 'traslado_salida', -$cantidad], ...$entradas] as [$ubic, $tipo, $cant]) {
             InventarioMovimiento::create([
                 'producto_id' => $producto->id,
                 'variante_id' => null,
@@ -216,5 +221,41 @@ class RegistrarIngresoErpDesdeCarga
             $r['sin_costo']++;
         }
         $r['filas'][$ref] = 'trasladado de Great Baby'.($costo <= 0 ? ' (sin costo: no suma al asiento)' : '');
+    }
+
+    /**
+     * RACK de la plantilla (5-dic-2026): cuánto entra a cada posición de la
+     * bodega. Lo que no trae rack entra a la bodega misma, como antes, y así la
+     * hoja de recolección del corte dice de qué rack sacarlo.
+     *
+     * @return list<array{0:int, 1:int}>  [ubicación, cantidad]
+     */
+    private static function repartoPorRack(array $f, int $bodegaId, int $cantidad): array
+    {
+        $posiciones = ! empty($f['racks']) ? \App\Modules\Dropi\Services\LeerExcelProductosDropi::posicionesErp() : collect();
+        $partes = [];
+        $resto = $cantidad;
+        foreach ($f['racks'] ?? [] as $rack => $cant) {
+            $cant = min($resto, (int) round((float) $cant));
+            $pos = $posiciones->get($rack, collect())->firstWhere('bodega_id', $bodegaId);
+            if ($cant <= 0 || ! $pos) {
+                continue;
+            }
+            $partes[] = [(int) $pos->id, $cant];
+            $resto -= $cant;
+        }
+        if ($resto > 0) {
+            $partes[] = [$bodegaId, $resto];
+        }
+
+        return $partes;
+    }
+
+    /** El producto guarda en qué rack(s) vive, para verlo sin ir al kardex. */
+    private static function recordarRack(Producto $producto, array $f): void
+    {
+        if (! empty($f['racks'])) {
+            $producto->forceFill(['posicion_bodega' => mb_substr(implode(', ', array_keys($f['racks'])), 0, 60)])->save();
+        }
     }
 }

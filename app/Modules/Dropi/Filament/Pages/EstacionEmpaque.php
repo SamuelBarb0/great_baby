@@ -66,6 +66,47 @@ class EstacionEmpaque extends Page
         $this->productoNoSalio = $llave !== '' ? $llave : null;
     }
 
+    /**
+     * Panel «🖨 Guías» de la pestaña Empaque (4-dic-2026, Samuel: imprimir las
+     * guías de un producto también desde donde se empaca, no sólo en «Lo que no
+     * salió del corte»). Su filtro va aparte para no pisar el del informe, y sólo
+     * se calcula con el panel abierto: cada escaneo vuelve a pintar la página.
+     */
+    public bool $verGuias = false;
+
+    public ?string $productoGuias = null;
+
+    public function filtrarProductoGuias(string $llave): void
+    {
+        $this->productoGuias = $llave !== '' ? $llave : null;
+    }
+
+    /**
+     * Lo pendiente de todos los cortes, para escoger un producto y sacar juntas las
+     * guías que ya tienen sticker (mismo listado y mismo PDF que el informe).
+     *
+     * @return array{productos: array<string,string>, producto: ?string, filas: \Illuminate\Support\Collection, sin_sticker: int}
+     */
+    public function guiasPorProducto(): array
+    {
+        $filas = app(\App\Modules\Dropi\Support\NoSalioDelCorte::class)
+            ->delCorte(\App\Modules\Dropi\Support\NoSalioDelCorte::TODOS)['filas'];
+        $productos = \App\Modules\Dropi\Support\NoSalioDelCorte::productosDe($filas);
+        $producto = $this->productoGuias !== null && isset($productos[$this->productoGuias]) ? $this->productoGuias : null;
+        if ($producto === null) {
+            return ['productos' => $productos, 'producto' => null, 'filas' => collect(), 'sin_sticker' => 0];
+        }
+
+        $delProducto = $filas->filter(fn ($f) => collect($f['items'])->contains('llave', $producto));
+
+        return [
+            'productos' => $productos,
+            'producto' => $producto,
+            'filas' => $delProducto->where('imprimible', true)->values(),
+            'sin_sticker' => $delProducto->where('imprimible', false)->count(),
+        ];
+    }
+
     /** «Empacar →» desde el informe: vuelve a la pestaña de empaque con ese pedido abierto. */
     public function empacarDesdeInforme(int $pedidoId): void
     {

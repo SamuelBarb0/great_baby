@@ -536,6 +536,7 @@ Route::middleware(['web', 'auth'])->prefix('app')->group(function () {
     Route::get('/dropi/reportes', [\App\Http\Controllers\App\DropiReportesController::class, 'reportes'])->name('app.dropi.reportes');
     // Dropi · crear productos y cargar su stock desde el ERP (reemplaza las plantillas de Dropi).
     Route::get('/dropi/carga-productos', [\App\Http\Controllers\App\DropiCargaProductosController::class, 'index'])->name('app.dropi.carga-productos.index');
+    Route::get('/dropi/carga-productos/plantilla', [\App\Http\Controllers\App\DropiCargaProductosController::class, 'plantilla'])->name('app.dropi.carga-productos.plantilla');
     Route::post('/dropi/carga-productos/excel', [\App\Http\Controllers\App\DropiCargaProductosController::class, 'previsualizar'])->middleware('throttle:10,1')->name('app.dropi.carga-productos.excel');
     Route::post('/dropi/carga-productos/individual', [\App\Http\Controllers\App\DropiCargaProductosController::class, 'individual'])->middleware('throttle:30,1')->name('app.dropi.carga-productos.individual');
     Route::post('/dropi/carga-productos/individual-crear', [\App\Http\Controllers\App\DropiCargaProductosController::class, 'individualCrear'])->middleware('throttle:30,1')->name('app.dropi.carga-productos.individual-crear');

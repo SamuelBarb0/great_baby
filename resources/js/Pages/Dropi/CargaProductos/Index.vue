@@ -2,7 +2,7 @@
 import { ref, watch } from 'vue';
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import axios from 'axios';
-import { PackageOpen, Upload, Search, PackagePlus, Loader2, ChevronRight } from 'lucide-vue-next';
+import { PackageOpen, Upload, Search, PackagePlus, Loader2, ChevronRight, Download } from 'lucide-vue-next';
 import DropiLayout from '@/Layouts/DropiLayout.vue';
 
 defineProps({
@@ -64,9 +64,15 @@ const estadoClase = (e) => ({
             <form class="card p-5 space-y-4" @submit.prevent="enviarExcel">
                 <h2 class="font-semibold flex items-center gap-2"><Upload class="h-4 w-4 text-brand-600"/> Cargar un Excel</h2>
                 <p class="text-sm text-surface-500 dark:text-surface-400">
-                    Columnas <strong>PRODUCTO</strong> («REF NOMBRE»), <strong>CANT</strong> y <strong>VARIACIONES</strong>
-                    («8 ROJO- 9 AZUL» o «NO HAY VARIABLE»). Es el formato del inventario del cliente.
+                    Con la <strong>plantilla</strong> se crean productos nuevos con sus precios, medidas y categoría, y se
+                    carga el stock de los que ya existen: una fila por producto o una por color, con la misma referencia.
+                    También sirve el Excel de inventario de siempre: <strong>PRODUCTO</strong> («REF NOMBRE»),
+                    <strong>CANT</strong> y <strong>VARIACIONES</strong> («8 ROJO- 9 AZUL» o «NO HAY VARIABLE»).
                 </p>
+                <a href="/app/dropi/carga-productos/plantilla"
+                   class="btn btn-secondary text-sm inline-flex items-center gap-1 w-fit">
+                    <Download class="h-4 w-4"/> Descargar plantilla
+                </a>
                 <div>
                     <input type="file" accept=".xls,.xlsx" class="block text-sm" @change="excel.archivo = $event.target.files[0]"/>
                     <p v-if="excel.errors.archivo" class="text-sm text-red-600 mt-1">{{ excel.errors.archivo }}</p>

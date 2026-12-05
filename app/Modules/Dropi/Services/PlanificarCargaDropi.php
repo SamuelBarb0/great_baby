@@ -305,7 +305,17 @@ class PlanificarCargaDropi
             $nombre .= ' ' . $f['ref'];
         }
         [$tipo, $colores] = self::colores($f['variaciones'], (float) $f['cantidad']);
-        $problemas = ['falta el precio y el precio sugerido'];
+        // La plantilla del ERP (4-dic-2026) trae precios, medidas y categoría por
+        //   producto: con todo, el producto queda listo sin escribir nada a mano.
+        $datos = $f['datos'] ?? [];
+        $precio = ($datos['precio'] ?? null) > 0 ? (float) $datos['precio'] : null;
+        $sugerido = ($datos['sugerido'] ?? null) > 0 ? (float) $datos['sugerido'] : null;
+        $problemas = [];
+        if (! $precio || ! $sugerido) {
+            $problemas[] = 'falta el precio y el precio sugerido';
+        } elseif ($sugerido < $precio) {
+            $problemas[] = 'el precio sugerido es menor que el precio al proveedor';
+        }
 
         $variaciones = [];
         if ($tipo === 'ok' && count($colores) > 1) {
@@ -320,17 +330,28 @@ class PlanificarCargaDropi
             $problemas[] = 'el Excel trae colores sin cantidad por color';
         }
 
+        $descripcion = trim((string) ($datos['descripcion'] ?? ''));
+        if ($descripcion === '' && $tipo === 'ok' && count($colores) === 1) {
+            $descripcion = 'Color: ' . mb_convert_case($colores[0][1], MB_CASE_TITLE);
+        }
+
         return [
-            'estado' => Op::REVISAR,
-            'motivo' => ucfirst(implode('; ', $problemas)) . '.',
+            'estado' => $problemas ? Op::REVISAR : Op::LISTO,
+            'motivo' => $problemas ? ucfirst(implode('; ', $problemas)) . '.' : null,
             'detalle' => [
                 'nombre' => $nombre,
                 'sku' => $f['ref'],
-                'descripcion' => $tipo === 'ok' && count($colores) === 1 ? "Color: " . mb_convert_case($colores[0][1], MB_CASE_TITLE) : '',
-                'precio' => null,
-                'sugerido' => null,
+                'descripcion' => $descripcion,
+                'precio' => $precio,
+                'sugerido' => $sugerido,
                 'cantidad' => (float) $f['cantidad'],
                 'variaciones' => $variaciones,
+                // Propios de este producto; vacíos, se usan los de la carga.
+                'peso' => ($datos['peso'] ?? null) ?: null,
+                'largo' => ($datos['largo'] ?? null) ?: null,
+                'ancho' => ($datos['ancho'] ?? null) ?: null,
+                'alto' => ($datos['alto'] ?? null) ?: null,
+                'categoria_nombre' => ($datos['categoria'] ?? null) ?: null,
             ],
         ];
     }

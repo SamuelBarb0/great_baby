@@ -110,6 +110,183 @@ class DropiCargaProductosController extends Controller implements HasMiddleware
         return redirect()->route('app.dropi.carga-productos.show', $carga);
     }
 
+    /**
+     * La plantilla para crear y cargar productos en Dropi (4-dic-2026): como la
+     * carga masiva de Dropi, pero la que este ERP sabe leer. La primera hoja va
+     * vacía (es la que se sube); los ejemplos y las categorías, en hojas aparte.
+     */
+    public function plantilla(): \Symfony\Component\HttpFoundation\StreamedResponse
+    {
+        $libro = new \PhpOffice\PhpSpreadsheet\Spreadsheet();
+        $hoja = $libro->getActiveSheet()->setTitle('Productos');
+        $hoja->fromArray(LeerExcelProductosDropi::PLANTILLA, null, 'A1');
+        $hoja->getStyle('A1:N1')->getFont()->setBold(true);
+        $hoja->freezePane('A2');
+        foreach (range('A', 'N') as $col) {
+            $hoja->getColumnDimension($col)->setWidth(in_array($col, ['B', 'C'], true) ? 32 : 16);
+        }
+
+        // La guía en palabras sencillas (4-dic-2026, Samuel: «que sea muy fácil de
+        //   entender», explicado en el mismo Excel, con el producto con colores).
+        $guia = $libro->createSheet()->setTitle('Cómo se llena');
+        $this->escribirGuia($guia);
+
+        $cats = $libro->createSheet()->setTitle('Categorías');
+        $lista = Cache::get('dropi.web.categorias', []);
+        $cats->fromArray([['Categorías de Dropi']], null, 'A1');
+        $cats->getStyle('A1')->getFont()->setBold(true);
+        $cats->fromArray($lista
+            ? array_map(fn ($c) => [$c['name']], $lista)
+            : [['(Todavía no se han leído de Dropi: aparecen después de la primera carga.)']], null, 'A2');
+        $cats->getColumnDimension('A')->setWidth(45);
+
+        // Los racks que existen en el ERP, para copiar el código tal cual.
+        $racks = $libro->createSheet()->setTitle('Racks');
+        $racks->fromArray([['RACK (código)', 'Dónde queda', 'Bodega']], null, 'A1');
+        $racks->getStyle('A1:C1')->getFont()->setBold(true);
+        $posiciones = \App\Modules\Dropi\Models\InventarioUbicacion::query()
+            ->with('bodega:id,nombre')
+            ->whereNotNull('bodega_id')
+            ->where(fn ($q) => $q->where('activa', true)->orWhereNull('activa'))
+            ->orderBy('codigo')
+            ->get();
+        $racks->fromArray($posiciones->isNotEmpty()
+            ? $posiciones->map(fn ($u) => [$u->codigo, $u->posicion() ?: $u->nombre, $u->bodega?->nombre])->all()
+            : [['(Todavía no hay racks creados en el ERP: se crean en Inventario › Ubicaciones.)']], null, 'A2');
+        $racks->getColumnDimension('A')->setWidth(20);
+        $racks->getColumnDimension('B')->setWidth(40);
+        $racks->getColumnDimension('C')->setWidth(35);
+
+        $libro->setActiveSheetIndex(0);
+
+        return response()->streamDownload(function () use ($libro) {
+            (new \PhpOffice\PhpSpreadsheet\Writer\Xlsx($libro))->save('php://output');
+        }, 'plantilla-productos-dropi.xlsx', ['Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']);
+    }
+
+    /**
+     * La hoja «Cómo se llena», para quien nunca la ha visto (4-dic-2026, Samuel:
+     * «explícalo muy bien, para dummies, de todos los puntos»). Cada renglón dice
+     * su tipo y el estilo sale de ahí: agregar un renglón no descuadra nada.
+     */
+    private function escribirGuia(\PhpOffice\PhpSpreadsheet\Worksheet\Worksheet $guia): void
+    {
+        $P = LeerExcelProductosDropi::PLANTILLA;
+        $vacia = array_fill(0, count($P), '');
+        $ej = fn (array $valores) => ['ejemplo', array_replace($vacia, $valores)];
+
+        $renglones = [
+            ['titulo', ['📦 CÓMO LLENAR ESTA PLANTILLA (paso a paso, sin enredos)']],
+            ['texto', ['Esta plantilla sirve para dos cosas: CREAR productos nuevos en Dropi y ACTUALIZAR el stock de los que ya están.']],
+            ['texto', ['Se llena la PRIMERA hoja («Productos»). Esta hoja es solo la guía: no se sube.']],
+            ['texto', ['Tranquilo: antes de mandar nada a Dropi, el sistema le muestra cómo va a quedar todo. Si algo está mal, se corrige ahí.']],
+            ['vacio', []],
+
+            ['seccion', ['PASO 1 · Una fila = un producto (o un color de un producto)']],
+            ['texto', ['Piense en cada fila como una ficha. Si el producto NO tiene colores, va en UNA fila.']],
+            ['texto', ['Si el producto SÍ tiene colores, va UNA fila POR CADA COLOR, todas con el MISMO código (ver el paso 4).']],
+            ['vacio', []],
+
+            ['seccion', ['PASO 2 · Qué escribir en cada columna']],
+            ['encabezado', ['Columna', '¿Hay que llenarla?', 'Qué escribir (con ejemplo)']],
+            ['columna', ['REFERENCIA', '✅ Siempre', 'El código del producto. Ej: CEP-001. Es como la cédula del producto: si ya existe en Dropi, el sistema lo reconoce.']],
+            ['columna', ['NOMBRE', '✅ Siempre', 'Cómo se llama, tal como se verá en Dropi. Ej: Cepillo dental infantil.']],
+            ['columna', ['DESCRIPCION', '⬜ Opcional', 'Una frase corta del producto. Ej: Cerdas suaves. Si no tiene, déjela vacía.']],
+            ['columna', ['VARIACION', '🎨 Solo si tiene colores', 'El color de esa fila. Ej: ROJO. Si el producto no tiene colores, déjela vacía.']],
+            ['columna', ['CANT', '✅ Siempre', 'Cuántas unidades hay. Ej: 24. Si tiene colores: cuántas hay de ESE color.']],
+            ['columna', ['PRECIO PROVEEDOR', '🆕 Si el producto es nuevo', 'Lo que paga el dropshipper por cada unidad. Ej: 9000 (sin puntos ni signo $).']],
+            ['columna', ['PRECIO SUGERIDO', '🆕 Si el producto es nuevo', 'A cuánto se recomienda venderlo al cliente final. Ej: 19900. Tiene que ser MAYOR que el precio al proveedor.']],
+            ['columna', ['COSTO', '⬜ Opcional', 'Cuánto nos costó a nosotros cada unidad. Ej: 5200. Sirve para el inventario del ERP.']],
+            ['columna', ['PESO KG', '👍 Recomendado', 'Cuánto pesa con su caja, en KILOS. Ej: 0.2 (son 200 gramos). Dropi lo usa para cobrar el envío.']],
+            ['columna', ['LARGO CM', '👍 Recomendado', 'Lo largo de la caja en CENTÍMETROS. Ej: 18.']],
+            ['columna', ['ANCHO CM', '👍 Recomendado', 'Lo ancho de la caja en CENTÍMETROS. Ej: 5.']],
+            ['columna', ['ALTO CM', '👍 Recomendado', 'Lo alto de la caja en CENTÍMETROS. Ej: 3.']],
+            ['columna', ['CATEGORIA', '⬜ Opcional', 'La sección de Dropi donde va. Ej: Juguetería. Cópiela de la hoja «Categorías». No importan las tildes ni las mayúsculas.']],
+            ['columna', ['RACK', '📍 Recomendado', 'En qué rack de la bodega se guarda. Ej: R12-S1-N1 (Rack 12, Sección 1, Nivel 1). Algunos terminan en -D o -I (lado Derecho o Izquierdo), ej: R3-S2-N1-D. Cópielo de la hoja «Racks». Si tiene colores, cada color puede ir en un rack distinto.']],
+            ['nota', ['El RACK no va a Dropi (Dropi no tiene racks): queda en el ERP y sale en la hoja de recolección del corte, para que la bodega sepa de dónde sacarlo.']],
+            ['nota', ['¿No sabe el peso o las medidas? Déjelos vacíos: al subir el Excel se pone un peso y unas medidas generales para todos.']],
+            ['vacio', []],
+
+            ['seccion', ['PASO 3 · Ejemplo: producto NUEVO SIN colores (una sola fila)']],
+            ['encabezado', $P],
+            $ej([0 => 'CEP-001', 1 => 'Cepillo dental infantil', 2 => 'Cerdas suaves', 4 => 24, 5 => 9000, 6 => 19900, 7 => 5200, 8 => 0.2, 9 => 18, 10 => 5, 11 => 3, 12 => 'Bebé', 13 => 'R3-S2-N1-D']),
+            ['resultado', ['✔ Resultado: en Dropi se crea «Cepillo dental infantil» con 24 unidades, y en el ERP quedan guardadas en el rack R3-S2-N1-D.']],
+            ['vacio', []],
+
+            ['seccion', ['PASO 4 · Ejemplo: producto NUEVO CON colores (una fila por color)']],
+            ['texto', ['1) Escriba el MISMO código (REFERENCIA) en todas las filas. Así el sistema sabe que es UN solo producto.']],
+            ['texto', ['2) En VARIACION ponga el color de cada fila, y en CANT cuántas hay de ese color.']],
+            ['texto', ['3) El nombre, los precios, el peso, las medidas y la categoría se escriben SOLO en la PRIMERA fila. En las demás, déjelos vacíos.']],
+            ['texto', ['4) El RACK sí se escribe en CADA fila, porque cada color puede estar guardado en un rack distinto.']],
+            ['encabezado', $P],
+            $ej([0 => 'CUAT-002', 1 => 'Cuatrimoto montable con control', 2 => 'Batería recargable', 3 => 'ROJO', 4 => 4, 5 => 320000, 6 => 459900, 7 => 250000, 8 => 12, 9 => 90, 10 => 50, 11 => 55, 12 => 'Juguetería', 13 => 'R12-S1-N1']),
+            $ej([0 => 'CUAT-002', 3 => 'AZUL', 4 => 6, 13 => 'R12-S1-N1']),
+            $ej([0 => 'CUAT-002', 3 => 'ROSADO', 4 => 2, 13 => 'R12-S1-N2']),
+            ['resultado', ['✔ Resultado: en Dropi se crea UN producto, «Cuatrimoto montable con control», con 3 colores: Rojo 4, Azul 6 y Rosado 2 (12 en total).']],
+            ['resultado', ['✔ Y en el ERP: 10 quedan en el rack R12-S1-N1 (las rojas y las azules) y 2 en el R12-S1-N2 (las rosadas).']],
+            ['vacio', []],
+
+            ['seccion', ['PASO 5 · Ejemplo: solo ACTUALIZAR el stock de productos que YA están en Dropi']],
+            ['texto', ['Solo hacen falta 3 cosas: REFERENCIA, NOMBRE y CANT (y el color, si tiene colores). Todo lo demás se deja vacío (el RACK, si quiere decir dónde queda).']],
+            ['encabezado', $P],
+            $ej([0 => '8899-303', 1 => 'Patito Juan', 4 => 332, 13 => 'R6-S2-N1-D']),
+            $ej([0 => 'DROP2606-59', 1 => 'Guitarra infantil animalitos', 3 => 'ROSADO', 4 => 108]),
+            $ej([0 => 'DROP2606-59', 3 => 'AZUL', 4 => 100]),
+            ['vacio', []],
+
+            ['seccion', ['PASO 6 · ¿El número del Excel SE SUMA o REEMPLAZA lo que hay?']],
+            ['texto', ['Al subir el Excel, el sistema le pregunta. Imagine una caja de juguetes que tiene 10:']],
+            ['resultado', ['➕ SUMAR («El Excel trae lo que entra»): el Excel dice 5 → la caja queda con 15. Úselo cuando LLEGA mercancía nueva.']],
+            ['resultado', ['🔄 REEMPLAZAR («El Excel dice cuánto debe quedar»): el Excel dice 5 → la caja queda con 5. Úselo cuando ACABA DE CONTAR la bodega.']],
+            ['texto', ['Regla fácil: ¿llegó mercancía? SUMAR. ¿Contó la bodega? REEMPLAZAR.']],
+            ['texto', ['Nada se borra: Dropi guarda cada entrada y salida. Los productos que NO estén en el Excel no se tocan.']],
+            ['vacio', []],
+
+            ['seccion', ['PASO 7 · Lo que se pone UNA SOLA VEZ, al subir el Excel (no va en la plantilla)']],
+            ['texto', ['• Un nombre para la carga, que queda en el historial de Dropi. Ej: «Conteo 6 de diciembre».']],
+            ['texto', ['• Si se van a CREAR productos: la garantía (días y un texto corto, ej: «Se cambia con video del empaque»).']],
+            ['texto', ['• El peso, las medidas y la categoría generales, solo para los productos que no los traigan en el Excel.']],
+            ['vacio', []],
+
+            ['seccion', ['PASO 8 · Subirlo']],
+            ['texto', ['1) Guarde el Excel. 2) En el ERP entre a «Productos y stock en Dropi». 3) En «Cargar un Excel» escoja el archivo.']],
+            ['texto', ['4) Escoja SUMAR o REEMPLAZAR y escriba el nombre de la carga. 5) Toque «Ver vista previa».']],
+            ['texto', ['6) Revise lo que dice el sistema. Lo que esté «listo» se puede mandar; lo que esté «a revisar» le dice qué falta. 7) Confirme.']],
+            ['nota', ['Para que las unidades queden EN el rack, marque «Registrar el ingreso al inventario del ERP» y escoja la bodega donde están esos racks. Si no lo marca, el ERP solo anota en qué rack vive cada producto.']],
+            ['nota', ['Si escribe un rack que no existe, ese producto queda «a revisar»: el sistema no inventa racks. Corrija el código (hoja «Racks») o déjelo vacío.']],
+            ['vacio', []],
+
+            ['alerta', ['⚠ OJO: los ejemplos de esta hoja son solo para guiarse. NO los copie a la hoja «Productos»: crearían esos productos en Dropi de verdad.']],
+        ];
+
+        $fila = 1;
+        foreach ($renglones as [$tipo, $valores]) {
+            if ($valores) {
+                $guia->fromArray([$valores], null, "A{$fila}", true);
+            }
+            $estilo = $guia->getStyle("A{$fila}:N{$fila}");
+            match ($tipo) {
+                'titulo' => $guia->getStyle("A{$fila}")->getFont()->setBold(true)->setSize(16),
+                'seccion' => $guia->getStyle("A{$fila}")->getFont()->setBold(true)->setSize(13)->getColor()->setRGB('1F4E3D'),
+                'encabezado' => $estilo->getFont()->setBold(true),
+                'columna' => $guia->getStyle("A{$fila}")->getFont()->setBold(true),
+                'ejemplo' => $estilo->getFill()->setFillType(\PhpOffice\PhpSpreadsheet\Style\Fill::FILL_SOLID)->getStartColor()->setRGB('FFF2CC'),
+                'resultado' => $guia->getStyle("A{$fila}")->getFont()->setBold(true)->getColor()->setRGB('127A4A'),
+                'nota' => $guia->getStyle("A{$fila}")->getFont()->setItalic(true),
+                'alerta' => $guia->getStyle("A{$fila}")->getFont()->setBold(true)->getColor()->setRGB('B3261E'),
+                default => null,
+            };
+            $fila++;
+        }
+
+        $guia->getColumnDimension('A')->setWidth(22);
+        $guia->getColumnDimension('B')->setWidth(30);
+        $guia->getColumnDimension('C')->setWidth(95);
+        foreach (range('D', 'N') as $col) {
+            $guia->getColumnDimension($col)->setWidth(14);
+        }
+    }
+
     /** Un producto suelto que ya existe en Dropi: cambiar el stock de sus variaciones. */
     public function individual(Request $request): RedirectResponse
     {
@@ -492,7 +669,7 @@ class DropiCargaProductosController extends Controller implements HasMiddleware
         if ($listas->isEmpty()) {
             throw ValidationException::withMessages(['confirmar' => 'No hay ninguna fila lista para mandar a Dropi.']);
         }
-        if ($listas->where('tipo', Op::CREAR)->isNotEmpty() && ($falta = self::faltaEnDefaults($carga->defaults_crear))) {
+        if ($listas->where('tipo', Op::CREAR)->isNotEmpty() && ($falta = self::faltaEnDefaults($carga->defaults_crear, $listas->where('tipo', Op::CREAR)))) {
             throw ValidationException::withMessages(['confirmar' => "Para crear productos falta: {$falta}."]);
         }
 
@@ -508,6 +685,18 @@ class DropiCargaProductosController extends Controller implements HasMiddleware
             } catch (\Throwable $e) {
                 report($e);
                 throw ValidationException::withMessages(['confirmar' => 'No se pudo registrar el ingreso al inventario del ERP, así que no se mandó nada a Dropi: '.$e->getMessage()]);
+            }
+        } elseif (empty($ingreso['activo'])) {
+            // Sin ingreso al ERP el stock no se mueve, pero el producto sí
+            //   anota en qué rack vive (los que ya existen en el ERP).
+            $dropiPorFila = $carga->operaciones()->whereNotNull('dropi_producto_id')->pluck('dropi_producto_id', 'fila')->all();
+            foreach ($carga->filas_excel ?? [] as $f) {
+                if (empty($f['racks'])) {
+                    continue;
+                }
+                $producto = \App\Modules\Dropi\Models\Producto::where('referencia', trim((string) $f['ref']))->first()
+                    ?? (isset($dropiPorFila[$f['fila']]) ? \App\Modules\Dropi\Models\Producto::where('dropi_sku', (string) $dropiPorFila[$f['fila']])->first() : null);
+                $producto?->forceFill(['posicion_bodega' => mb_substr(implode(', ', array_keys($f['racks'])), 0, 60)])->save();
             }
         }
 
@@ -535,6 +724,15 @@ class DropiCargaProductosController extends Controller implements HasMiddleware
         }
         if (empty($i['ubicacion_id'])) {
             $falta[] = 'la bodega del ERP';
+        }
+        if (! empty($i['ubicacion_id'])) {
+            // Cada RACK del Excel tiene que colgar de la bodega elegida.
+            $posiciones = LeerExcelProductosDropi::posicionesErp();
+            $ajenos = collect($carga->filas_excel ?? [])->flatMap(fn ($f) => array_keys($f['racks'] ?? []))->unique()
+                ->reject(fn ($rack) => $posiciones->get($rack, collect())->contains('bodega_id', (int) $i['ubicacion_id']));
+            if ($ajenos->isNotEmpty()) {
+                $falta[] = 'que los racks ' . $ajenos->implode(', ') . ' sean de la bodega elegida (no están en ella)';
+            }
         }
         if ($motivo === \App\Modules\Inventario\Enums\MotivoCargaInventario::TrasladoGreatBaby) {
             if (empty($i['origen_ubicacion_id'])) {
@@ -664,6 +862,9 @@ class DropiCargaProductosController extends Controller implements HasMiddleware
             if (count($valores) === 1) {
                 $falta[] = 'un producto con un solo color va sin variaciones (quita el color)';
             }
+            if (! empty($d['categoria_nombre']) && empty($d['categoria']['id'])) {
+                $falta[] = "una categoría de Dropi («{$d['categoria_nombre']}» no está allá)";
+            }
         }
         $op->forceFill([
             'estado' => $falta ? Op::REVISAR : Op::LISTO,
@@ -689,6 +890,37 @@ class DropiCargaProductosController extends Controller implements HasMiddleware
         $ops = $this->planificador->planificar($carga->filas_excel ?? [], $catalogo, (int) $carga->bodega_dropi_id);
         $categorias = self::categoriasDe($catalogo);
         Cache::put('dropi.web.categorias', $categorias, now()->addDay());
+
+        // La CATEGORIA de la plantilla viene por nombre: se busca entre las de
+        //   Dropi. Si no está, el producto no se crea a ciegas: queda a revisar.
+        foreach ($ops as &$op) {
+            $nombreCat = $op['detalle']['categoria_nombre'] ?? null;
+            if (($op['tipo'] ?? null) !== Op::CREAR || ! $nombreCat) {
+                continue;
+            }
+            $cat = self::categoriaPorNombre($categorias, $nombreCat);
+            $op['detalle']['categoria'] = $cat;
+            if (! $cat) {
+                $op['estado'] = Op::REVISAR;
+                $op['motivo'] = trim(($op['motivo'] ?? '') . " La categoría «{$nombreCat}» no está en Dropi: escríbela como sale allá o déjala vacía para usar la de la carga.");
+            }
+        }
+        unset($op);
+
+        // El RACK de la plantilla tiene que ser una posición que ya exista en el
+        //   ERP: un error de dedo no crea un rack falso, queda a revisar.
+        $racksPorFila = collect($carga->filas_excel ?? [])->mapWithKeys(fn ($f) => [$f['fila'] => array_keys($f['racks'] ?? [])])->filter();
+        if ($racksPorFila->isNotEmpty()) {
+            $existen = LeerExcelProductosDropi::posicionesErp()->keys()->all();
+            foreach ($ops as &$op) {
+                $faltan = array_diff($racksPorFila[$op['fila']] ?? [], $existen);
+                if ($faltan) {
+                    $op['estado'] = Op::REVISAR;
+                    $op['motivo'] = trim(($op['motivo'] ?? '') . ' El rack ' . implode(', ', $faltan) . ' no existe en el ERP: escríbelo como en Inventario › Ubicaciones (ej. R12-S1-N1) o déjalo vacío.');
+                }
+            }
+            unset($op);
+        }
 
         DB::transaction(function () use ($carga, $ops, $categorias) {
             foreach ($ops as $op) {
@@ -747,14 +979,31 @@ class DropiCargaProductosController extends Controller implements HasMiddleware
         return ['categoria' => null, 'peso' => null, 'largo' => null, 'ancho' => null, 'alto' => null, 'privado' => false, 'garantia_dias' => 10, 'garantia_texto' => null];
     }
 
-    private static function faltaEnDefaults(?array $d): ?string
+    /** La categoría de Dropi con ese nombre, sin importar mayúsculas ni tildes. */
+    public static function categoriaPorNombre(array $categorias, string $nombre): ?array
     {
+        $n = PlanificarCargaDropi::norm($nombre);
+
+        return collect($categorias)->first(fn ($c) => PlanificarCargaDropi::norm((string) $c['name']) === $n);
+    }
+
+    /**
+     * Lo que le falta a la carga para crear productos. Lo que cada fila trae de
+     * la plantilla (categoría, peso, medidas) no se pide en los datos de la carga.
+     *
+     * @param  iterable<Op>|null  $crear  las filas a crear que se van a mandar
+     */
+    private static function faltaEnDefaults(?array $d, ?iterable $crear = null): ?string
+    {
+        $crear = collect($crear ?? [null]);
+        $cubre = fn (string $k) => $crear->every(fn ($op) => $op !== null && ! empty($op->detalle[$k]));
+
         $falta = [];
-        if (empty($d['categoria']['id'])) {
+        if (empty($d['categoria']['id']) && ! $cubre('categoria')) {
             $falta[] = 'la categoría';
         }
         foreach (['peso' => 'el peso', 'largo' => 'el largo', 'ancho' => 'el ancho', 'alto' => 'el alto'] as $k => $txt) {
-            if ((float) ($d[$k] ?? 0) <= 0) {
+            if ((float) ($d[$k] ?? 0) <= 0 && ! $cubre($k)) {
                 $falta[] = $txt;
             }
         }
