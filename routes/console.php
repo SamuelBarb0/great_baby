@@ -170,10 +170,12 @@ Schedule::command('dropi:web-sync pagos --max-detalles=60')->everyThirtyMinutes(
 Schedule::command('dropi:web-wallet-sync')->everyThirtyMinutes()->withoutOverlapping(20)->when($dropiWebSync);
 // Catálogo: «Mis productos en Dropi» muestra la foto que deja «Leer de Dropi».
 //   Sólo se refrescaba con ese clic (5-dic-2026: un color nuevo del procesador
-//   no salía hasta que alguien leía). Cada hora basta: la lectura tarda unos
-//   minutos por las pausas que pide Dropi. Es el mismo job del botón, único, así
-//   que un clic y la hora no leen dos veces a la vez. Sólo lee; no vincula ni crea.
-Schedule::job(new \App\Modules\Dropi\Jobs\LeerCatalogoDropiJob)->hourly()->when($dropiWebSync);
+//   no salía hasta que alguien leía). Cada 10 minutos, porque bodega sube
+//   compras y revisa inventario contra lo que muestra (Samuel): la lectura tarda
+//   1-2 min (8 páginas de 40 con 6 s de pausa que pide Dropi). Es el mismo job
+//   del botón, único, así que un clic y el horario no leen dos veces a la vez.
+//   Sólo lee; no vincula ni crea.
+Schedule::job(new \App\Modules\Dropi\Jobs\LeerCatalogoDropiJob)->everyTenMinutes()->when($dropiWebSync);
 // Productos que bodega crea directo en Dropi y llegan en pedidos sin existir en
 //   el ERP: se crean y vinculan solos (CrearProductosNuevosDropi, 23-nov-2026).
 Schedule::command('dropi:crear-productos-nuevos')->everyFiveMinutes()->withoutOverlapping(10)->when($dropiWebSync);

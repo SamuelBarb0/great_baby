@@ -9,11 +9,11 @@ function eventoCatalogo(): ?Illuminate\Console\Scheduling\Event
         ->first(fn ($e) => $e->description === LeerCatalogoDropiJob::class);
 }
 
-it('el catálogo de Dropi se lee solo cada hora', function () {
+it('el catálogo de Dropi se lee solo cada 10 minutos', function () {
     $evento = eventoCatalogo();
 
     expect($evento)->not->toBeNull()
-        ->and($evento->expression)->toBe('0 * * * *');
+        ->and($evento->expression)->toBe('*/10 * * * *');
 });
 
 it('el catálogo sólo se lee solo cuando el sync de Dropi está prendido', function () {
