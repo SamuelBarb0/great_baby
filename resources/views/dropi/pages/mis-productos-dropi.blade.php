@@ -13,6 +13,7 @@
             'no' => ['Sin vincular', '#6b7280', 'rgba(107,114,128,.12)'],
         ];
         $puedeVincular = \App\Modules\Dropi\Filament\Pages\ProductosDeDropi::canAccess();
+        $puedeArmarCombo = \App\Auth\Permisos::puede(auth()->user(), 'dropi_productos');
         $fotos = app(\App\Modules\Dropi\Services\FotosDropi::class);
         $urlVincular = fn ($p) => \App\Modules\Dropi\Filament\Pages\ProductosDeDropi::getUrl(['filtro' => 'todos', 'buscar' => $p['nombre']]);
     @endphp
@@ -116,6 +117,21 @@
                                     @endif
                                 </span>
                             @endif
+                            {{-- Combos armados con piezas del ERP (5-dic-2026): lo que lleva y el botón para armarlo. --}}
+                            @php
+                                $piezasCombo = collect($p['variaciones'])->pluck('combo')->filter()->first();
+                                $pareceCombo = $piezasCombo || preg_match('/\bcombo\b|\bkit\b|\bset\b|\+/iu', $p['nombre']);
+                            @endphp
+                            @if($piezasCombo)
+                                <span style="font-size:.8rem;color:#7c3aed;">🧩 Combo: {{ collect($piezasCombo)->map(fn ($r) => $r['cantidad'] . '× ' . $r['nombre'])->implode(' + ') }}</span>
+                            @endif
+                            @if($pareceCombo && $puedeArmarCombo)
+                                <button type="button" wire:click="mountAction('armarCombo', { producto: {{ (int) $p['id'] }} })"
+                                        title="Qué piezas del ERP lleva este combo"
+                                        style="min-height:36px;font-size:.85rem;font-weight:700;color:#7c3aed;border:1px solid #8b5cf6;border-radius:.5rem;padding:.3rem .7rem;text-align:center;background:none;cursor:pointer;">
+                                    🧩 {{ $piezasCombo ? 'Cambiar piezas del combo' : 'Armar combo con piezas' }}
+                                </button>
+                            @endif
                             @if(count($p['variaciones']) > 1 || $p['variaciones'][0]['variacion'])
                                 <button type="button" x-on:click="abierto = ! abierto"
                                         style="margin-top:auto;font-size:.78rem;color:#f59e0b;text-align:left;background:none;border:none;cursor:pointer;padding:0;">
@@ -126,7 +142,11 @@
                                         <div style="display:flex;justify-content:space-between;gap:.5rem;padding:.15rem 0;">
                                             <span>
                                                 {{ $v['variacion'] ?? '—' }}
-                                                <span style="color:{{ $v['vinculado'] ? '#059669' : '#9ca3af' }};" title="{{ $v['erp'] ?? 'Sin vincular al ERP' }}">{{ $v['vinculado'] ? '● ERP' : '○' }}</span>
+                                                @if($v['combo'] ?? [])
+                                                    <span style="color:#7c3aed;" title="{{ collect($v['combo'])->map(fn ($r) => $r['cantidad'] . '× ' . $r['nombre'])->implode(' + ') }}">🧩 combo</span>
+                                                @else
+                                                    <span style="color:{{ $v['vinculado'] ? '#059669' : '#9ca3af' }};" title="{{ $v['erp'] ?? 'Sin vincular al ERP' }}">{{ $v['vinculado'] ? '● ERP' : '○' }}</span>
+                                                @endif
                                             </span>
                                             <span style="white-space:nowrap;">{{ $money($v['precio']) }} · {{ $v['stock'] }}</span>
                                         </div>

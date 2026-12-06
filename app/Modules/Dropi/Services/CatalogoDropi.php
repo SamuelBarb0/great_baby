@@ -169,6 +169,7 @@ class CatalogoDropi
         $porVariacion = ProductoVariante::query()->whereNotNull('dropi_variacion_id')->get()->keyBy('dropi_variacion_id');
 
         $esperando = self::pedidosEsperando();
+        $recetas = CombosDropi::recetas(collect($productos)->flatMap(fn ($p) => array_column($p['llaves'], 'llave'))->all());
 
         $filas = [];
         foreach ($productos as $p) {
@@ -195,7 +196,11 @@ class CatalogoDropi
                 ];
 
                 $v = $vinculos->get($ll['llave']);
-                if ($v) {
+                if (isset($recetas[$ll['llave']])) {
+                    // Combo armado con piezas (5-dic-2026): no se enlaza a un solo producto.
+                    $fila['estado'] = 'vinculado';
+                    $fila['destino_label'] = 'Combo: ' . collect($recetas[$ll['llave']])->map(fn ($r) => $r['cantidad'] . '× ' . $r['nombre'])->implode(' + ');
+                } elseif ($v) {
                     $fila['estado'] = 'vinculado';
                     $fila['destino_label'] = $v->variante_id
                         ? trim(($v->variante?->producto?->referencia ?? '') . ' · ' . ($v->variante?->codigo_barras ?? ''))
@@ -364,13 +369,16 @@ class CatalogoDropi
         }
 
         $vinculos = DropiVinculoProducto::query()->with(['variante.producto', 'producto'])->get()->keyBy('sku_dropi');
+        // Combos (5-dic-2026): una llave con receta ya sabe qué sacar del ERP.
+        $recetas = CombosDropi::recetas(collect($foto['productos'])->flatMap(fn ($p) => array_column($p['llaves'], 'llave'))->all());
 
-        $productos = array_map(function (array $p) use ($vinculos) {
-            $variaciones = array_map(function (array $ll) use ($vinculos) {
+        $productos = array_map(function (array $p) use ($vinculos, $recetas) {
+            $variaciones = array_map(function (array $ll) use ($vinculos, $recetas) {
                 $v = $vinculos->get($ll['llave']);
 
                 return $ll + [
-                    'vinculado' => (bool) $v,
+                    'combo' => $recetas[$ll['llave']] ?? [],
+                    'vinculado' => (bool) $v || isset($recetas[$ll['llave']]),
                     'erp' => $v ? ($v->variante_id
                         ? trim(($v->variante?->producto?->referencia ?? '') . ' · ' . ($v->variante?->codigo_barras ?? ''))
                         : ($v->producto?->referencia ?? '') . ' · ' . ($v->producto?->nombre ?? '')) : null,

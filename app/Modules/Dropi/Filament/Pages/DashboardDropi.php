@@ -179,6 +179,8 @@ class DashboardDropi extends Page implements HasForms
             ->join('dropi_pedidos as p', 'p.id', '=', 'i.pedido_id')
             ->where('p.estado', 'entregado')
             ->whereNull('p.deleted_at')->whereNull('i.deleted_at')
+            // Un combo cuenta una vez, como lo vende Dropi (no también sus piezas).
+            ->whereNull('i.combo_de_id')
             ->whereNotNull('i.producto_nombre')
             ->selectRaw('i.producto_nombre, SUM(i.cantidad) AS unidades')
             ->groupBy('i.producto_nombre')->orderByDesc('unidades')->limit(10)->get()->all();

@@ -3,6 +3,7 @@
 namespace App\Modules\Dropi\Actions;
 
 use App\Modules\Dropi\Enums\EstadoPedidoDropi;
+use App\Modules\Dropi\Models\DropiComboPieza;
 use App\Modules\Dropi\Models\DropiVinculoProducto;
 use App\Modules\Dropi\Models\InventarioMovimiento;
 use App\Modules\Dropi\Models\InventarioUbicacion;
@@ -20,18 +21,14 @@ class ResolverEstadoInicial
      */
     public function porSku(array $items): EstadoPedidoDropi
     {
-        foreach ($items as $it) {
-            $destino = $this->destinoPara($it['sku']);
-            if (! $destino) {
-                // SKU desconocido → tratar como pendiente para que el alistador lo revise.
-                return EstadoPedidoDropi::PendienteInventario;
-            }
+        $pide = $this->unidadesPorDestino($items);
+        if ($pide === null) {
+            // SKU desconocido → tratar como pendiente para que el alistador lo revise.
+            return EstadoPedidoDropi::PendienteInventario;
+        }
 
-            $disponible = $destino['variante_id']
-                ? $this->stockDisponible($destino['variante_id'])
-                : $this->stockDisponibleAgregado($destino['producto_id']);
-            // Packs: «X 2 CAJAS» pide 2 del ERP por cada una de Dropi.
-            if ($disponible < (int) $it['cantidad'] * ($destino['unidades'] ?? 1)) {
+        foreach ($pide as $llave => $cantidad) {
+            if ($this->stockDeLlave($llave) < $cantidad) {
                 return EstadoPedidoDropi::PendienteInventario;
             }
         }
@@ -49,20 +46,13 @@ class ResolverEstadoInicial
      */
     public function alcanzaConApartado(array $items, array &$apartado): bool
     {
-        $pide = [];
-        foreach ($items as $it) {
-            $destino = $this->destinoPara($it['sku']);
-            if (! $destino) {
-                return false;
-            }
-            $llave = $destino['variante_id'] ? 'v:'.$destino['variante_id'] : 'p:'.$destino['producto_id'];
-            $pide[$llave] = ($pide[$llave] ?? 0) + (int) $it['cantidad'] * ($destino['unidades'] ?? 1);
+        $pide = $this->unidadesPorDestino($items);
+        if ($pide === null) {
+            return false;
         }
 
         foreach ($pide as $llave => $cantidad) {
-            [$tipo, $id] = explode(':', $llave);
-            $disponible = $tipo === 'v' ? $this->stockDisponible((int) $id) : $this->stockDisponibleAgregado((int) $id);
-            if ($disponible - ($apartado[$llave] ?? 0) < $cantidad) {
+            if ($this->stockDeLlave($llave) - ($apartado[$llave] ?? 0) < $cantidad) {
                 return false;
             }
         }
@@ -72,6 +62,58 @@ class ResolverEstadoInicial
         }
 
         return true;
+    }
+
+    /**
+     * Unidades del ERP que pide cada destino ('v:{id}' / 'p:{id}'), sumando
+     * las líneas: packs («X 2 CAJAS» son 2) y combos (cada pieza de la receta
+     * por cuántas lleva). Null si alguna llave no tiene a dónde apuntar.
+     *
+     * @param  array<int, array{sku:string, cantidad:int}>  $items
+     * @return array<string, int>|null
+     */
+    public function unidadesPorDestino(array $items): ?array
+    {
+        $pide = [];
+        foreach ($items as $it) {
+            $destinos = $this->destinosPara($it['sku']);
+            if ($destinos === []) {
+                return null;
+            }
+            foreach ($destinos as $d) {
+                $llave = $d['variante_id'] ? 'v:'.$d['variante_id'] : 'p:'.$d['producto_id'];
+                $pide[$llave] = ($pide[$llave] ?? 0) + (int) $it['cantidad'] * ($d['unidades'] ?? 1);
+            }
+        }
+
+        return $pide;
+    }
+
+    /**
+     * Todo lo que saca del inventario una llave de Dropi: sus piezas si es un
+     * combo (5-dic-2026), si no su único destino. Vacío = sin vincular.
+     *
+     * @return list<array{variante_id: ?int, producto_id: ?int, unidades: int}>
+     */
+    public function destinosPara(?string $sku): array
+    {
+        $receta = DropiComboPieza::recetaDe($sku);
+        if ($receta->isNotEmpty()) {
+            return $receta->map(fn (DropiComboPieza $p) => ['unidades' => max(1, (int) $p->cantidad)] + DropiComboPieza::destinoDeLlave($p->llave()))
+                ->values()->all();
+        }
+
+        $destino = $this->destinoPara($sku);
+
+        return $destino ? [$destino] : [];
+    }
+
+    /** Stock vendible de un destino ('v:{id}' / 'p:{id}'). */
+    public function stockDeLlave(string $llave): int
+    {
+        [$tipo, $id] = explode(':', $llave);
+
+        return $tipo === 'v' ? $this->stockDisponible((int) $id) : $this->stockDisponibleAgregado((int) $id);
     }
 
     /**
@@ -93,6 +135,10 @@ class ResolverEstadoInicial
     {
         if ($sku === null || $sku === '') {
             return null;
+        }
+        // Pieza de un combo: la llave ya dice a qué apunta.
+        if ($pieza = DropiComboPieza::destinoDeLlave($sku)) {
+            return $pieza;
         }
 
         $vinculo = DropiVinculoProducto::where('sku_dropi', $sku)->first(['variante_id', 'producto_id', 'unidades']);

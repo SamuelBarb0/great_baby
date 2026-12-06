@@ -31,7 +31,11 @@ class DropiPedidoItem extends Model implements AuditableContract
         'precio_proveedor_unit' => 'decimal:2',
         'despachado' => 'boolean',
         'pickeado_at' => 'datetime',
+        'es_combo' => 'boolean',
     ];
+
+    /** Scope global que oculta la línea de un combo: se recogen, escanean y descuentan sus piezas. */
+    public const SCOPE_SIN_LINEA_COMBO = 'sin_linea_combo';
 
     public function pedido(): BelongsTo
     {
@@ -47,6 +51,17 @@ class DropiPedidoItem extends Model implements AuditableContract
     public function producto(): BelongsTo
     {
         return $this->belongsTo(\App\Modules\Dropi\Models\Producto::class, 'producto_id');
+    }
+
+    /** La línea del combo de Dropi de la que esta pieza hace parte. */
+    public function combo(): BelongsTo
+    {
+        return $this->belongsTo(self::class, 'combo_de_id')->withoutGlobalScope(self::SCOPE_SIN_LINEA_COMBO);
+    }
+
+    public function esPiezaDeCombo(): bool
+    {
+        return $this->combo_de_id !== null;
     }
 
     public function esAgregado(): bool
@@ -137,6 +152,12 @@ class DropiPedidoItem extends Model implements AuditableContract
      */
     protected static function booted(): void
     {
+        // Combos (5-dic-2026): la línea del combo tal como la manda Dropi sólo la
+        //   usa el sync; el resto del ERP (recolección, empaque, inventario,
+        //   devoluciones, factura) trabaja con sus piezas. Quien necesite la línea
+        //   la pide con withoutGlobalScope(self::SCOPE_SIN_LINEA_COMBO).
+        static::addGlobalScope(self::SCOPE_SIN_LINEA_COMBO, fn ($q) => $q->where($q->qualifyColumn('es_combo'), false));
+
         static::creating(function (self $item) {
             if ($item->producto_id === null && $item->variante_id !== null) {
                 $item->producto_id = ProductoVariante::whereKey($item->variante_id)->value('producto_id');

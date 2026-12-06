@@ -1,0 +1,268 @@
+<?php
+
+/**
+ * 5-dic-2026 (Lahida): Great Baby compra y vende cada pieza suelta (casco,
+ * rodillera…) y en Dropi las vende en combo. El combo se arma con piezas del
+ * ERP: el pedido se parte en sus piezas, que son las que se recogen, se
+ * escanean y salen del inventario, y el stock del combo para Dropi es el de la
+ * pieza más escasa (500, 300 y 200 dan 200 combos).
+ */
+
+use App\Modules\Dropi\Actions\PartirComboEnPiezas;
+use App\Modules\Dropi\Actions\ProcesarEscaneoEmpaque;
+use App\Modules\Dropi\Actions\SincronizarPedidosDropi;
+use App\Modules\Dropi\Actions\VincularProductoDropi;
+use App\Modules\Dropi\DTOs\ItemDropiDTO;
+use App\Modules\Dropi\DTOs\PedidoDropiDTO;
+use App\Modules\Dropi\Enums\EstadoPedidoDropi;
+use App\Modules\Dropi\Models\DropiCorte;
+use App\Modules\Dropi\Models\DropiPedido;
+use App\Modules\Dropi\Models\DropiPedidoItem;
+use App\Modules\Dropi\Models\InventarioMovimiento;
+use App\Modules\Dropi\Models\InventarioUbicacion;
+use App\Modules\Dropi\Models\Producto;
+use App\Modules\Dropi\Models\ProductoVariante;
+use App\Modules\Dropi\Services\CombosDropi;
+use App\Modules\Dropi\Services\SalidaInventarioDropi;
+use App\Modules\Dropi\Support\RecoleccionDelCorte;
+use App\Support\Reglas;
+use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
+
+beforeEach(function () {
+    if (DB::connection()->getDriverName() === 'sqlite') {
+        $this->markTestSkipped('Requiere MySQL.');
+    }
+    Queue::fake();
+    Reglas::set('empaque.foto_obligatoria', '0');
+    $this->operario = App\Models\User::factory()->create();
+
+    $this->venta = InventarioUbicacion::create(['codigo' => 'BOD-VENTA', 'nombre' => 'Bodega venta', 'activa' => true, 'categoria' => 'venta']);
+
+    // Las piezas como se compran: un casco sin colores y una rodillera azul.
+    $this->casco = Producto::create(['referencia' => 'CASCO-1', 'nombre' => 'Casco protector', 'desglose_stock' => false, 'activo' => true, 'precio_proveedor' => 20000]);
+    $rodillera = Producto::create(['referencia' => 'ROD-1', 'nombre' => 'Rodillera de gateo', 'desglose_stock' => true, 'activo' => true, 'precio_proveedor' => 10000]);
+    $this->rodillera = ProductoVariante::create(['producto_id' => $rodillera->id, 'color_codigo' => 'AZU', 'color_nombre' => 'Azul', 'codigo_barras' => 'ROD-1-AZU']);
+
+    // Como está hoy en prod: el combo de Dropi vinculado a un producto «combo» del ERP.
+    $this->productoCombo = Producto::create(['referencia' => 'DROPI-2023377', 'nombre' => 'COMBO CASCO + RODILLERA', 'desglose_stock' => false, 'activo' => true]);
+    VincularProductoDropi::make()->aProducto('DV-9001', $this->productoCombo->id);
+
+    $this->stock = function (int $casco, int $rodillera) {
+        InventarioMovimiento::create(['producto_id' => $this->casco->id, 'ubicacion_id' => $this->venta->id, 'tipo' => 'entrada_compra', 'cantidad' => $casco, 'costo_unit' => 8000]);
+        InventarioMovimiento::create(['variante_id' => $this->rodillera->id, 'ubicacion_id' => $this->venta->id, 'tipo' => 'entrada_compra', 'cantidad' => $rodillera, 'costo_unit' => 4000]);
+    };
+    $this->receta = fn () => app(CombosDropi::class)->guardarReceta('DV-9001', [
+        ['destino' => 'p:' . $this->casco->id, 'cantidad' => 1],
+        ['destino' => 'v:' . $this->rodillera->id, 'cantidad' => 2],
+    ], $this->operario->id);
+});
+
+function comboPedido(string $orden, int $cantidad = 1, float $precio = 50000): DropiPedido
+{
+    app(SincronizarPedidosDropi::class)->importarPedidos([new PedidoDropiDTO(
+        guia: "G-{$orden}", dropiOrdenId: $orden, transportadora: 'ENVIA', tienda: 'T', vendedorNombre: 'V',
+        vendedorIdentificacion: null, clienteNombre: 'Ana', clienteDoc: null, clienteTelefono: null,
+        clienteDireccion: null, clienteCiudad: 'BOGOTA', clienteDepto: null, estadoDropi: 'sin_estado',
+        montoEsperadoProveedor: $precio * $cantidad, montoClienteFinal: null, gananciaVendedor: null, fleteTransportadora: null,
+        items: [new ItemDropiDTO('DV-9001', $cantidad, $precio, 'COMBO CASCO + RODILLERA', 'NIÑO')],
+        creadoAt: CarbonImmutable::parse('2026-12-05 09:00'),
+    )]);
+
+    return DropiPedido::where('dropi_orden_id', $orden)->with('items')->firstOrFail();
+}
+
+function lineasTodas(DropiPedido $p)
+{
+    return DropiPedidoItem::withoutGlobalScope(DropiPedidoItem::SCOPE_SIN_LINEA_COMBO)->where('pedido_id', $p->id)->orderBy('id')->get();
+}
+
+it('reparte el precio del combo entre las piezas sin perder centavos', function () {
+    // Casco 20.000 ×1 y rodillera 10.000 ×2: mitad y mitad de 50.000.
+    expect(PartirComboEnPiezas::repartirPrecio(50000, [['por_combo' => 1, 'peso' => 20000], ['por_combo' => 2, 'peso' => 10000]]))
+        ->toBe([25000.0, 12500.0]);
+
+    $u = PartirComboEnPiezas::repartirPrecio(10000, [['por_combo' => 1, 'peso' => 0], ['por_combo' => 1, 'peso' => 0], ['por_combo' => 1, 'peso' => 0]]);
+    expect(round($u[0] + $u[1] + $u[2], 2))->toBe(10000.0);
+});
+
+it('el sync parte el combo en sus piezas: la línea de Dropi queda escondida y las piezas valen lo mismo', function () {
+    ($this->stock)(10, 10);
+    ($this->receta)();
+    $p = comboPedido('9101', 2);
+
+    $piezas = $p->items->sortBy('id')->values();
+    expect($piezas)->toHaveCount(2)
+        ->and($piezas[0]->producto_id)->toBe($this->casco->id)
+        ->and($piezas[0]->cantidad)->toBe(2)
+        ->and($piezas[1]->variante_id)->toBe($this->rodillera->id)
+        ->and($piezas[1]->cantidad)->toBe(4)
+        ->and(round($piezas->sum(fn ($i) => $i->subtotal()), 2))->toBe(100000.0)
+        ->and($p->estado)->toBe(EstadoPedidoDropi::Pending);
+
+    $combo = lineasTodas($p)->firstWhere('es_combo', true);
+    expect($combo->sku_dropi)->toBe('DV-9001')
+        ->and($combo->cantidad)->toBe(2)
+        ->and($combo->variante_id)->toBeNull()
+        ->and($combo->producto_id)->toBeNull()
+        ->and($piezas->pluck('combo_de_id')->unique()->all())->toBe([$combo->id]);
+
+    // Volver a sincronizar no duplica nada.
+    comboPedido('9101', 2);
+    expect(lineasTodas($p))->toHaveCount(3);
+
+    // Dropi cambia la cantidad antes de alistar: las piezas se rearman.
+    $p = comboPedido('9101', 3);
+    expect($p->items->sortBy('id')->pluck('cantidad')->all())->toBe([3, 6])
+        ->and(lineasTodas($p))->toHaveCount(3);
+});
+
+it('si falta una pieza el pedido queda pendiente por inventario aunque la otra alcance', function () {
+    ($this->stock)(10, 3); // 1 combo pide 2 rodilleras: alcanza para 1, no para 2
+    ($this->receta)();
+
+    expect(comboPedido('9102', 1)->estado)->toBe(EstadoPedidoDropi::Pending)
+        ->and(comboPedido('9103', 2)->estado)->toBe(EstadoPedidoDropi::PendienteInventario);
+});
+
+it('al empacar sale cada pieza del inventario, no el producto «combo»', function () {
+    ($this->stock)(10, 10);
+    ($this->receta)();
+    $p = comboPedido('9104', 2);
+
+    $p->transicionar(EstadoPedidoDropi::Alistando, 'manual', $this->operario->id);
+    $p->transicionar(EstadoPedidoDropi::Empacado, 'manual', $this->operario->id);
+
+    $egresos = InventarioMovimiento::where('referencia_tipo', SalidaInventarioDropi::EGRESO)->get();
+    expect((int) $egresos->where('producto_id', $this->casco->id)->whereNull('variante_id')->sum('cantidad'))->toBe(-2)
+        ->and((int) $egresos->where('variante_id', $this->rodillera->id)->sum('cantidad'))->toBe(-4)
+        ->and($egresos->where('producto_id', $this->productoCombo->id)->isEmpty())->toBeTrue()
+        ->and(SalidaInventarioDropi::unidadesDescontables($p->fresh()))->toBe(6);
+});
+
+it('en empaque se escanea cada pieza y el pedido se completa con todas', function () {
+    ($this->stock)(10, 10);
+    ($this->receta)();
+    $p = comboPedido('9105', 1);
+    $corte = DropiCorte::create(['fecha' => now()->toDateString(), 'numero' => 1]);
+    DropiPedido::whereKey($p->id)->update(['corte_id' => $corte->id, 'guia_impresa_at' => now()]);
+
+    $abrir = ProcesarEscaneoEmpaque::run(codigo: $p->guia, pedidoActivoId: null, operarioId: $this->operario->id);
+    expect($abrir['tipo'])->toBe('pedido_abierto');
+
+    $casco = ProcesarEscaneoEmpaque::run(codigo: 'CASCO-1', pedidoActivoId: $p->id, operarioId: $this->operario->id);
+    $rod1 = ProcesarEscaneoEmpaque::run(codigo: 'ROD-1-AZU', pedidoActivoId: $p->id, operarioId: $this->operario->id);
+    $rod2 = ProcesarEscaneoEmpaque::run(codigo: 'ROD-1-AZU', pedidoActivoId: $p->id, operarioId: $this->operario->id);
+
+    expect($casco['tipo'])->toBe('variante_marcada')
+        ->and($rod1['tipo'])->toBe('variante_marcada')
+        ->and($rod2['tipo'])->toBe('variante_marcada')
+        ->and($p->items()->get()->every(fn ($i) => $i->cantidad_pickeada === $i->unidadesErp()))->toBeTrue();
+});
+
+it('la lista de recolección pide las piezas, no el combo', function () {
+    ($this->stock)(10, 10);
+    ($this->receta)();
+    $p1 = comboPedido('9106', 1);
+    $p2 = comboPedido('9107', 2);
+
+    $grupos = collect(app(RecoleccionDelCorte::class)->totalesDe(collect([$p1, $p2])));
+    expect($grupos->pluck('total_unidades', 'producto')->all())->toBe([
+        'Rodillera de gateo' => 6,
+        'Casco protector' => 3,
+    ]);
+});
+
+it('armar el combo parte los pedidos que no se han alistado y deja quietos los que ya se alistan', function () {
+    ($this->stock)(10, 10);
+    $antes = comboPedido('9108', 1);   // entró cuando el combo era un producto
+    $alistando = comboPedido('9109', 1);
+    $alistando->transicionar(EstadoPedidoDropi::Alistando, 'manual', $this->operario->id);
+    expect($antes->items->sole()->producto_id)->toBe($this->productoCombo->id);
+
+    $r = ($this->receta)();
+
+    expect($r['lineas'])->toBe(1)
+        ->and($antes->fresh()->items->pluck('sku_dropi')->sort()->values()->all())->toBe(['PZ-p' . $this->casco->id, 'PZ-v' . $this->rodillera->id])
+        ->and($alistando->fresh()->items->sole()->producto_id)->toBe($this->productoCombo->id);
+
+    // Quitar las piezas deja de ser combo: vuelve al producto vinculado.
+    app(CombosDropi::class)->guardarReceta('DV-9001', [], $this->operario->id);
+    expect($antes->fresh()->items->sole()->producto_id)->toBe($this->productoCombo->id)
+        ->and(lineasTodas($antes))->toHaveCount(1);
+});
+
+it('armar el combo saca de «pendiente por inventario» lo que ya alcanza con las piezas', function () {
+    ($this->stock)(10, 10);
+    $p = comboPedido('9110', 1); // el producto «combo» no tiene stock en el ERP
+    expect($p->estado)->toBe(EstadoPedidoDropi::PendienteInventario);
+
+    $r = ($this->receta)();
+    expect($r['pedidos_liberados'])->toBe(1)
+        ->and($p->fresh()->estado)->toBe(EstadoPedidoDropi::Pending);
+});
+
+it('el stock del combo es el de la pieza más escasa, menos lo que piden los pedidos sin empacar', function () {
+    ($this->stock)(5, 7); // 5 cascos, 7 rodilleras de a 2 → 3 combos
+    ($this->receta)();
+    $combos = app(CombosDropi::class);
+    expect($combos->stockCalculado('DV-9001'))->toBe(3)
+        ->and($combos->stockCalculado('DV-OTRO'))->toBeNull();
+
+    comboPedido('9111', 1); // aparta 1 casco y 2 rodilleras
+    expect(app(CombosDropi::class)->stockCalculado('DV-9001'))->toBe(2);
+
+    $plan = app(CombosDropi::class)->plan(['productos' => [[
+        'id' => 2023377, 'nombre' => 'COMBO CASCO + RODILLERA',
+        'variaciones' => [
+            ['llave' => 'DV-9001', 'variacion' => 'NIÑO', 'variacion_id' => 9001, 'stock' => 1],
+            ['llave' => 'DV-9002', 'variacion' => 'NIÑA', 'variacion_id' => 9002, 'stock' => 0],
+        ],
+    ]]]);
+    expect($plan)->toHaveCount(1)
+        ->and($plan[0])->toMatchArray(['llave' => 'DV-9001', 'en_dropi' => 1, 'calculado' => 2]);
+});
+
+it('una pieza que ya no existe no deja guardar la receta', function () {
+    expect(fn () => app(CombosDropi::class)->guardarReceta('DV-9001', [['destino' => 'p:999999', 'cantidad' => 1]], null))
+        ->toThrow(DomainException::class);
+});
+
+it('«Armar combo» en Mis productos guarda las mismas piezas para todos los colores y muestra el combo', function () {
+    Illuminate\Support\Facades\Storage::fake('local');
+    $this->seed(\Database\Seeders\PermisosSeeder::class);
+    Filament\Facades\Filament::setCurrentPanel('admin');
+    $u = App\Models\User::factory()->create();
+    $u->givePermissionTo([App\Auth\Permisos::permiso('dropi_mis_productos'), App\Auth\Permisos::permiso('dropi_productos')]);
+    $this->actingAs($u);
+
+    Illuminate\Support\Facades\Storage::disk('local')->put(App\Modules\Dropi\Services\CatalogoDropi::FOTO, json_encode([
+        'leido_at' => now()->toIso8601String(),
+        'productos' => [App\Modules\Dropi\Services\CatalogoDropi::resumir(
+            ['id' => 2023377, 'name' => 'COMBO GATEO TAPETE, CASCO + RODILLERA', 'type' => 'VARIABLE', 'sku' => null, 'warehouse_product' => [],
+             'variations' => [
+                 ['id' => 9001, 'sale_price' => '50000', 'attribute_values' => [['value' => 'NIÑO']], 'warehouse_product_variation' => [['stock' => 1]]],
+                 ['id' => 9002, 'sale_price' => '50000', 'attribute_values' => [['value' => 'NIÑA']], 'warehouse_product_variation' => [['stock' => 0]]],
+             ]]
+        )],
+    ]));
+
+    $pagina = Livewire\Livewire::test(App\Modules\Dropi\Filament\Pages\MisProductosDropi::class)
+        ->assertSee('Armar combo con piezas');
+
+    $pagina->callAction('armarCombo', data: [
+        'mismas' => true,
+        'todas' => [
+            ['destino' => 'p:' . $this->casco->id, 'cantidad' => 1],
+            ['destino' => 'v:' . $this->rodillera->id, 'cantidad' => 2],
+        ],
+    ], arguments: ['producto' => 2023377])->assertHasNoActionErrors();
+
+    foreach (['DV-9001', 'DV-9002'] as $llave) {
+        expect(App\Modules\Dropi\Models\DropiComboPieza::where('sku_dropi', $llave)->orderBy('id')->pluck('cantidad')->all())->toBe([1, 2]);
+    }
+    Livewire\Livewire::test(App\Modules\Dropi\Filament\Pages\MisProductosDropi::class)
+        ->assertSee('Combo: 1× Casco protector + 2× Rodillera de gateo · Azul')
+        ->assertSee('Cambiar piezas del combo');
+});

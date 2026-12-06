@@ -3,11 +3,16 @@
 namespace App\Modules\Dropi\Filament\Pages;
 
 use App\Auth\Permisos;
+use App\Modules\Dropi\Clients\DropiWebClient;
 use App\Modules\Dropi\Filament\Concerns\ConCatalogoClientes;
+use App\Modules\Dropi\Filament\Support\ArmarComboAccion;
 use App\Modules\Dropi\Services\CatalogoDropi;
+use App\Modules\Dropi\Services\CombosDropi;
 use BackedEnum;
 use Filament\Actions\Action;
+use Filament\Notifications\Notification;
 use Filament\Pages\Page;
+use Illuminate\Support\HtmlString;
 
 /**
  * «Mis productos en Dropi»: el catálogo propio tal como está en Dropi (precios,
@@ -78,7 +83,60 @@ class MisProductosDropi extends Page
             // Catálogo para la gente que no es dropshipper (2-dic-2026): PDF con el
             //   precio sugerido y un ZIP con las fotos, armados en segundo plano.
             $this->armarCatalogoClientesAccion(),
+            $this->stockCombosAccion(),
         ];
+    }
+
+    /**
+     * «Stock de combos a Dropi» (5-dic-2026): cada combo armado con piezas queda
+     * en Dropi con lo que alcanzan sus piezas en el ERP (la que menos hay manda),
+     * restando lo que piden los pedidos sin empacar. Muestra antes qué cambia.
+     */
+    protected function stockCombosAccion(): Action
+    {
+        return Action::make('stockCombos')
+            ->label('Stock de combos a Dropi')
+            ->icon('heroicon-o-puzzle-piece')
+            ->color('gray')
+            ->visible(fn (): bool => Permisos::puede(auth()->user(), 'dropi_productos'))
+            ->modalHeading('Stock de combos a Dropi')
+            ->modalDescription('Cada combo queda con lo que alcanzan sus piezas en el ERP: la pieza que menos hay manda (500, 300 y 200 dan 200 combos), menos lo que piden los pedidos sin empacar. «En Dropi» es de la última lectura; al confirmar se relee el stock vivo y se manda la diferencia.')
+            ->modalSubmitActionLabel('Actualizar en Dropi')
+            ->modalContent(fn () => new HtmlString(self::tablaStockCombos(app(CombosDropi::class)->plan($this->catalogo))))
+            ->action(function () {
+                $r = app(CombosDropi::class)->aplicarEnDropi($this->catalogo, app(DropiWebClient::class));
+                $n = Notification::make()
+                    ->title($r['movidos'] ? "Stock de combos actualizado: {$r['movidos']} variación(es) en {$r['productos']} producto(s)" : 'Los combos ya tenían ese stock en Dropi')
+                    ->body($r['errores'] ? 'No se pudo: ' . implode(' · ', $r['errores']) : 'Se verá en la próxima lectura de Dropi.');
+                ($r['errores'] ? $n->warning() : $n->success())->send();
+            });
+    }
+
+    /** @param  list<array<string, mixed>>  $filas */
+    private static function tablaStockCombos(array $filas): string
+    {
+        if ($filas === []) {
+            return '<p style="color:#9ca3af;">Todavía no hay combos armados. Usa «Armar combo» en la tarjeta del combo.</p>';
+        }
+        $e = fn ($s) => e((string) $s);
+        $html = '<table style="width:100%;font-size:.85rem;border-collapse:collapse;"><thead><tr style="text-align:left;border-bottom:1px solid rgba(148,163,184,.4);">'
+            . '<th style="padding:.3rem;">Combo</th><th style="padding:.3rem;">Color</th><th style="padding:.3rem;text-align:right;">En Dropi</th><th style="padding:.3rem;text-align:right;">Con las piezas</th></tr></thead><tbody>';
+        foreach ($filas as $f) {
+            $cambia = (int) $f['en_dropi'] !== (int) $f['calculado'];
+            $html .= '<tr style="border-bottom:1px solid rgba(148,163,184,.15);' . ($cambia ? 'font-weight:700;' : 'opacity:.7;') . '">'
+                . '<td style="padding:.3rem;">' . $e($f['nombre']) . '</td>'
+                . '<td style="padding:.3rem;">' . $e($f['variacion'] ?? '—') . '</td>'
+                . '<td style="padding:.3rem;text-align:right;">' . (int) $f['en_dropi'] . '</td>'
+                . '<td style="padding:.3rem;text-align:right;">' . (int) $f['calculado'] . ($cambia ? ' ←' : '') . '</td></tr>';
+        }
+
+        return $html . '</tbody></table>';
+    }
+
+    /** «Armar combo» de la tarjeta (argumento `producto` = id de Dropi). */
+    public function armarComboAction(): Action
+    {
+        return ArmarComboAccion::make();
     }
 
     /**

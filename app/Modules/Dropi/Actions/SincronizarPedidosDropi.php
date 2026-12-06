@@ -6,6 +6,7 @@ use App\Modules\Dropi\Clients\DropiClientInterface;
 use App\Modules\Dropi\DTOs\PedidoDropiDTO;
 use App\Modules\Dropi\Enums\EstadoCorte;
 use App\Modules\Dropi\Enums\EstadoPedidoDropi;
+use App\Modules\Dropi\Models\DropiComboPieza;
 use App\Modules\Dropi\Models\DropiEstadoBitacora;
 use App\Modules\Dropi\Models\DropiPedido;
 use App\Modules\Dropi\Models\DropiPedidoItem;
@@ -25,6 +26,7 @@ class SincronizarPedidosDropi
     public function __construct(
         protected DropiClientInterface $client,
         protected ResolverEstadoInicial $resolverEstado,
+        protected PartirComboEnPiezas $partirCombo,
     ) {}
 
     /**
@@ -413,22 +415,43 @@ class SincronizarPedidosDropi
         $cambio = false;
 
         foreach ($dto->items as $item) {
-            // Variante, o producto agregado (sin variantes) si así se vinculó.
-            $destino = $this->resolverEstado->destinoPara($item->skuDropi);
+            // Combos (5-dic-2026): la línea se guarda como la manda Dropi y se
+            //   parte en sus piezas mientras el pedido no se aliste.
+            $receta = DropiComboPieza::recetaDe($item->skuDropi);
+            $existente = DropiPedidoItem::withoutGlobalScope(DropiPedidoItem::SCOPE_SIN_LINEA_COMBO)
+                ->where('pedido_id', $pedido->id)->where('sku_dropi', $item->skuDropi)->whereNull('combo_de_id')->first();
+            $esCombo = $receta->isNotEmpty() || ($existente?->es_combo ?? false);
 
-            $registro = DropiPedidoItem::updateOrCreate(
-                ['pedido_id' => $pedido->id, 'sku_dropi' => $item->skuDropi],
-                array_filter([
-                    'variante_id' => $destino['variante_id'] ?? null,
-                    'producto_id' => $destino['producto_id'] ?? null,
-                    'cantidad' => $item->cantidad,
-                    'precio_proveedor_unit' => $item->precioProveedorUnit,
-                    'producto_nombre' => $item->productoNombre,
-                    'variacion' => $item->variacion,
-                ], fn ($v) => $v !== null),
-            );
+            // Variante, o producto agregado (sin variantes) si así se vinculó. La
+            //   línea de un combo no apunta a nada: lo hacen sus piezas.
+            $destino = $esCombo ? null : $this->resolverEstado->destinoPara($item->skuDropi);
 
-            if ($registro->wasRecentlyCreated || $registro->wasChanged()) {
+            $registro = $existente ?? new DropiPedidoItem(['pedido_id' => $pedido->id, 'sku_dropi' => $item->skuDropi]);
+            $registro->fill(array_filter([
+                'variante_id' => $destino['variante_id'] ?? null,
+                'producto_id' => $destino['producto_id'] ?? null,
+                'cantidad' => $item->cantidad,
+                'precio_proveedor_unit' => $item->precioProveedorUnit,
+                'producto_nombre' => $item->productoNombre,
+                'variacion' => $item->variacion,
+            ], fn ($v) => $v !== null));
+            $nuevo = ! $registro->exists;
+            $registro->save();
+            $cambioLinea = $nuevo || $registro->wasChanged();
+
+            if ($receta->isNotEmpty()) {
+                $registro->setRelation('pedido', $pedido);
+                $sinPiezas = ! $registro->es_combo
+                    || ! DropiPedidoItem::where('combo_de_id', $registro->id)->exists();
+                // Una línea nueva, una vieja que todavía no se partía, o la cantidad
+                //   o el precio cambiaron en Dropi: (re)armar sus piezas.
+                if (($sinPiezas || $cambioLinea) && ($nuevo || $this->partirCombo->puedePartir($registro))) {
+                    $this->partirCombo->partir($registro, $receta);
+                    $cambioLinea = true;
+                }
+            }
+
+            if ($cambioLinea) {
                 $cambio = true;
             }
         }
