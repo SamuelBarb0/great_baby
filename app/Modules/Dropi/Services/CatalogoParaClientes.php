@@ -48,7 +48,11 @@ class CatalogoParaClientes
     /** Lado mayor de la foto en el PDF y en el ZIP, en píxeles. */
     public const LADO_PDF = 500;
 
-    public const LADO_ZIP = 1600;
+    // 1200 px (6-dic-2026, antes 1600): un 30 % más liviano y se ve igual en WhatsApp.
+    public const LADO_ZIP = 1200;
+
+    /** Calidad JPG de las fotos del ZIP. */
+    public const CALIDAD_ZIP = 82;
 
     public function __construct(protected CatalogoDropi $catalogo) {}
 

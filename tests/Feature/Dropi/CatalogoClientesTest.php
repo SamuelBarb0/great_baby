@@ -139,15 +139,35 @@ it('arma el PDF y el ZIP con las fotos del CDN, y un producto cuya foto falla sa
     }
     sort($nombres);
     expect($nombres)->toBe(['volante-con-sonido-VOL899.jpg', 'volante-con-sonido-VOL900.jpg']);
-    // La grande se achica a 1600 px de lado mayor, en JPG.
+    // La grande se achica a 1200 px de lado mayor, en JPG (6-dic-2026, antes 1600).
     $s = getimagesizefromstring($zip->getFromName('volante-con-sonido-VOL899.jpg'));
-    expect([$s[0], $s[1], $s['mime']])->toBe([1600, 1067, 'image/jpeg']);
+    expect([$s[0], $s[1], $s['mime']])->toBe([1200, 800, 'image/jpeg']);
     $zip->close();
 
     // La segunda vez no vuelve a bajar las fotos.
     Http::fake(fn () => throw new RuntimeException('no debía llamar al CDN'));
     Http::preventStrayRequests();
     expect(app(CatalogoParaClientes::class)->armar()['con_foto'])->toBe(2);
+});
+
+it('la foto grande guardada antes a 1600 px se reduce a 1200 sin volver a bajarla de Dropi (6-dic-2026)', function () {
+    $ruta = 'colombia/products/2/v.png';
+    $clave = substr(sha1($ruta), 0, 16);
+    $disco = Storage::disk('local');
+    $img = imagecreatefromstring(ccPng(1600, 1067));
+    ob_start();
+    imagejpeg($img, null, 88);
+    $disco->put(\App\Modules\Dropi\Services\FotosDropi::DIR . "/{$clave}-zip.jpg", (string) ob_get_clean());
+    $disco->put(\App\Modules\Dropi\Services\FotosDropi::DIR . "/{$clave}-pdf.jpg", 'chica');
+    Http::fake(fn () => throw new RuntimeException('no debía llamar al CDN'));
+    Http::preventStrayRequests();
+
+    [, $grande] = app(\App\Modules\Dropi\Services\FotosDropi::class)->bajar($ruta);
+
+    $s = getimagesize($grande);
+    expect($grande)->toEndWith("{$clave}-zip-1200.jpg")
+        ->and([$s[0], $s[1], $s['mime']])->toBe([1200, 800, 'image/jpeg']);
+    $disco->assertMissing(\App\Modules\Dropi\Services\FotosDropi::DIR . "/{$clave}-zip.jpg");
 });
 
 it('el PDF muestra el precio sugerido y el rango de las variaciones', function () {

@@ -152,7 +152,19 @@ class FotosDropi
         $disco = Storage::disk('local');
         $clave = substr(sha1($ruta), 0, 16);
         $chica = self::DIR . "/{$clave}-pdf.jpg";
-        $grande = self::DIR . "/{$clave}-zip.jpg";
+        $grande = self::DIR . "/{$clave}-zip-" . CatalogoParaClientes::LADO_ZIP . '.jpg';
+
+        // La grande de antes (`-zip.jpg`, 1600 px hasta el 6-dic-2026) se reduce
+        // aquí mismo, sin volver a bajarla de Dropi, y se borra.
+        $vieja = self::DIR . "/{$clave}-zip.jpg";
+        if ($disco->exists($chica) && ! $disco->exists($grande) && $disco->exists($vieja)) {
+            $img = @imagecreatefromstring((string) $disco->get($vieja));
+            if ($img) {
+                $disco->put($grande, self::jpg($img, CatalogoParaClientes::LADO_ZIP, CatalogoParaClientes::CALIDAD_ZIP));
+                imagedestroy($img);
+                $disco->delete($vieja);
+            }
+        }
 
         if (! $disco->exists($chica) || ! $disco->exists($grande)) {
             $falla = "dropi:foto:falla:{$clave}";
@@ -169,7 +181,7 @@ class FotosDropi
             }
             $disco->makeDirectory(self::DIR);
             $disco->put($chica, self::jpg($img, CatalogoParaClientes::LADO_PDF, 80));
-            $disco->put($grande, self::jpg($img, CatalogoParaClientes::LADO_ZIP, 88));
+            $disco->put($grande, self::jpg($img, CatalogoParaClientes::LADO_ZIP, CatalogoParaClientes::CALIDAD_ZIP));
             imagedestroy($img);
         }
 
