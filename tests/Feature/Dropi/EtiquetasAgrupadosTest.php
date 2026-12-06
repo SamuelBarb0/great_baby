@@ -142,6 +142,21 @@ describe('el selector de etiquetas (bodega, 23-nov-2026)', function () {
             ->toBe(['BODY-1', 'BODY-1', 'BODY-1-ROS', 'BODY-1-ROS']);
     });
 
+    it('cada variante sale con su color escrito en el rollo (5-dic-2026: «no me sale el blanco ni el celeste»)', function () {
+        $talla = ProductoVariante::create(['producto_id' => $this->body->id, 'color_codigo' => 'BLA', 'color_nombre' => 'Blanco', 'talla' => '2', 'codigo_barras' => 'BODY-1-BLA-2']);
+        $this->actingAs($this->aracely)->get(route('catalogo.etiquetas.lote', [
+            'productos' => [$this->body->id], 'seleccion' => 1, 'original' => 1,
+            'variantes' => [$this->azul->id, $this->rosa->id, $talla->id], 'copias' => 1,
+        ]))->assertOk();
+
+        $e = $this->vistas['catalogo.pdf.etiquetas-dropi'];
+        expect(array_combine(array_column($e, 'codigo'), array_map(fn ($x) => $x['color'] ?? null, $e)))
+            ->toEqualCanonicalizing(['BODY-1' => null, 'BODY-1-AZU' => 'Azul', 'BODY-1-ROS' => 'Rosa', 'BODY-1-BLA-2' => 'Blanco · T2']);
+
+        $html = view('catalogo.pdf.etiquetas-dropi', ['rollo' => ['ancho' => 100, 'alto' => 25, 'columnas' => 3, 'etiqueta' => 32.49, 'separacion' => 0], 'area' => ['ancho' => 26, 'alto' => 20], 'etiquetas' => $e])->render();
+        expect(substr_count($html, 'class="color"'))->toBe(3)->and($html)->toContain('>Azul</div>')->toContain('>Rosa</div>');
+    });
+
     it('de un agrupado imprime sólo los colores marcados, en el rollo de la térmica', function () {
         $this->actingAs($this->aracely)->get(route('catalogo.etiquetas.lote', [
             'productos' => [$this->tetero->id], 'seleccion' => 1, 'colores' => ['rojo'],

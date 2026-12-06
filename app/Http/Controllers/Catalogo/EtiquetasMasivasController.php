@@ -261,11 +261,17 @@ class EtiquetasMasivasController extends Controller
         return $this->lote(array_values($etiquetas), 'etiquetas-dropi-' . $dropiId, soloBarras: true);
     }
 
-    /** @return array{nombre:?string, detalle:string, precio:float, codigo:string} */
+    /** @return array{nombre:?string, color:?string, detalle:string, precio:float, codigo:string} */
     private static function deVariante(ProductoVariante $v): array
     {
+        // En el rollo de la térmica sólo se escribe `color` (5-dic-2026, la señora
+        //   Lahida: «no me sale el color, ni el blanco ni el celeste»): la variante
+        //   lo lleva como el agrupado, con su diseño y su talla si los tiene.
+        $color = implode(' · ', array_filter([$v->color_nombre, $v->diseno_nombre, $v->talla ? 'T' . $v->talla : null], 'filled'));
+
         return [
             'nombre' => $v->producto?->nombre,
+            'color' => $color !== '' ? $color : null,
             'detalle' => trim(implode(' · ', array_filter([
                 $v->color_nombre ? '🎨 ' . $v->color_nombre : null,
                 $v->diseno_nombre,
