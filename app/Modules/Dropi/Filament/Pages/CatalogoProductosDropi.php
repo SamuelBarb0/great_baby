@@ -66,11 +66,13 @@ class CatalogoProductosDropi extends Page implements HasTable
     public function table(Table $table): Table
     {
         return $table
-            ->query(fn () => Producto::query()->with(['categoriaMaestra:id,nombre', 'imagenes']))
+            ->query(fn () => Producto::query()->with(['categoriaMaestra:id,nombre', 'imagenes', 'referenciasAlternas']))
             ->columns([
                 // La foto, de Dropi si el ERP no tiene una (3-dic-2026, FotosDropi).
                 \Filament\Tables\Columns\ViewColumn::make('foto')->label('')->view('dropi.columns.foto-producto'),
-                TextColumn::make('referencia')->label('Referencia')->searchable()->sortable()->weight('bold')->copyable(),
+                TextColumn::make('referencia')->label('Referencia')->searchable()->sortable()->weight('bold')->copyable()
+                    ->description(fn (Producto $record) => $record->referenciasAlternas->isNotEmpty()
+                        ? 'También: ' . $record->referenciasAlternas->pluck('referencia')->implode(', ') : null),
                 // También por el nombre que tiene en Dropi (27-nov-2026: en bodega buscaban
                 //   «abejita» y en el ERP se llama «ABEJA BAILARINA»). Debajo, ese nombre.
                 TextColumn::make('nombre')->label('Nombre')->limit(45)->tooltip(fn (Producto $record) => $record->nombre)
@@ -78,7 +80,8 @@ class CatalogoProductosDropi extends Page implements HasTable
                         ->where('nombre', 'like', "%{$search}%")
                         ->orWhereIn('id', self::idsPorNombreEnDropi($search))
                         ->orWhereIn('id', self::idsPorCatalogoDropi($search))
-                        ->orWhereIn('id', self::idsPorCodigo($search))))
+                        ->orWhereIn('id', self::idsPorCodigo($search))
+                        ->orWhereIn('id', self::idsPorOtraReferencia($search))))
                     ->description(fn (Producto $record) => $this->nombreEnDropi($record)),
                 TextColumn::make('categoriaMaestra.nombre')->label('Categoría')->badge()->toggleable(),
                 // 29-nov-2026 (Samuel): aquí sólo los precios que trae Dropi. El
@@ -102,6 +105,32 @@ class CatalogoProductosDropi extends Page implements HasTable
             ->recordActions([
                 // Escoger cuáles etiquetas y cuántas de cada una (reunión con la señora Lahida, 24-nov-2026).
                 \App\Modules\Dropi\Filament\Support\ImprimirEtiquetasAccion::make()->label('Etiquetas'),
+                // Otras referencias con que se conoce el producto (5-dic-2026: «como en el
+                //   sistema anterior», varias referencias para un mismo producto).
+                \Filament\Actions\Action::make('referencias')->label('Referencias')->icon('heroicon-o-tag')
+                    ->visible(fn () => Permisos::puede(auth()->user(), 'dropi_productos'))
+                    ->modalHeading(fn (Producto $record) => "Referencias de {$record->nombre}")
+                    ->modalDescription(fn (Producto $record) => "La principal es {$record->referencia}. Con cualquiera de estas también se encuentra el producto, se lee con la pistola al empacar y suma en el Excel de carga.")
+                    ->fillForm(fn (Producto $record) => ['referencias' => $record->referenciasAlternas()->orderBy('id')->get()
+                        ->map(fn ($r) => ['id' => $r->id, 'referencia' => $r->referencia, 'motivo' => $r->motivo])->all()])
+                    ->schema([
+                        \Filament\Forms\Components\Repeater::make('referencias')->label('Otras referencias')
+                            ->schema([
+                                \Filament\Forms\Components\Hidden::make('id'),
+                                \Filament\Forms\Components\TextInput::make('referencia')->label('Referencia')->required()->maxLength(100)->distinct()
+                                    ->rules([fn (Producto $record) => function (string $attribute, $value, \Closure $fail) use ($record) {
+                                        if ($error = self::errorOtraReferencia((string) $value, $record)) {
+                                            $fail($error);
+                                        }
+                                    }]),
+                                \Filament\Forms\Components\TextInput::make('motivo')->label('De dónde sale')->maxLength(200)->placeholder('Ej: la del sistema anterior, la del proveedor'),
+                            ])
+                            ->columns(2)->defaultItems(0)->addActionLabel('Agregar otra referencia'),
+                    ])
+                    ->action(function (Producto $record, array $data) {
+                        self::guardarOtrasReferencias($record, $data['referencias'] ?? [], auth()->id());
+                        \Filament\Notifications\Notification::make()->success()->title('Referencias guardadas')->send();
+                    }),
                 \Filament\Actions\Action::make('crearEnDropi')->label('Crear en Dropi')->icon('heroicon-o-arrow-up-tray')
                     ->visible(fn (Producto $record) => ! $record->dropi_sku && Permisos::puede(auth()->user(), 'dropi_productos'))
                     ->requiresConfirmation()
@@ -170,6 +199,57 @@ class CatalogoProductosDropi extends Page implements HasTable
         }
 
         return $ids->filter()->unique()->values()->all();
+    }
+
+    /** Por qué una referencia no puede ser otra referencia de este producto, o null si puede. */
+    public static function errorOtraReferencia(string $referencia, Producto $producto): ?string
+    {
+        $referencia = trim($referencia);
+        if ($referencia === '') {
+            return null;
+        }
+        if (mb_strtolower($referencia) === mb_strtolower((string) $producto->referencia)) {
+            return 'Esa ya es la referencia principal de este producto.';
+        }
+        $dueno = Producto::buscarPorReferencia($referencia);
+
+        return $dueno && $dueno->id !== $producto->id
+            ? "«{$referencia}» ya es del producto {$dueno->nombre} ({$dueno->referencia})."
+            : null;
+    }
+
+    /**
+     * Deja al producto con exactamente estas otras referencias: borra las que se
+     * quitaron, corrige las que cambiaron y crea las nuevas.
+     *
+     * @param  list<array{id?: int|string|null, referencia: string, motivo?: ?string}>  $filas
+     */
+    public static function guardarOtrasReferencias(Producto $producto, array $filas, ?int $userId): void
+    {
+        DB::transaction(function () use ($producto, $filas, $userId) {
+            $quedan = collect($filas)->pluck('id')->filter()->map(fn ($id) => (int) $id);
+            // Primero se borran: así una referencia puede pasar de una fila a otra.
+            $producto->referenciasAlternas()->whereNotIn('id', $quedan)->get()->each->delete();
+
+            foreach ($filas as $f) {
+                $datos = ['referencia' => trim((string) $f['referencia']), 'motivo' => ($f['motivo'] ?? null) ?: null];
+                $existente = ! empty($f['id']) ? $producto->referenciasAlternas()->whereKey((int) $f['id'])->first() : null;
+                $existente
+                    ? $existente->update($datos)
+                    : $producto->referenciasAlternas()->create($datos + ['creado_por' => $userId]);
+            }
+        });
+    }
+
+    /**
+     * Por las otras referencias del producto (5-dic-2026: «como en el sistema
+     * anterior», un producto con hasta 3 referencias; ver ProductoReferencia).
+     */
+    public static function idsPorOtraReferencia(string $search): \Illuminate\Database\Query\Builder
+    {
+        return \Illuminate\Support\Facades\DB::table('producto_referencias')
+            ->select('producto_id')
+            ->where('referencia', 'like', '%' . trim($search) . '%');
     }
 
     /**

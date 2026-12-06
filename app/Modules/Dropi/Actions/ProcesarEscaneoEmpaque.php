@@ -36,6 +36,9 @@ class ProcesarEscaneoEmpaque
 
         $variante = ProductoVariante::where('codigo_barras', $codigo)->first();
         $producto = $variante ? null : $agregado()->where('referencia', $codigo)->first();
+        // O por una de sus otras referencias (5-dic-2026, ver ProductoReferencia).
+        $producto ??= $variante ? null : $agregado()
+            ->whereHas('referenciasAlternas', fn ($q) => $q->where('referencia', $codigo))->first();
 
         if (! $variante && ! $producto && ($corto = CodigoCortoEtiqueta::leer($codigo))) {
             if ($corto['tipo'] === 'variante') {

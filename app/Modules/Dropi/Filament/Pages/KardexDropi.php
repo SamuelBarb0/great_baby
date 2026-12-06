@@ -124,7 +124,8 @@ class KardexDropi extends Page
                 ->orWhere('referencia', 'like', "%{$t}%")
                 ->orWhereIn('id', CatalogoProductosDropi::idsPorNombreEnDropi($t))
                 ->orWhereIn('id', CatalogoProductosDropi::idsPorCatalogoDropi($t))
-                ->orWhereIn('id', CatalogoProductosDropi::idsPorCodigo($t)))
+                ->orWhereIn('id', CatalogoProductosDropi::idsPorCodigo($t))
+                ->orWhereIn('id', CatalogoProductosDropi::idsPorOtraReferencia($t)))
             ->orderBy('nombre')
             ->limit(self::COINCIDENCIAS)
             ->get(['id', 'referencia', 'nombre']);

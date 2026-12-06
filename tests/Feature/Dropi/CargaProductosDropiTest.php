@@ -645,6 +645,20 @@ it('el ingreso al ERP usa el producto traído de Dropi aunque la referencia del 
         ->and($carga->fresh()->ingreso_erp['resultado'])->toMatchArray(['creados' => 0, 'actualizados' => 1]);
 });
 
+it('el ingreso al ERP reconoce la otra referencia del producto y no crea uno repetido (5-dic-2026)', function () {
+    \Illuminate\Support\Facades\Queue::fake();
+    $this->actingAs(dcGerente());
+    $erp = Producto::create(['referencia' => 'GB-777', 'nombre' => 'Patito Juan', 'desglose_stock' => false, 'precio_proveedor' => 0]);
+    $erp->agregarReferencia('8899-303', 'la del sistema anterior', null);
+
+    $carga = dcCargaConIngreso([['8899-303 PATITO JUAN', 3, 2000, null, 'NO HAY VARIABLE']]);
+    $this->post("/app/dropi/carga-productos/{$carga->id}/confirmar")->assertSessionHasNoErrors();
+
+    expect(Producto::where('referencia', '8899-303')->exists())->toBeFalse()
+        ->and((int) InventarioMovimiento::where('producto_id', $erp->id)->sum('cantidad'))->toBe(3)
+        ->and($carga->fresh()->ingreso_erp['resultado'])->toMatchArray(['creados' => 0, 'actualizados' => 1]);
+});
+
 /*
  * «Vincular con el ERP» en el otro sentido y el stock que sube al recibir
  * (reunión con la señora Lahida, 24-nov-2026: de 16 productos del SA383, 15 no

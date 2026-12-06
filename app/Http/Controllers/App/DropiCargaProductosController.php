@@ -694,7 +694,7 @@ class DropiCargaProductosController extends Controller implements HasMiddleware
                 if (empty($f['racks'])) {
                     continue;
                 }
-                $producto = \App\Modules\Dropi\Models\Producto::where('referencia', trim((string) $f['ref']))->first()
+                $producto = \App\Modules\Dropi\Models\Producto::buscarPorReferencia(trim((string) $f['ref']))
                     ?? (isset($dropiPorFila[$f['fila']]) ? \App\Modules\Dropi\Models\Producto::where('dropi_sku', (string) $dropiPorFila[$f['fila']])->first() : null);
                 $producto?->forceFill(['posicion_bodega' => mb_substr(implode(', ', array_keys($f['racks'])), 0, 60)])->save();
             }

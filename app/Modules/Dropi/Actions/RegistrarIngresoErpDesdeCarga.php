@@ -55,7 +55,8 @@ class RegistrarIngresoErpDesdeCarga
                     // dice DROP2606-41 y el producto, traído de Dropi, AND2606-41):
                     // si no casa exacta, se usa el producto de Dropi que encontró
                     // la vista previa para esa fila. Solo si no hay ninguno se crea.
-                    $producto = Producto::where('referencia', $ref)->first()
+                    // La referencia puede ser una de las otras del producto (5-dic-2026).
+                    $producto = Producto::buscarPorReferencia($ref)
                         ?? (isset($dropiPorFila[$f['fila']]) ? Producto::where('dropi_sku', (string) $dropiPorFila[$f['fila']])->first() : null);
                     if ($producto && $producto->desglose_stock) {
                         $r['omitidos']++;
