@@ -1,7 +1,7 @@
 <script setup>
 import { ref, reactive, computed } from 'vue';
 import { Head, Link, router } from '@inertiajs/vue3';
-import { ArrowLeft, CheckCircle, XCircle, Truck, ShoppingCart, AlertTriangle, Cloud, CloudOff, CloudCog, RefreshCw, Container } from 'lucide-vue-next';
+import { ArrowLeft, CheckCircle, XCircle, Truck, ShoppingCart, AlertTriangle, Cloud, CloudOff, CloudCog, RefreshCw, Container, Pencil } from 'lucide-vue-next';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import { useMoney } from '@/composables/useMoney';
 import { fechaCorta } from '@/composables/useFecha';
@@ -215,6 +215,9 @@ const reenviarRecepcion = (rec) => {
                     <button v-if="!paso && puede_aprobar && (orden.estado === 'borrador' || orden.estado === 'enviada')" @click="abrirAprobar" :disabled="procesando" class="btn-primary">
                         <CheckCircle class="h-4 w-4"/> Aprobar
                     </button>
+                    <Link v-if="puede_armar && orden.estado === 'borrador'" :href="`/app/compras/oc/${orden.id}/editar`" class="btn-ghost border border-amber-400 text-amber-700 dark:text-amber-400">
+                        <Pencil class="h-4 w-4"/> Editar
+                    </Link>
                     <button v-if="puede_armar && orden.estado === 'borrador' && orden.tipo !== 'importacion'" @click="cambiarIva" :disabled="procesando" class="btn-ghost border border-surface-300 dark:border-surface-700"
                         :title="orden.lleva_iva ? 'Todas las líneas quedan en 0 % de IVA' : 'Las líneas en 0 % pasan a 19 % de IVA'">
                         {{ orden.lleva_iva ? 'Quitar IVA' : 'Poner IVA (19 %)' }}

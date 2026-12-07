@@ -186,6 +186,9 @@ Route::middleware(['web', 'auth'])->prefix('app')->group(function () {
     Route::get('/compras/calculadora', [\App\Http\Controllers\App\ComprasGestionController::class, 'calculadora'])->name('app.compras.calculadora');
     Route::post('/compras/calculadora', [\App\Http\Controllers\App\ComprasGestionController::class, 'calcular'])->middleware('throttle:120,1')->name('app.compras.calcular');
     Route::get('/compras/oc/{orden}', [\App\Http\Controllers\App\ComprasGestionController::class, 'ocShow'])->name('app.compras.oc.show');
+    // Editar la orden mientras es borrador (7-dic-2026).
+    Route::get('/compras/oc/{orden}/editar', [\App\Http\Controllers\App\ComprasGestionController::class, 'ocEditar'])->name('app.compras.oc.editar');
+    Route::put('/compras/oc/{orden}', [\App\Http\Controllers\App\ComprasGestionController::class, 'ocActualizar'])->middleware('throttle:60,1')->name('app.compras.oc.actualizar');
     Route::post('/compras/oc/{orden}/aprobar', [\App\Http\Controllers\App\ComprasGestionController::class, 'ocAprobar'])->middleware('throttle:60,1')->name('app.compras.oc.aprobar');
     Route::post('/compras/oc/{orden}/iva', [\App\Http\Controllers\App\ComprasGestionController::class, 'ocIva'])->middleware('throttle:60,1')->name('app.compras.oc.iva');
     Route::post('/compras/oc/{orden}/anular', [\App\Http\Controllers\App\ComprasGestionController::class, 'ocAnular'])->middleware('throttle:20,1')->name('app.compras.oc.anular');

@@ -20,7 +20,10 @@ const props = defineProps({
     // Moneda → tasa de su última OC de importación (nunca la de otra moneda).
     tasasIniciales: { type: Object, default: () => ({}) },
     empresasDestino: { type: Array, default: () => [] },
+    // Al editar un borrador (7-dic-2026): la orden con sus líneas, para llenar la pantalla.
+    orden: { type: Object, default: null },
 });
+const editando = !!props.orden;
 
 const { money } = useMoney();
 
@@ -63,7 +66,13 @@ const form = reactive({
     parametros_preliquidacion: { ...props.parametrosIniciales },
     items: [],
 });
-form.items.push(lineaNueva());
+if (editando) {
+    const { id, numero, items, parametros_preliquidacion, ...encabezado } = props.orden;
+    Object.assign(form, encabezado);
+    if (parametros_preliquidacion) form.parametros_preliquidacion = { ...form.parametros_preliquidacion, ...parametros_preliquidacion };
+    form.items = items.map(i => ({ ...lineaNueva(), ...i, color_nombre: i.color_nombre ?? '' }));
+}
+if (!form.items.length) form.items.push(lineaNueva());
 const procesando = ref(false);
 
 /*
@@ -244,9 +253,9 @@ const buscarProducto = async () => {
 };
 
 const agregarProducto = (p) => {
-    // Un producto que se vende por color no se compra «todo»: se elige el color
-    // (7-dic-2026: sin eso la mercancía entra como stock que el vendedor no ve).
-    if (!p.variante_id && p.desglose) return;
+    // Un producto que se vende por color no se compra «todo»: se reparte por
+    // color (7-dic-2026: sin eso la mercancía entra como stock que el vendedor no ve).
+    if (!p.variante_id && p.desglose) { abrirColores(p); return; }
     // Los colores del producto, para poder elegirlo o cambiarlo en la línea.
     const padre = p.variante_id ? sugerencias.value.find(s => s.id === p.id && !s.variante_id) : p;
     // Si la primera línea está vacía la reusamos, para no dejar una fila muerta.
@@ -267,6 +276,46 @@ const agregarProducto = (p) => {
     else form.items.push(linea);
     busquedaProducto.value = '';
     sugerencias.value = [];
+};
+
+/*
+ * Cantidades por color de una vez (compras, 7-dic-2026: «azul 2, negro 1,
+ * rojo 1» sin armar línea por línea). Al tocar un producto con colores se abre
+ * el panel con cada color y su cantidad; «Agregar» crea una línea por cada
+ * color con cantidad, todas al mismo precio.
+ */
+const panelColores = ref(null);
+const abrirColores = (p) => {
+    panelColores.value = {
+        padre: p,
+        precio: 0,
+        filas: (p.variantes || []).map(v => ({ id: v.id, nombre: v.nombre, cantidad: null })),
+    };
+    busquedaProducto.value = '';
+    sugerencias.value = [];
+};
+const unidadesPanel = computed(() => (panelColores.value?.filas || []).reduce((s, f) => s + (Number(f.cantidad) || 0), 0));
+const agregarColores = () => {
+    const pc = panelColores.value;
+    if (!pc) return;
+    const base = `${pc.padre.referencia} · ${pc.padre.nombre}`;
+    pc.filas.filter(f => Number(f.cantidad) > 0).forEach(f => {
+        const linea = {
+            ...lineaNueva(),
+            producto_id: pc.padre.id,
+            variante_id: f.id,
+            cantidad: Number(f.cantidad),
+            precio_unit: Number(pc.precio) || 0,
+            descripcion: `${base} · ${f.nombre}`,
+            opciones_variante: pc.padre.variantes || [],
+            exige_variante: true,
+            nombre_base: base,
+        };
+        const vacia = form.items.findIndex(i => !(i.descripcion || '').trim());
+        if (vacia >= 0) form.items.splice(vacia, 1, linea);
+        else form.items.push(linea);
+    });
+    panelColores.value = null;
 };
 
 /** Al cambiar el color en la línea, la descripción dice cuál va. */
@@ -313,7 +362,10 @@ const guardar = () => {
     if (!esImportacion.value) delete payload.parametros_preliquidacion;
     // La importación trae su IVA aparte (aduana): el interruptor no la toca.
     if (esImportacion.value) payload.lleva_iva = true;
-    router.post('/app/compras/oc', payload, {
+    const enviar = editando
+        ? (p, o) => router.put(`/app/compras/oc/${props.orden.id}`, p, o)
+        : (p, o) => router.post('/app/compras/oc', p, o);
+    enviar(payload, {
         onError: () => { procesando.value = false; },
         onSuccess: () => { procesando.value = false; },
     });
@@ -321,13 +373,13 @@ const guardar = () => {
 </script>
 
 <template>
-    <Head title="Nueva orden de compra"/>
+    <Head :title="editando ? `Editar ${orden.numero}` : 'Nueva orden de compra'"/>
     <AppLayout>
         <div class="max-w-5xl mx-auto space-y-4">
             <div class="flex items-center justify-between flex-wrap gap-2">
                 <h1 class="text-2xl font-bold flex items-center gap-2">
                     <ShoppingCart class="h-6 w-6 text-brand-600"/>
-                    Nueva orden de compra
+                    {{ editando ? `Editar ${orden.numero} (borrador)` : 'Nueva orden de compra' }}
                 </h1>
                 <div class="flex items-center gap-2">
                     <Link href="/app/compras/calculadora" class="btn-ghost text-sm"><Calculator class="h-4 w-4"/> Calculadora</Link>
@@ -494,10 +546,10 @@ const guardar = () => {
                         <li v-for="p in sugerencias" :key="`${p.id}-${p.variante_id ?? 'all'}`"
                             @click="agregarProducto(p)"
                             :class="['py-2 text-sm', p.variante_id ? 'pl-7 pr-3' : 'px-3',
-                                     !p.variante_id && p.desglose ? 'text-surface-500 cursor-default bg-surface-50 dark:bg-surface-800/40' : 'hover:bg-brand-50 dark:hover:bg-brand-950/30 cursor-pointer']">
+                                     !p.variante_id && p.desglose ? 'font-semibold bg-amber-50 dark:bg-amber-950/20 hover:bg-amber-100 cursor-pointer' : 'hover:bg-brand-50 dark:hover:bg-brand-950/30 cursor-pointer']">
                             <span class="font-mono text-xs">{{ p.referencia }}</span> · {{ p.nombre }}
                             <span v-if="!p.variante_id && p.desglose"
-                                  class="ml-1 text-[10px] font-semibold text-amber-700">· elige un color ↓</span>
+                                  class="ml-1 text-[10px] font-semibold text-amber-700">· toca aquí para poner cantidades por color, o elige uno ↓</span>
                             <span v-else-if="!p.variante_id && p.variantes?.length"
                                   class="ml-1 text-[10px] text-surface-500">· todas las presentaciones</span>
                         </li>
@@ -506,6 +558,29 @@ const guardar = () => {
                         Lo que agregues así queda enlazado al catálogo y suma existencias cuando bodega reciba.
                         Para fletes o servicios, escribí la línea a mano en la tabla.
                     </p>
+                </div>
+
+                <div v-if="panelColores" class="mb-3 p-3 rounded border border-amber-300 bg-amber-50/60 dark:bg-amber-950/20">
+                    <div class="flex items-center justify-between flex-wrap gap-2 mb-2">
+                        <p class="text-sm font-semibold">
+                            Cantidades por color · <span class="font-mono text-xs">{{ panelColores.padre.referencia }}</span> {{ panelColores.padre.nombre }}
+                        </p>
+                        <label class="text-xs flex items-center gap-1">Precio c/u
+                            <input type="number" step="0.01" min="0" v-model.number="panelColores.precio" class="input w-28 text-right text-sm"/>
+                        </label>
+                    </div>
+                    <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+                        <label v-for="f in panelColores.filas" :key="f.id" class="flex items-center justify-between gap-2 text-sm bg-white dark:bg-surface-900 rounded border px-2 py-1">
+                            <span class="truncate">{{ f.nombre }}</span>
+                            <input type="number" step="1" min="0" v-model.number="f.cantidad" placeholder="0"
+                                   class="input w-16 text-right text-sm" :aria-label="`Cantidad ${f.nombre}`"/>
+                        </label>
+                    </div>
+                    <div class="flex items-center justify-end gap-2 mt-3">
+                        <span class="text-xs text-surface-500 mr-auto">{{ unidadesPanel }} unidades en {{ panelColores.filas.filter(f => Number(f.cantidad) > 0).length }} colores</span>
+                        <button type="button" @click="panelColores = null" class="btn-secondary text-sm">Cancelar</button>
+                        <button type="button" @click="agregarColores" :disabled="!unidadesPanel" class="btn-primary text-sm disabled:opacity-50">Agregar al pedido</button>
+                    </div>
                 </div>
 
                 <div class="overflow-x-auto">
@@ -653,7 +728,7 @@ const guardar = () => {
                 <div class="flex gap-2">
                 <Link href="/app/compras" class="btn-ghost">Cancelar</Link>
                 <button @click="guardar" :disabled="procesando || !puedeGuardar" class="btn-primary disabled:opacity-50">
-                    <Save class="h-4 w-4"/> {{ procesando ? 'Creando…' : 'Crear OC' }}
+                    <Save class="h-4 w-4"/> {{ procesando ? (editando ? 'Guardando…' : 'Creando…') : (editando ? 'Guardar cambios' : 'Crear OC') }}
                 </button>
                 </div>
             </div>

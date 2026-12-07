@@ -4,7 +4,7 @@ import { Head, Link, router } from '@inertiajs/vue3';
 import { useDebounceFn } from '@vueuse/core';
 import {
     ShoppingCart, Ship, Package, DollarSign, Plus, Globe,
-    Eye, Copy, Ban, Truck, Cloud, RefreshCw, Search, Download,
+    Eye, Copy, Ban, Truck, Cloud, RefreshCw, Search, Download, Pencil,
 } from 'lucide-vue-next';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import KpiCard from '@/Components/KpiCard.vue';
@@ -340,6 +340,9 @@ const iconoSiigo = (color) => ({
                                     <button v-if="o.puede_recibir" @click="router.get(`/app/compras/recepcion/nueva?oc=${o.id}`)" class="text-emerald-600 hover:text-emerald-700 p-1" title="Recibir mercancía">
                                         <Truck class="h-4 w-4"/>
                                     </button>
+                                    <Link v-if="o.estado === 'borrador'" :href="`/app/compras/oc/${o.id}/editar`" class="text-amber-600 hover:text-amber-700 p-1 inline-block" title="Editar borrador">
+                                        <Pencil class="h-4 w-4"/>
+                                    </Link>
                                     <button v-if="o.puede_duplicar" @click="duplicar(o)" :disabled="duplicando === o.id" class="text-blue-600 hover:text-blue-700 p-1" :class="duplicando === o.id ? 'opacity-50 cursor-wait' : ''" title="Duplicar">
                                         <Copy class="h-4 w-4"/>
                                     </button>

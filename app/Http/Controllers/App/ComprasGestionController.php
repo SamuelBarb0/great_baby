@@ -4,6 +4,7 @@ namespace App\Http\Controllers\App;
 
 use App\Http\Controllers\Controller;
 use App\Modules\Compras\Actions\CrearOrdenCompra;
+use App\Modules\Compras\Actions\ActualizarOrdenCompra;
 use App\Modules\Compras\Actions\AprobarOrdenCompra;
 use App\Modules\Compras\Actions\RecibirMercancia;
 use App\Modules\Compras\Actions\LiquidarImportacion;
@@ -211,7 +212,101 @@ class ComprasGestionController extends Controller implements HasMiddleware
         abort_unless(request()->user()?->puedeArmarOrdenes(), 403,
             'Las ordenes de compra las arma Compras, bodega o contabilidad.');
 
-        return Inertia::render('Compras/OC/Nueva', [
+        return Inertia::render('Compras/OC/Nueva', $this->datosFormularioOc());
+    }
+
+    /**
+     * Editar un borrador (7-dic-2026): la misma pantalla de «Nueva orden»,
+     * llena con lo que ya tiene. Aprobada ya no se edita.
+     */
+    public function ocEditar(Request $r, int $orden)
+    {
+        abort_unless($r->user()?->puedeArmarOrdenes(), 403,
+            'Las ordenes de compra las arma Compras, bodega o contabilidad.');
+        $o = OrdenCompra::with(['items.variante', 'items.producto'])->findOrFail($orden);
+        if ($o->estado !== EstadoOrdenCompra::Borrador) {
+            return redirect()->route('app.compras.oc.show', $o->id)
+                ->with('error', "La OC {$o->numero} ya no es borrador: sólo se editan los borradores.");
+        }
+
+        // Los colores de cada producto, como los trae la búsqueda, para que la
+        //   línea muestre su selector y se pueda cambiar el color.
+        $variantes = \App\Modules\Dropi\Models\ProductoVariante::query()
+            ->whereIn('producto_id', $o->items->pluck('producto_id')->filter()->unique())
+            ->orderBy('id')->get()->groupBy('producto_id');
+
+        $datos = $this->datosFormularioOc();
+        $datos['orden'] = [
+            'id' => $o->id,
+            'numero' => $o->numero,
+            'proveedor_id' => $o->proveedor_id,
+            'bodega_id' => $o->bodega_id,
+            'tipo' => $o->tipo,
+            'modelo_compra' => $o->modelo_compra ?: PreliquidarOrden::TRADING,
+            'moneda' => $o->moneda,
+            'tasa_cambio' => (float) $o->tasa_cambio,
+            'fecha_esperada' => $o->fecha_esperada?->format('Y-m-d'),
+            'observaciones' => $o->observaciones ?? '',
+            // Sin IVA cuando todas sus líneas de producto van en 0 % (así la guarda CrearOrdenCompra).
+            'lleva_iva' => $o->tipo === 'importacion' || $o->items->contains(fn ($i) => (float) $i->iva_pct > 0),
+            'parametros_preliquidacion' => $o->parametros_preliquidacion,
+            'items' => $o->items->sortBy('id')->values()->map(function ($i) use ($variantes) {
+                $suyas = $i->producto_id ? ($variantes[$i->producto_id] ?? collect()) : collect();
+                $base = $i->producto ? "{$i->producto->referencia} · {$i->producto->nombre}" : $i->descripcion;
+
+                return [
+                    'producto_id' => $i->producto_id,
+                    'variante_id' => $i->variante_id,
+                    'descripcion' => $i->descripcion,
+                    'cantidad' => (float) $i->cantidad,
+                    'precio_unit' => (float) $i->precio_unit,
+                    'iva_pct' => (float) $i->iva_pct,
+                    'descuento_pct' => (float) $i->descuento_pct,
+                    'cajas' => $i->cajas,
+                    'unidades_por_caja' => $i->unidades_por_caja,
+                    'caja_largo_cm' => $i->caja_largo_cm,
+                    'caja_ancho_cm' => $i->caja_ancho_cm,
+                    'caja_alto_cm' => $i->caja_alto_cm,
+                    'cbm_caja' => $i->cbm_caja,
+                    'peso_caja_kg' => $i->peso_caja_kg,
+                    'empresa_destino_id' => $i->empresa_destino_id,
+                    'tipo_linea' => $i->tipo_linea ?: 'producto',
+                    'color_nombre' => $i->color_nombre ?? '',
+                    'opciones_variante' => $suyas->map(fn ($v) => [
+                        'id' => $v->id,
+                        'nombre' => trim(($v->color_nombre ?? '').' '.($v->talla ?? '')),
+                    ])->values()->all(),
+                    'exige_variante' => (bool) $i->producto?->desglose_stock && $suyas->isNotEmpty(),
+                    'nombre_base' => $base,
+                ];
+            })->all(),
+        ];
+
+        return Inertia::render('Compras/OC/Nueva', $datos);
+    }
+
+    public function ocActualizar(Request $r, int $orden): RedirectResponse
+    {
+        abort_unless($r->user()?->puedeArmarOrdenes(), 403,
+            'Las ordenes de compra las arma Compras, bodega o contabilidad.');
+        $o = OrdenCompra::findOrFail($orden);
+        $data = $r->validate(self::reglasOc());
+        if ($data['tipo'] === 'importacion' && isset($data['parametros_preliquidacion'])) {
+            validator($data['parametros_preliquidacion'], self::reglasParametros())->validate();
+        }
+        try {
+            ActualizarOrdenCompra::run($o, $data);
+        } catch (\RuntimeException $e) {
+            return back()->with('error', $e->getMessage());
+        }
+
+        return redirect()->route('app.compras.oc.show', $o->id)->with('success', "OC {$o->numero} actualizada.");
+    }
+
+    /** Lo que necesita la pantalla de la orden, nueva o editada. */
+    private function datosFormularioOc(): array
+    {
+        return [
             // COMP-B10 · incluir numero_documento para búsqueda por NIT en el autocomplete.
             'proveedores' => \App\Models\Contacto::delErp()->where('es_proveedor', true)->where('activo', true)
                 ->orderBy('nombre_completo')->limit(500)->get(['id', 'nombre_completo', 'razon_social', 'numero_documento'])
@@ -246,7 +341,7 @@ class ComprasGestionController extends Controller implements HasMiddleware
             ],
             'tasasIniciales' => PreliquidarOrden::tasasIniciales(),
             'empresasDestino' => self::empresasDestino(),
-        ]);
+        ];
     }
 
     /** Sólo las dos de la reunión del 21-oct: Great Baby y E-commerce. */
@@ -396,7 +491,18 @@ class ComprasGestionController extends Controller implements HasMiddleware
         abort_unless($r->user()?->puedeArmarOrdenes(), 403,
             'Las ordenes de compra las arma Compras, bodega o contabilidad.');
 
-        $data = $r->validate([
+        $data = $r->validate(self::reglasOc());
+        if ($data['tipo'] === 'importacion' && isset($data['parametros_preliquidacion'])) {
+            validator($data['parametros_preliquidacion'], self::reglasParametros())->validate();
+        }
+        $oc = CrearOrdenCompra::run($data);
+        return redirect()->route('app.compras.oc.show', $oc->id)->with('success', "OC {$oc->numero} creada.");
+    }
+
+    /** Reglas de la orden, al crearla y al editar el borrador. */
+    private static function reglasOc(): array
+    {
+        return [
             'proveedor_id' => ['required', 'integer', 'exists:contactos,id'],
             // Re-audit M2 UX-A4 · bodega ahora obligatoria al crear (antes silenciosa).
             'bodega_id' => ['required', 'integer', 'exists:inventario_ubicaciones,id'],
@@ -430,12 +536,7 @@ class ComprasGestionController extends Controller implements HasMiddleware
             'items.*.tipo_linea' => ['nullable', 'string', 'in:producto,componente'],
             'items.*.color_nombre' => ['nullable', 'string', 'max:60'],
             'parametros_preliquidacion' => ['nullable', 'array'],
-        ]);
-        if ($data['tipo'] === 'importacion' && isset($data['parametros_preliquidacion'])) {
-            validator($data['parametros_preliquidacion'], self::reglasParametros())->validate();
-        }
-        $oc = CrearOrdenCompra::run($data);
-        return redirect()->route('app.compras.oc.show', $oc->id)->with('success', "OC {$oc->numero} creada.");
+        ];
     }
 
     public function ocAprobar(Request $r, int $orden): RedirectResponse

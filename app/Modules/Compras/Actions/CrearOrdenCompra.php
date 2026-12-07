@@ -52,32 +52,7 @@ class CrearOrdenCompra
                     : null,
             ]);
 
-            foreach ($data['items'] as $it) {
-                // Un componente no tiene producto propio: así no sube al inventario.
-                $esComponente = ($it['tipo_linea'] ?? null) === OrdenCompraItem::TIPO_COMPONENTE;
-                OrdenCompraItem::create([
-                    'orden_id' => $orden->id,
-                    'producto_id' => $esComponente ? null : ($it['producto_id'] ?? null),
-                    'variante_id' => $esComponente ? null : ($it['variante_id'] ?? null),
-                    'tipo_linea' => $esComponente ? OrdenCompraItem::TIPO_COMPONENTE : OrdenCompraItem::TIPO_PRODUCTO,
-                    'color_nombre' => $esComponente ? null : (trim((string) ($it['color_nombre'] ?? '')) ?: null),
-                    'descripcion' => $it['descripcion'],
-                    'cantidad' => $it['cantidad'],
-                    'precio_unit' => $it['precio_unit'],
-                    'descuento_pct' => $it['descuento_pct'] ?? 0,
-                    'iva_pct' => ($data['lleva_iva'] ?? true) ? ($it['iva_pct'] ?? 19) : 0,
-                    'cajas' => $it['cajas'] ?? null,
-                    'unidades_por_caja' => $it['unidades_por_caja'] ?? null,
-                    'caja_largo_cm' => $it['caja_largo_cm'] ?? null,
-                    'caja_ancho_cm' => $it['caja_ancho_cm'] ?? null,
-                    'caja_alto_cm' => $it['caja_alto_cm'] ?? null,
-                    'cbm_caja' => $it['cbm_caja'] ?? null,
-                    'peso_caja_kg' => $it['peso_caja_kg'] ?? null,
-                    'empresa_destino_id' => $it['empresa_destino_id'] ?? null,
-                ]);
-            }
-
-            $this->ligarComponentes($orden);
+            self::crearLineas($orden, $data);
 
             RecalcularTotalesOC::make()->handle($orden);
 
@@ -85,7 +60,37 @@ class CrearOrdenCompra
         });
     }
 
-    /** Cada componente pertenece a la primera línea normal con su misma referencia. */
+    /** Las líneas de la orden; también las usa ActualizarOrdenCompra al editar un borrador. */
+    public static function crearLineas(OrdenCompra $orden, array $data): void
+    {
+        foreach ($data['items'] as $it) {
+            // Un componente no tiene producto propio: así no sube al inventario.
+            $esComponente = ($it['tipo_linea'] ?? null) === OrdenCompraItem::TIPO_COMPONENTE;
+            OrdenCompraItem::create([
+                'orden_id' => $orden->id,
+                'producto_id' => $esComponente ? null : ($it['producto_id'] ?? null),
+                'variante_id' => $esComponente ? null : ($it['variante_id'] ?? null),
+                'tipo_linea' => $esComponente ? OrdenCompraItem::TIPO_COMPONENTE : OrdenCompraItem::TIPO_PRODUCTO,
+                'color_nombre' => $esComponente ? null : (trim((string) ($it['color_nombre'] ?? '')) ?: null),
+                'descripcion' => $it['descripcion'],
+                'cantidad' => $it['cantidad'],
+                'precio_unit' => $it['precio_unit'],
+                'descuento_pct' => $it['descuento_pct'] ?? 0,
+                'iva_pct' => ($data['lleva_iva'] ?? true) ? ($it['iva_pct'] ?? 19) : 0,
+                'cajas' => $it['cajas'] ?? null,
+                'unidades_por_caja' => $it['unidades_por_caja'] ?? null,
+                'caja_largo_cm' => $it['caja_largo_cm'] ?? null,
+                'caja_ancho_cm' => $it['caja_ancho_cm'] ?? null,
+                'caja_alto_cm' => $it['caja_alto_cm'] ?? null,
+                'cbm_caja' => $it['cbm_caja'] ?? null,
+                'peso_caja_kg' => $it['peso_caja_kg'] ?? null,
+                'empresa_destino_id' => $it['empresa_destino_id'] ?? null,
+            ]);
+        }
+
+        (new self)->ligarComponentes($orden);
+    }
+
     private function ligarComponentes(OrdenCompra $orden): void
     {
         $items = $orden->items()->orderBy('id')->get();

@@ -177,3 +177,30 @@ it('recibir de a poco suma dos veces y respeta el tope de la OC', function () {
 
     expect(saldoDe($this->producto))->toBe(20);
 });
+
+it('un borrador se edita (líneas y totales) y una OC aprobada ya no', function () {
+    // 7-dic-2026: «pon un botón de editar en los borradores».
+    $oc = crearOC($this, [
+        'producto_id' => $this->producto->id,
+        'descripcion' => 'GB-COMPRA', 'cantidad' => 10, 'precio_unit' => 12000, 'iva_pct' => 0,
+    ]);
+    $this->actingAs($this->aracely)->get("/app/compras/oc/{$oc}/editar")->assertOk()
+        ->assertInertia(fn ($p) => $p->component('Compras/OC/Nueva')->where('orden.items.0.cantidad', 10));
+
+    $datos = [
+        'proveedor_id' => $this->proveedor->id, 'bodega_id' => $this->bodega->id,
+        'tipo' => 'nacional', 'moneda' => 'COP', 'tasa_cambio' => 1, 'lleva_iva' => false,
+        'items' => [
+            ['producto_id' => $this->producto->id, 'descripcion' => 'GB-COMPRA', 'cantidad' => 4, 'precio_unit' => 10000],
+            ['descripcion' => 'Flete', 'cantidad' => 1, 'precio_unit' => 5000],
+        ],
+    ];
+    $this->actingAs($this->aracely)->put("/app/compras/oc/{$oc}", $datos)->assertRedirect("/app/compras/oc/{$oc}");
+
+    expect(DB::table('compra_orden_items')->where('orden_id', $oc)->count())->toBe(2)
+        ->and((float) DB::table('compras_ordenes')->where('id', $oc)->value('total'))->toEqual(45000.0);
+
+    $this->actingAs($this->aracely)->post("/app/compras/oc/{$oc}/aprobar")->assertRedirect();
+    $this->actingAs($this->aracely)->put("/app/compras/oc/{$oc}", $datos)->assertSessionHas('error');
+    $this->actingAs($this->aracely)->get("/app/compras/oc/{$oc}/editar")->assertRedirect("/app/compras/oc/{$oc}");
+});
