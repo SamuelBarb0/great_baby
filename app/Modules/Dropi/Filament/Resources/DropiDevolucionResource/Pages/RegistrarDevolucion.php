@@ -84,7 +84,12 @@ class RegistrarDevolucion extends Page
             ->first();
 
         if (! $pedido) {
-            $this->rechazar("Guía {$codigo} no encontrada.");
+            // El rótulo de devolución de Interrapidísimo trae dos códigos (7-dic-2026):
+            //   arriba su «Guía de devolución» (3000…, 13 dígitos), que Dropi no
+            //   conoce, y abajo la «Guía del envío devuelto», que es la del pedido.
+            $this->rechazar(preg_match('/^3000\d{9}$/', $codigo)
+                ? "{$codigo} es la GUÍA DE DEVOLUCIÓN de Interrapidísimo. Escanea el código de abajo: GUÍA DEL ENVÍO DEVUELTO (empieza por 2400…)."
+                : "Guía {$codigo} no encontrada.");
 
             return;
         }

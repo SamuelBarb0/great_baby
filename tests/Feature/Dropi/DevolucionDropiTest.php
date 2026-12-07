@@ -278,6 +278,10 @@ it('en /admin avisa la guía que no existe, la que no salió y la que ya se reci
     devPantalla()
         ->set('guia', 'NO-EXISTE')->call('buscarGuia')
         ->assertSet('pedido', null)->assertSet('aviso', 'Guía NO-EXISTE no encontrada.')->assertSet('guia', '')
+        // La guía de devolución de Inter (arriba en su rótulo): dice cuál escanear.
+        ->set('guia', '3000231343352')->call('buscarGuia')
+        ->assertSet('pedido', null)->assertSet('guia', '')
+        ->assertSee('es la GUÍA DE DEVOLUCIÓN de Interrapidísimo')->assertSee('GUÍA DEL ENVÍO DEVUELTO')
         ->set('guia', 'D-12')->call('buscarGuia')
         ->assertSet('pedido', null)->assertSee('no ha salido de bodega')
         ->set('guia', 'D-13')->call('buscarGuia')
