@@ -66,6 +66,8 @@ it('cotización → pedido → factura: sale del inventario con su costo y con l
     $f = FacturaVenta::findOrFail($v->factura_venta_id);
     expect($v->estado)->toBe(VentaDirecta::FACTURADA)
         ->and($f->linea_negocio)->toBe(LineaNegocio::Dropi)
+        // Consecutivo de Dropi, no el de Great Baby (FV-…).
+        ->and($f->numero)->toStartWith('DRP-')
         ->and($f->destino_fiscal)->toBe(DestinoFiscal::Interno)
         ->and((float) $f->total)->toBe(40000.0)
         ->and(vdSaldo($this->producto->id))->toBe(8);

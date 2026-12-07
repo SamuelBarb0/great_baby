@@ -150,7 +150,7 @@ class CrearFacturaManual
             $montoFiscal, $calculo, $datos, $viajaASiigo, $userId
         ) {
             $factura = FacturaVenta::create([
-                'numero' => $this->siguienteNumero(),
+                'numero' => $this->siguienteNumero($linea),
                 'contacto_id' => $contacto->id,
                 'fecha_emision' => $emision,
                 'fecha_vencimiento' => $vencimiento,
@@ -314,9 +314,19 @@ class CrearFacturaManual
         return array_values(array_unique($avisos));
     }
 
-    /** El consecutivo DIAN, con el mismo prefijo que usa la facturación B2B. */
-    private function siguienteNumero(): string
+    /**
+     * El consecutivo DIAN, con el mismo prefijo que usa la facturación B2B.
+     *
+     * La línea Dropi es Great Baby con otra resolución (Samuel, 7-dic-2026):
+     * numera con el consecutivo aparte de Dropi, como los pedidos de Dropi, y
+     * no gasta el rango de Great Baby (las ventas directas salían FV-…).
+     */
+    private function siguienteNumero(LineaNegocio $linea): string
     {
+        if ($linea === LineaNegocio::Dropi) {
+            return \App\Modules\Cartera\Support\NumeroFactura::dropi();
+        }
+
         $prefijo = (setting('empresa.prefijo_dian') ?: 'FV').'-'.now('America/Bogota')->format('ymd').'-';
         $rangoHasta = (int) setting('empresa.rango_hasta', 0) ?: null;
 
