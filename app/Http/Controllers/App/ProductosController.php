@@ -1034,12 +1034,19 @@ class ProductosController extends Controller implements HasMiddleware
          */
         $hoy = now('America/Bogota')->toDateString();
 
+        $conVariantes = $r->boolean('variantes');
         $productos = Producto::where('activo', true)
-            ->where(function ($qq) use ($q) {
+            ->where(function ($qq) use ($q, $conVariantes) {
                 $qq->where('referencia', 'like', '%'.$q.'%')->orWhere('nombre', 'like', '%'.$q.'%');
+                // La orden de compra también encuentra por las otras referencias
+                //   del producto (7-dic-2026: XT-501 es la referencia de compra de
+                //   la bicicleta cuyos colores están en la ficha DROPI-1969273).
+                if ($conVariantes) {
+                    $qq->orWhereHas('referenciasAlternas', fn ($w) => $w->where('referencia', 'like', '%'.$q.'%'));
+                }
             })
             ->limit(15)
-            ->get(['id', 'referencia', 'nombre', 'siigo_id', 'impuesto_id']);
+            ->get(['id', 'referencia', 'nombre', 'siigo_id', 'impuesto_id', 'desglose_stock']);
 
         $precios = $productos->isEmpty() ? collect() : \Illuminate\Support\Facades\DB::table('precios_producto as pp')
             ->join('listas_precios as lp', 'lp.id', '=', 'pp.lista_id')
@@ -1094,29 +1101,40 @@ class ProductosController extends Controller implements HasMiddleware
          * par (producto_id, variante_id) que `RegistrarRecepcion` necesita para
          * mover el kardex donde el motor de stock sí va a contarlo.
          */
-        if ($r->boolean('variantes') && $productos->isNotEmpty()) {
+        if ($conVariantes && $productos->isNotEmpty()) {
             $variantes = \App\Modules\Dropi\Models\ProductoVariante::query()
                 ->whereIn('producto_id', $productos->pluck('id'))
                 ->orderBy('producto_id')->orderBy('id')
-                ->limit(60)
-                ->get();
+                ->limit(300)
+                ->get()
+                ->groupBy('producto_id');
 
             $porId = $productos->keyBy('id');
 
-            $filas = $filas->concat($variantes->map(function ($v) use ($porId, $precios, $ivas, $veElPrecio) {
-                $p = $porId[$v->producto_id] ?? null;
-                $detalle = trim(($v->color_nombre ?? '').' '.($v->talla ?? ''));
+            // Cada producto con sus presentaciones justo debajo (7-dic-2026: iban
+            //   todas al final de la lista y no se veían). El padre dice si se
+            //   vende por color (`desglose`) y trae la lista para elegirla en la
+            //   línea; comprar el padre de uno así deja stock que nadie ve.
+            $filas = $filas->flatMap(function (array $fila) use ($variantes, $porId) {
+                $p = $porId[$fila['id']];
+                $suyas = ($variantes[$p->id] ?? collect())->map(function ($v) use ($p, $fila) {
+                    $detalle = trim(($v->color_nombre ?? '').' '.($v->talla ?? ''));
 
-                return [
-                    'id' => $v->producto_id,
-                    'variante_id' => $v->id,
-                    'referencia' => $v->codigo_barras ?: $p?->referencia,
-                    'nombre' => trim(($p?->nombre ?? '').($detalle !== '' ? ' · '.$detalle : '')),
-                    'precio' => $veElPrecio && isset($precios[$v->producto_id]) ? (float) $precios[$v->producto_id] : null,
-                    'iva_pct' => isset($ivas[$p?->impuesto_id]) ? (float) $ivas[$p?->impuesto_id] : null,
-                    'en_siigo' => (bool) $p?->siigo_id,
+                    return [
+                        'variante_id' => $v->id,
+                        'referencia' => $v->codigo_barras ?: $p->referencia,
+                        'nombre' => trim($p->nombre.($detalle !== '' ? ' · '.$detalle : '')),
+                        'detalle' => $detalle !== '' ? $detalle : ($v->codigo_barras ?: 'Variante '.$v->id),
+                    ] + $fila;
+                })->values();
+
+                $padre = $fila + [
+                    'desglose' => (bool) $p->desglose_stock && $suyas->isNotEmpty(),
+                    'variantes' => $suyas->map(fn ($v) => ['id' => $v['variante_id'], 'nombre' => $v['detalle']])->all(),
                 ];
-            }));
+
+                return collect([$padre])->concat($suyas->map(fn ($v) => collect($v)->except('detalle')->all()));
+            });
         }
 
         return response()->json($filas->values()->all());

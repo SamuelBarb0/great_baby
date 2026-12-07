@@ -310,3 +310,34 @@ it('la orden de compra puede pedir una talla y un color concretos', function () 
             ->toContain('Body león manga larga · azul 12M')
             ->toContain('Body león manga larga · rosa 6M');
 });
+
+it('en la orden de compra cada producto sale con sus colores debajo y el que se vende por color no se compra entero', function () {
+    // 7-dic-2026: los colores iban todos al final de la lista y no se veían, y
+    //   la bicicleta XT-501 tiene sus colores en otra ficha (DROPI-1969273).
+    $bici = Producto::create(['referencia' => 'DROPI-1969273', 'nombre' => 'Mini Bicicleta de Equilibrio', 'activo' => true, 'desglose_stock' => true]);
+    $rosa = ProductoVariante::create(['producto_id' => $bici->id, 'codigo_barras' => 'DROPI-1969273-ROSA', 'color_codigo' => 'ROSA', 'color_nombre' => 'ROSADO']);
+    $azul = ProductoVariante::create(['producto_id' => $bici->id, 'codigo_barras' => 'DROPI-1969273-02', 'color_codigo' => '02', 'color_nombre' => 'Azul']);
+    $otra = Producto::create(['referencia' => 'XT-601', 'nombre' => 'Bicicleta grande', 'activo' => true, 'desglose_stock' => false]);
+    \App\Modules\Dropi\Models\ProductoReferencia::create(['producto_id' => $bici->id, 'referencia' => 'XT-501']);
+
+    $filas = $this->actingAs($this->bodeguero)->getJson('/app/catalogo/productos-buscar?q=bicicleta&variantes=1')->json();
+    $i = collect($filas)->search(fn ($f) => $f['id'] === $bici->id && $f['variante_id'] === null);
+
+    expect($filas[$i]['desglose'])->toBeTrue()
+        ->and($filas[$i]['variantes'])->toBe([['id' => $rosa->id, 'nombre' => 'ROSADO'], ['id' => $azul->id, 'nombre' => 'Azul']])
+        // Sus colores justo debajo, no al final.
+        ->and($filas[$i + 1]['variante_id'])->toBe($rosa->id)
+        ->and($filas[$i + 2]['variante_id'])->toBe($azul->id)
+        ->and($filas[$i + 1]['id'])->toBe($bici->id);
+
+    // Un agregado sin colores se compra entero, como siempre.
+    $agregado = collect($filas)->firstWhere('id', $otra->id);
+    expect($agregado['desglose'])->toBeFalse()->and($agregado['variantes'])->toBe([]);
+
+    // Por la referencia de compra también salen sus colores.
+    $porAlterna = $this->actingAs($this->bodeguero)->getJson('/app/catalogo/productos-buscar?q=XT-501&variantes=1')->json();
+    expect(collect($porAlterna)->pluck('variante_id')->all())->toBe([null, $rosa->id, $azul->id]);
+
+    // Sin la bandera (factura manual), igual que antes: sólo padres y sin buscar alternas.
+    expect($this->actingAs($this->bodeguero)->getJson('/app/catalogo/productos-buscar?q=XT-501')->json())->toBe([]);
+});

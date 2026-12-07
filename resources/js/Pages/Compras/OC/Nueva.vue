@@ -45,6 +45,9 @@ const lineaNueva = () => ({
     // Una compra marcada sin IVA también arranca cada línea nueva en 0 %.
     iva_pct: form?.tipo === 'importacion' || form?.lleva_iva === false ? 0 : 19, descuento_pct: 0,
     cajas: null, unidades_por_caja: null, cbm_caja: null, empresa_destino_id: null, tipo_linea: 'producto', color_nombre: '',
+    // Sólo de la pantalla (el backend los descarta): los colores del producto
+    // para elegirlos en la línea y si es obligatorio elegir uno.
+    opciones_variante: [], exige_variante: false, nombre_base: '',
 });
 
 const form = reactive({
@@ -241,6 +244,11 @@ const buscarProducto = async () => {
 };
 
 const agregarProducto = (p) => {
+    // Un producto que se vende por color no se compra «todo»: se elige el color
+    // (7-dic-2026: sin eso la mercancía entra como stock que el vendedor no ve).
+    if (!p.variante_id && p.desglose) return;
+    // Los colores del producto, para poder elegirlo o cambiarlo en la línea.
+    const padre = p.variante_id ? sugerencias.value.find(s => s.id === p.id && !s.variante_id) : p;
     // Si la primera línea está vacía la reusamos, para no dejar una fila muerta.
     const vacia = form.items.findIndex(i => !(i.descripcion || '').trim());
     // `p.id` es SIEMPRE el producto padre y `p.variante_id` la presentación
@@ -251,12 +259,24 @@ const agregarProducto = (p) => {
         producto_id: p.id,
         variante_id: p.variante_id ?? null,
         descripcion: `${p.referencia} · ${p.nombre}`,
+        opciones_variante: padre?.variantes ?? [],
+        exige_variante: !!padre?.desglose,
+        nombre_base: padre ? `${padre.referencia} · ${padre.nombre}` : `${p.referencia} · ${p.nombre}`,
     };
     if (vacia >= 0) form.items.splice(vacia, 1, linea);
     else form.items.push(linea);
     busquedaProducto.value = '';
     sugerencias.value = [];
 };
+
+/** Al cambiar el color en la línea, la descripción dice cuál va. */
+const elegirVariante = (it) => {
+    const op = it.opciones_variante.find(o => o.id === it.variante_id);
+    it.descripcion = op ? `${it.nombre_base} · ${op.nombre}` : it.nombre_base;
+};
+
+/** Líneas de un producto que se vende por color y todavía no lo tienen. */
+const lineasSinColor = computed(() => form.items.filter(i => i.exige_variante && !i.variante_id).length);
 
 /** Líneas que no van a mover inventario porque no apuntan a un producto. */
 const lineasSinProducto = computed(() =>
@@ -275,7 +295,7 @@ const itemsValidos = computed(() => form.items.filter(i =>
 ));
 // Ninguna moneda extranjera vale un peso: con tasa 1, 3,50 RMB saldrían a 3,50 pesos.
 const faltaTasa = computed(() => form.moneda !== 'COP' && Number(form.tasa_cambio) <= 1);
-const puedeGuardar = computed(() => form.proveedor_id && form.bodega_id && itemsValidos.value.length > 0 && !faltaTasa.value);
+const puedeGuardar = computed(() => form.proveedor_id && form.bodega_id && itemsValidos.value.length > 0 && !faltaTasa.value && !lineasSinColor.value);
 
 // Lo que falta, dicho junto al botón: deshabilitado y sin razón no se entiende.
 const faltan = computed(() => [
@@ -283,12 +303,13 @@ const faltan = computed(() => [
     !form.bodega_id && 'elegir la bodega',
     faltaTasa.value && 'escribir la tasa de cambio',
     !itemsValidos.value.length && 'agregar un producto con cantidad y precio',
+    lineasSinColor.value && 'elegir el color de cada producto que se vende por color',
 ].filter(Boolean));
 
 const guardar = () => {
     if (procesando.value || !puedeGuardar.value) return;
     procesando.value = true;
-    const payload = { ...form };
+    const payload = { ...form, items: form.items.map(({ opciones_variante, exige_variante, nombre_base, ...it }) => it) };
     if (!esImportacion.value) delete payload.parametros_preliquidacion;
     // La importación trae su IVA aparte (aduana): el interruptor no la toca.
     if (esImportacion.value) payload.lleva_iva = true;
@@ -472,9 +493,12 @@ const guardar = () => {
                         class="absolute z-30 left-0 right-0 mt-1 bg-white dark:bg-surface-900 border border-surface-300 dark:border-surface-700 rounded shadow-lg max-h-56 overflow-y-auto">
                         <li v-for="p in sugerencias" :key="`${p.id}-${p.variante_id ?? 'all'}`"
                             @click="agregarProducto(p)"
-                            class="px-3 py-2 text-sm hover:bg-brand-50 dark:hover:bg-brand-950/30 cursor-pointer">
+                            :class="['py-2 text-sm', p.variante_id ? 'pl-7 pr-3' : 'px-3',
+                                     !p.variante_id && p.desglose ? 'text-surface-500 cursor-default bg-surface-50 dark:bg-surface-800/40' : 'hover:bg-brand-50 dark:hover:bg-brand-950/30 cursor-pointer']">
                             <span class="font-mono text-xs">{{ p.referencia }}</span> · {{ p.nombre }}
-                            <span v-if="!p.variante_id"
+                            <span v-if="!p.variante_id && p.desglose"
+                                  class="ml-1 text-[10px] font-semibold text-amber-700">· elige un color ↓</span>
+                            <span v-else-if="!p.variante_id && p.variantes?.length"
                                   class="ml-1 text-[10px] text-surface-500">· todas las presentaciones</span>
                         </li>
                     </ul>
@@ -511,6 +535,12 @@ const guardar = () => {
                                     <input v-model="it.descripcion" class="input w-full text-sm"
                                            :class="it.producto_id ? 'border-emerald-400' : ''"
                                            placeholder="Descripción libre…"/>
+                                    <select v-if="it.opciones_variante?.length" v-model="it.variante_id" @change="elegirVariante(it)"
+                                            :class="['input w-full text-sm mt-1', it.exige_variante && !it.variante_id ? 'border-amber-500' : '']"
+                                            :aria-label="`Color de ${it.nombre_base || 'la línea'}`">
+                                        <option :value="null">{{ it.exige_variante ? 'Elige el color…' : 'Todas las presentaciones' }}</option>
+                                        <option v-for="o in it.opciones_variante" :key="o.id" :value="o.id">{{ o.nombre }}</option>
+                                    </select>
                                     <div v-if="it.tipo_linea === 'componente'" class="text-[10px] text-sky-700 dark:text-sky-400 font-semibold mt-0.5">
                                         componente · se cuenta al recibir, no sube al inventario y su costo va al producto de la misma referencia
                                     </div>
