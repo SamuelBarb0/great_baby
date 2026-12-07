@@ -141,24 +141,64 @@ it('al empacar sale cada pieza del inventario, no el producto «combo»', functi
         ->and(SalidaInventarioDropi::unidadesDescontables($p->fresh()))->toBe(6);
 });
 
-it('en empaque se escanea cada pieza y el pedido se completa con todas', function () {
+function abrirComboEnEmpaque(DropiPedido $p, $operario): void
+{
+    $corte = DropiCorte::create(['fecha' => now()->toDateString(), 'numero' => DropiCorte::max('numero') + 1]);
+    DropiPedido::whereKey($p->id)->update(['corte_id' => $corte->id, 'guia_impresa_at' => now()]);
+    $abrir = ProcesarEscaneoEmpaque::run(codigo: $p->guia, pedidoActivoId: null, operarioId: $operario->id);
+    expect($abrir['tipo'])->toBe('pedido_abierto');
+}
+
+it('en empaque una sola pieza escaneada completa el combo entero (7-dic, Combo de Sensorial)', function () {
     ($this->stock)(10, 10);
     ($this->receta)();
     $p = comboPedido('9105', 1);
-    $corte = DropiCorte::create(['fecha' => now()->toDateString(), 'numero' => 1]);
-    DropiPedido::whereKey($p->id)->update(['corte_id' => $corte->id, 'guia_impresa_at' => now()]);
-
-    $abrir = ProcesarEscaneoEmpaque::run(codigo: $p->guia, pedidoActivoId: null, operarioId: $this->operario->id);
-    expect($abrir['tipo'])->toBe('pedido_abierto');
+    abrirComboEnEmpaque($p, $this->operario);
 
     $casco = ProcesarEscaneoEmpaque::run(codigo: 'CASCO-1', pedidoActivoId: $p->id, operarioId: $this->operario->id);
-    $rod1 = ProcesarEscaneoEmpaque::run(codigo: 'ROD-1-AZU', pedidoActivoId: $p->id, operarioId: $this->operario->id);
-    $rod2 = ProcesarEscaneoEmpaque::run(codigo: 'ROD-1-AZU', pedidoActivoId: $p->id, operarioId: $this->operario->id);
 
     expect($casco['tipo'])->toBe('variante_marcada')
-        ->and($rod1['tipo'])->toBe('variante_marcada')
-        ->and($rod2['tipo'])->toBe('variante_marcada')
+        ->and($casco['mensaje'])->toContain('COMBO CASCO + RODILLERA')
+        ->and($casco['mensaje'])->toContain('mete: Casco protector, 2 Rodillera de gateo')
+        ->and($p->items()->get()->every(fn ($i) => $i->cantidad_pickeada === $i->unidadesErp()))->toBeTrue()
+        ->and((int) App\Modules\Dropi\Models\EmpaqueRegistro::where('pedido_id', $p->id)->where('estado', 'en_curso')->value('items_escaneados'))->toBe(3);
+
+    // Otra pieza del mismo combo ya no suma: avisa que está completo.
+    $rod = ProcesarEscaneoEmpaque::run(codigo: 'ROD-1-AZU', pedidoActivoId: $p->id, operarioId: $this->operario->id);
+    expect($rod['tipo'])->toBe('variante_ya_marcada')
+        ->and($rod['mensaje'])->toContain('ya está completo (1/1)');
+});
+
+it('con 2 combos en el pedido se escanea una pieza por combo, cualquiera', function () {
+    ($this->stock)(10, 10);
+    ($this->receta)();
+    $p = comboPedido('9106', 2);
+    abrirComboEnEmpaque($p, $this->operario);
+
+    $uno = ProcesarEscaneoEmpaque::run(codigo: 'ROD-1-AZU', pedidoActivoId: $p->id, operarioId: $this->operario->id);
+    $piezas = $p->items()->orderBy('id')->get();
+    expect($uno['mensaje'])->toContain('(1/2)')->and($uno['mensaje'])->toContain('faltan 1 combo')
+        ->and($piezas->pluck('cantidad_pickeada')->all())->toBe([1, 2]);
+
+    $dos = ProcesarEscaneoEmpaque::run(codigo: 'CASCO-1', pedidoActivoId: $p->id, operarioId: $this->operario->id);
+    expect($dos['tipo'])->toBe('variante_marcada')->and($dos['mensaje'])->toContain('(2/2)')
         ->and($p->items()->get()->every(fn ($i) => $i->cantidad_pickeada === $i->unidadesErp()))->toBeTrue();
+
+    $tres = ProcesarEscaneoEmpaque::run(codigo: 'CASCO-1', pedidoActivoId: $p->id, operarioId: $this->operario->id);
+    expect($tres['tipo'])->toBe('variante_ya_marcada');
+});
+
+it('lo que no es pieza del combo sigue sin entrar al pedido', function () {
+    ($this->stock)(10, 10);
+    ($this->receta)();
+    $p = comboPedido('9107', 1);
+    abrirComboEnEmpaque($p, $this->operario);
+    Producto::create(['referencia' => 'OTRO-1', 'nombre' => 'Otro juguete', 'desglose_stock' => false, 'activo' => true]);
+
+    $otro = ProcesarEscaneoEmpaque::run(codigo: 'OTRO-1', pedidoActivoId: $p->id, operarioId: $this->operario->id);
+
+    expect($otro['tipo'])->toBe('error')
+        ->and($p->items()->sum('cantidad_pickeada'))->toBe(0);
 });
 
 it('la lista de recolección pide las piezas, no el combo', function () {

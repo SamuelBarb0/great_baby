@@ -5,6 +5,7 @@ namespace App\Modules\Dropi\Actions;
 use App\Modules\Dropi\Enums\EstadoEmpaque;
 use App\Modules\Dropi\Enums\EstadoPedidoDropi;
 use App\Modules\Dropi\Models\DropiPedido;
+use App\Modules\Dropi\Models\DropiPedidoItem;
 use App\Modules\Dropi\Models\EmpaqueRegistro;
 use App\Modules\Dropi\Models\Producto;
 use App\Modules\Dropi\Models\ProductoVariante;
@@ -274,6 +275,13 @@ class ProcesarEscaneoEmpaque
                 ];
             }
 
+            // Combo por piezas (7-dic-2026, bodega con el Combo de Sensorial): una
+            //   pieza escaneada cuenta por el combo entero. Las piezas se recogen y
+            //   van juntas en la bolsa; el inventario igual descuenta cada una.
+            if ($item->combo_de_id !== null) {
+                return $this->marcarCombo($item, $pedido, $operarioId, $variante, $productoAgregado);
+            }
+
             // Recargar el item con lock para evitar race en el increment.
             $itemLocked = \App\Modules\Dropi\Models\DropiPedidoItem::where('id', $item->id)
                 ->lockForUpdate()->first();
@@ -328,5 +336,63 @@ class ProcesarEscaneoEmpaque
                 'sonido' => 'ok',
             ];
         });
+    }
+
+    /**
+     * Marca un combo completo con el escaneo de cualquiera de sus piezas: cada
+     * pieza suma lo que lleva un combo. Con 2 combos se escanea 2 veces.
+     */
+    private function marcarCombo(DropiPedidoItem $pieza, DropiPedido $pedido, int $operarioId, ?ProductoVariante $variante, ?Producto $productoAgregado): array
+    {
+        $combo = DropiPedidoItem::withoutGlobalScope(DropiPedidoItem::SCOPE_SIN_LINEA_COMBO)->find($pieza->combo_de_id);
+        $combos = max(1, (int) ($combo?->cantidad ?? 1));
+        $piezas = DropiPedidoItem::where('combo_de_id', $pieza->combo_de_id)->orderBy('id')->lockForUpdate()->get();
+        $porCombo = fn (DropiPedidoItem $p) => max(1, intdiv($p->unidadesErp(), $combos));
+
+        $nombre = trim((string) ($combo?->producto_nombre ?: 'Combo'))
+            . (filled(trim((string) $combo?->variacion)) ? ' — ' . trim((string) $combo->variacion) : '');
+
+        // Los combos que ya van: los de la pieza que menos lleva.
+        $hechos = (int) $piezas->min(fn ($p) => intdiv((int) ($p->cantidad_pickeada ?? 0), $porCombo($p)));
+        if ($hechos >= $combos) {
+            return [
+                'tipo' => 'variante_ya_marcada',
+                'mensaje' => "{$nombre} ya está completo ({$combos}/{$combos}).",
+                'variante_id' => $variante?->id,
+                'producto_id' => $productoAgregado?->id,
+                'sonido' => 'warn',
+            ];
+        }
+
+        $sumadas = 0;
+        foreach ($piezas as $p) {
+            $antes = (int) ($p->cantidad_pickeada ?? 0);
+            $p->cantidad_pickeada = min($p->unidadesErp(), max($antes, ($hechos + 1) * $porCombo($p)));
+            if ($p->cantidad_pickeada >= $p->unidadesErp()) {
+                $p->pickeado_at = now();
+                $p->pickeado_por = $operarioId;
+            }
+            $p->save();
+            $sumadas += $p->cantidad_pickeada - $antes;
+        }
+
+        EmpaqueRegistro::where('pedido_id', $pedido->id)
+            ->where('estado', 'en_curso')
+            ->where('operario_id', $operarioId)
+            ->increment('items_escaneados', $sumadas);
+
+        $lista = $piezas->map(fn ($p) => ($porCombo($p) > 1 ? $porCombo($p) . ' ' : '') . trim((string) $p->producto_nombre))->implode(', ');
+        $faltan = $combos - $hechos - 1;
+
+        return [
+            'tipo' => 'variante_marcada',
+            'mensaje' => "✓ {$nombre}" . ($combos > 1 ? ' (' . ($hechos + 1) . "/{$combos})" : '') . " — mete: {$lista}"
+                . ($faltan > 0 ? " (faltan {$faltan} " . ($faltan === 1 ? 'combo' : 'combos') . ')' : ''),
+            'variante_id' => $variante?->id,
+            'producto_id' => $productoAgregado?->id,
+            'es_agregado' => (bool) $productoAgregado,
+            'combo' => true,
+            'sonido' => 'ok',
+        ];
     }
 }
