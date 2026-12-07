@@ -36,6 +36,20 @@ class CatalogoDropi
 {
     public const FOTO = 'dropi/catalogo.json';
 
+    /**
+     * Índice para BUSCAR (7-dic-2026, video de bodega: buscaban «yj388-68», el
+     * SKU de Dropi del carro con engranajes, y «Buscar producto» no lo hallaba).
+     *
+     * La foto se lee con el filtro de nuestra bodega y Dropi así sólo devuelve
+     * lo que tiene stock: 159 productos de 677. Lo que está en cero no sale en
+     * la foto y por su SKU de Dropi no se encontraba. Quitar el filtro de la foto
+     * cambiaría precios, vínculos y stock de todo lo que la lee; por eso la foto
+     * sigue igual y esto es aparte: id, nombre, SKU y llaves de todo lo que Dropi
+     * ha mostrado alguna vez. Sólo crece (lo que deja de salir se queda) y sólo
+     * lo lee la búsqueda.
+     */
+    public const INDICE = 'dropi/catalogo-indice.json';
+
     /** Contador del menú de /admin («Productos de Dropi»), guardado un minuto. */
     public const CACHE_BADGE = 'dropi:catalogo:badge';
 
@@ -94,6 +108,13 @@ class CatalogoDropi
         Storage::disk('local')->put(self::FOTO, json_encode($foto, JSON_UNESCAPED_UNICODE));
         \Illuminate\Support\Facades\Cache::forget(self::CACHE_BADGE);
 
+        // Lo leído también queda para buscar. Si el índice falla, la foto ya quedó.
+        try {
+            $this->sumarAlIndice($foto['productos']);
+        } catch (\Throwable $e) {
+            report($e);
+        }
+
         // 29-nov-2026 · los precios de Dropi sí pasan a la ficha (Samuel), y con
         // ellos el costo que estaba en cero. El stock sigue sin traerse.
         $precios = app(\App\Modules\Dropi\Actions\SincronizarPreciosDropi::class)->handle($foto);
@@ -101,12 +122,89 @@ class CatalogoDropi
         return ['productos' => count($productos), 'leido_at' => $foto['leido_at'], 'precios' => $precios];
     }
 
-    /** Una página, esperando lo que Dropi pida si responde «Too Many Attempts». */
-    private function pagina(int $desde, int $porPagina, int $bodega): array
+    /**
+     * Lee TODO el catálogo propio de Dropi, sin el filtro de bodega (también lo
+     * que está en cero), y lo suma al índice de búsqueda. No toca la foto ni los
+     * precios. Es lento (≈17 páginas): corre en consola, `dropi:indice-catalogo`.
+     *
+     * @return array{leidos: int, indice: int}
+     */
+    public function actualizarIndiceCompleto(): array
+    {
+        if (! $this->cliente instanceof DropiApiClient) {
+            throw new \RuntimeException('Leer Dropi necesita la API oficial: ponga DROPI_DRIVER=api y DROPI_API_KEY en el .env.');
+        }
+        $dueno = config('dropi.api.proveedor_id');
+
+        $productos = [];
+        $porPagina = 40;
+        for ($pagina = 0; $pagina < self::MAX_PAGINAS; $pagina++) {
+            if ($pagina > 0) {
+                Sleep::for(self::PAUSA_ENTRE_PAGINAS_S)->seconds();
+            }
+            $lote = $this->pagina($pagina * $porPagina, $porPagina, null);
+            foreach ($lote as $p) {
+                if ($dueno && (int) ($p['user']['id'] ?? 0) !== (int) $dueno) {
+                    continue;
+                }
+                $productos[(int) $p['id']] = self::resumir($p);
+            }
+            if (count($lote) < $porPagina) {
+                break;
+            }
+        }
+
+        return ['leidos' => count($productos), 'indice' => $this->sumarAlIndice(array_values($productos))];
+    }
+
+    /**
+     * El índice de búsqueda: [id => {id, nombre, sku, llaves: [llave…]}]. Vacío si
+     * no existe o no se puede leer: la búsqueda sigue con la foto, como antes.
+     *
+     * @return array<int, array{id: int, nombre: string, sku: ?string, llaves: list<string>}>
+     */
+    public function indice(): array
+    {
+        if (! Storage::disk('local')->exists(self::INDICE)) {
+            return [];
+        }
+        $datos = json_decode((string) Storage::disk('local')->get(self::INDICE), true);
+
+        return is_array($datos['productos'] ?? null) ? $datos['productos'] : [];
+    }
+
+    /**
+     * Suma productos (como los deja `resumir()`) al índice: el que ya estaba se
+     * actualiza, el que no vino se queda.
+     *
+     * @param  list<array>  $productos
+     * @return int productos en el índice
+     */
+    private function sumarAlIndice(array $productos): int
+    {
+        $indice = $this->indice();
+        foreach ($productos as $p) {
+            $indice[(int) $p['id']] = [
+                'id' => (int) $p['id'],
+                'nombre' => (string) $p['nombre'],
+                'sku' => $p['sku'] ?? null,
+                'llaves' => array_values(array_column($p['llaves'] ?? [], 'llave')),
+            ];
+        }
+        Storage::disk('local')->put(self::INDICE, json_encode(
+            ['actualizado_at' => now()->toIso8601String(), 'productos' => $indice],
+            JSON_UNESCAPED_UNICODE,
+        ));
+
+        return count($indice);
+    }
+
+    /** Una página, esperando lo que Dropi pida si responde «Too Many Attempts». Sin bodega, todo el catálogo. */
+    private function pagina(int $desde, int $porPagina, ?int $bodega): array
     {
         for ($intento = 1; ; $intento++) {
             try {
-                return $this->cliente->productosCrudos($desde, $porPagina, ['warehouse_id' => $bodega]);
+                return $this->cliente->productosCrudos($desde, $porPagina, $bodega ? ['warehouse_id' => $bodega] : []);
             } catch (\Throwable $e) {
                 // 429 «Too Many Attempts», o Dropi que tarda más de 30 s en una
                 // página pesada (visto el 6-nov: cURL 28 con 73 KB recibidos).

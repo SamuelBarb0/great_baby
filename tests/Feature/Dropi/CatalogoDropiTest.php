@@ -233,3 +233,77 @@ it('vincularLlave une una llave a un producto agregado y rechaza un producto con
     expect(fn () => app(CatalogoDropi::class)->vincularLlave('DES-01', 'p:' . $this->coche->id, null))
         ->toThrow(DomainException::class);
 });
+
+/*
+ * «Buscar producto» por el SKU de Dropi también de lo que está sin stock
+ * (video de bodega, 7-dic-2026: «yj388-68», el carro con engranajes, no salía).
+ * La foto sólo trae lo que tiene stock en nuestra bodega; el índice guarda todo
+ * lo que Dropi ha mostrado y la búsqueda mira las dos.
+ */
+it('lo que deja de salir en la lectura se sigue encontrando por su SKU de Dropi', function () {
+    $carro = Producto::create(['referencia' => 'DROPI-777', 'nombre' => 'Carro de juguete con engranajes', 'desglose_stock' => false, 'activo' => true]);
+    $carro->forceFill(['dropi_sku' => '777'])->save();
+
+    // Primera lectura: el carro tiene stock y sale; la segunda ya no lo trae.
+    $catalogo = app(CatalogoDropi::class);
+    $leer = fn (array $productos) => (function () use ($productos) {
+        $foto = ['leido_at' => now()->toIso8601String(), 'productos' => array_map(fn ($p) => CatalogoDropi::resumir($p), $productos)];
+        Storage::disk('local')->put(CatalogoDropi::FOTO, json_encode($foto));
+        (fn () => $this->sumarAlIndice($foto['productos']))->call($this);
+    })->call($catalogo);
+    $leer([catSimple(777, 'YJ388-68', 'Carro loco de juguete con engranajes')]);
+    $leer([catSimple(1, 'D2341', 'TAPETE MAGICO')]);
+
+    expect(collect(app(CatalogoDropi::class)->foto()['productos'])->pluck('id')->all())->toBe([1])
+        ->and(App\Modules\Dropi\Filament\Pages\CatalogoProductosDropi::idsPorCatalogoDropi('yj388-68'))->toBe([$carro->id])
+        ->and(App\Modules\Dropi\Filament\Pages\CatalogoProductosDropi::idsPorCatalogoDropi('carro loco'))->toBe([$carro->id])
+        // Lo que nunca salió en Dropi no aparece.
+        ->and(App\Modules\Dropi\Filament\Pages\CatalogoProductosDropi::idsPorCatalogoDropi('no-existe-99'))->toBe([]);
+});
+
+it('la lectura de cada hora suma al índice y la completa lee sin filtro de bodega', function () {
+    app(CatalogoDropi::class)->actualizar();
+    $porHora = app(CatalogoDropi::class)->indice();
+    expect(array_keys($porHora))->toEqualCanonicalizing([1, 2, 3, 4, 5, 6, 7, 9])
+        ->and($porHora[2]['llaves'])->toBe(['DV-2508490', 'DV-2508491'])
+        ->and($porHora[1]['sku'])->toBe('D2341');
+
+    $this->peticiones = [];
+    $r = app(CatalogoDropi::class)->actualizarIndiceCompleto();
+
+    expect($this->peticiones)->toHaveCount(2)
+        ->and($this->peticiones[0])->not->toHaveKey('warehouse_id')
+        ->and($r)->toBe(['leidos' => 8, 'indice' => 8])
+        // No toca la foto de cada hora.
+        ->and(app(CatalogoDropi::class)->foto()['productos'])->toHaveCount(8);
+});
+
+it('sin índice, o con el índice dañado, la búsqueda sigue con la lectura como antes', function () {
+    $this->tapete->forceFill(['dropi_sku' => '1'])->save();
+    app(CatalogoDropi::class)->actualizar();
+
+    Storage::disk('local')->delete(CatalogoDropi::INDICE);
+    expect(app(CatalogoDropi::class)->indice())->toBe([])
+        ->and(App\Modules\Dropi\Filament\Pages\CatalogoProductosDropi::idsPorCatalogoDropi('d2341'))->toBe([$this->tapete->id]);
+
+    Storage::disk('local')->put(CatalogoDropi::INDICE, '{esto no es json');
+    expect(app(CatalogoDropi::class)->indice())->toBe([])
+        ->and(App\Modules\Dropi\Filament\Pages\CatalogoProductosDropi::idsPorCatalogoDropi('d2341'))->toBe([$this->tapete->id]);
+});
+
+it('«Buscar producto» muestra el producto sin stock buscado por su SKU de Dropi', function () {
+    Filament\Facades\Filament::setCurrentPanel('admin');
+    $u = User::factory()->create();
+    $u->assignRole(Role::firstOrCreate(['name' => 'Aracely', 'guard_name' => 'web']));
+    $carro = Producto::create(['referencia' => 'DROPI-777', 'nombre' => 'Carro de juguete con engranajes', 'desglose_stock' => false, 'activo' => true]);
+    $carro->forceFill(['dropi_sku' => '777'])->save();
+    Storage::disk('local')->put(CatalogoDropi::INDICE, json_encode(['productos' => [
+        777 => ['id' => 777, 'nombre' => 'Carro loco de juguete con engranajes', 'sku' => 'YJ388-68', 'llaves' => ['YJ388-68']],
+    ]]));
+
+    $this->actingAs($u);
+    Livewire\Livewire::test(App\Modules\Dropi\Filament\Pages\CatalogoProductosDropi::class)
+        ->searchTable('yj388-68')
+        ->assertCanSeeTableRecords([$carro])
+        ->assertCountTableRecords(1);
+});

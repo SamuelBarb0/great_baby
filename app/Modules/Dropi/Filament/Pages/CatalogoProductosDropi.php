@@ -157,9 +157,13 @@ class CatalogoProductosDropi extends Page implements HasTable
     }
 
     /**
-     * Productos del ERP vinculados a algo del catálogo de Dropi (la última lectura)
-     * con ese nombre, SKU o código: por el id de Dropi del producto o por las
-     * llaves de sus variaciones.
+     * Productos del ERP vinculados a algo del catálogo de Dropi con ese nombre,
+     * SKU o código: por el id de Dropi del producto o por las llaves de sus
+     * variaciones.
+     *
+     * Busca en la última lectura y en el índice (7-dic-2026): la lectura sólo
+     * trae lo que tiene stock en Dropi, y lo que está en cero también se busca
+     * por su SKU de Dropi (ver CatalogoDropi::INDICE).
      *
      * @return list<int>
      */
@@ -169,12 +173,20 @@ class CatalogoProductosDropi extends Page implements HasTable
         if (mb_strlen($t) < 3) {
             return [];
         }
-        $coinciden = collect(app(\App\Modules\Dropi\Services\CatalogoDropi::class)->foto()['productos'] ?? [])
+        $catalogo = app(\App\Modules\Dropi\Services\CatalogoDropi::class);
+        // Mismo producto en las dos: manda la lectura. El índice guarda las llaves como texto.
+        $productos = collect($catalogo->indice())
+            ->map(fn ($p) => $p + ['llaves' => []])
+            ->keyBy('id')
+            ->replace(collect($catalogo->foto()['productos'] ?? [])
+                ->map(fn ($p) => ['llaves' => array_column($p['llaves'] ?? [], 'llave')] + $p)
+                ->keyBy('id'));
+        $coinciden = $productos
             ->filter(fn ($p) => str_contains(mb_strtolower($p['nombre'] . ' ' . ($p['sku'] ?? '') . ' ' . $p['id']), $t));
         if ($coinciden->isEmpty()) {
             return [];
         }
-        $llaves = $coinciden->flatMap(fn ($p) => array_column($p['llaves'] ?? [], 'llave'))->all();
+        $llaves = $coinciden->flatMap(fn ($p) => $p['llaves'])->all();
 
         return Producto::query()->whereIn('dropi_sku', $coinciden->pluck('id')->map(fn ($id) => (string) $id))->pluck('id')
             ->merge(DB::table('dropi_vinculos_producto as v')->leftJoin('producto_variantes as pv', 'pv.id', '=', 'v.variante_id')
