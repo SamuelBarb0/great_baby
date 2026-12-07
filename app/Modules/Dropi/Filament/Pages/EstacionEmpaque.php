@@ -472,8 +472,11 @@ class EstacionEmpaque extends Page
                 : ($this->soloProducto
                     ? ' No quedan pedidos con el producto escogido: quita «🎯 Empacar solo» para seguir con la pila.'
                     : ' No quedan guías impresas: el siguiente llega solo cuando Aracely imprima.');
+            // El siguiente ya se había empezado (7-dic-2026): que se oiga y se lea.
+            $yaEmpezado = $abierto ? (string) ($this->ultimoResultado['ya_empezado'] ?? '') : '';
+            $sig .= $yaEmpezado !== '' ? ' ' . $yaEmpezado : '';
 
-            $this->dispatch('empaque-scan', sonido: ($guia['error'] ?? false) ? 'warn' : 'ok', mensaje: '✅ ' . $res['msg'] . ($guia['texto'] ?? '') . $sig);
+            $this->dispatch('empaque-scan', sonido: ($guia['error'] ?? false) || $yaEmpezado !== '' ? 'warn' : 'ok', mensaje: '✅ ' . $res['msg'] . ($guia['texto'] ?? '') . $sig);
         } catch (\Throwable $e) {
             Notification::make()->title('No se pudo confirmar')->body($e->getMessage())->danger()->send();
         }
@@ -567,7 +570,7 @@ class EstacionEmpaque extends Page
 
             return;
         }
-        $this->dispatch('empaque-scan', sonido: 'ok', mensaje: $this->tomarAvisoFiltro() . ($this->ultimoResultado['mensaje'] ?? ''));
+        $this->dispatch('empaque-scan', sonido: $this->ultimoResultado['sonido'] ?? 'ok', mensaje: $this->tomarAvisoFiltro() . ($this->ultimoResultado['mensaje'] ?? ''));
     }
 
     /** Abre el siguiente libre de la cola; false si no queda ninguno. */

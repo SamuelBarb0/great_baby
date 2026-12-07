@@ -14,13 +14,16 @@ use Illuminate\Http\Response;
  *
  * Lo manda el navegador con `sendBeacon`, que no espera respuesta: por eso
  * contesta 204 vacío también cuando no había nada que soltar.
+ *
+ * Lo escaneado se conserva (7-dic-2026): cerrar o recargar no es desistir del
+ * pedido, y lo que ya va en la bolsa no se vuelve a escanear.
  */
 class SoltarEmpaqueController extends Controller
 {
     public function __invoke(Request $r): Response
     {
         $data = $r->validate(['pedido_id' => ['required', 'integer']]);
-        EmpaqueRegistro::soltar((int) $data['pedido_id'], (int) $r->user()->id);
+        EmpaqueRegistro::soltar((int) $data['pedido_id'], (int) $r->user()->id, conservarEscaneado: true);
 
         return response()->noContent();
     }

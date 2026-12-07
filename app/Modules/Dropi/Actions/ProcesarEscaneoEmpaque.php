@@ -2,6 +2,7 @@
 
 namespace App\Modules\Dropi\Actions;
 
+use App\Modules\Dropi\Enums\EstadoEmpaque;
 use App\Modules\Dropi\Enums\EstadoPedidoDropi;
 use App\Modules\Dropi\Models\DropiPedido;
 use App\Modules\Dropi\Models\EmpaqueRegistro;
@@ -127,6 +128,14 @@ class ProcesarEscaneoEmpaque
                     ];
                 }
 
+                // Un empaque anterior que quedó a medias (7-dic-2026, pedido 10808: se
+                //   recargó con 1 de 2 en la bolsa y volvió a salir en 0 de 2). Si se
+                //   soltó al cerrar o recargar, lo escaneado sigue contando.
+                $anterior = $enCurso ? null : EmpaqueRegistro::where('pedido_id', $pedido->id)->latest('id')->first();
+                $anterior = $anterior?->estado === EstadoEmpaque::Anulado ? $anterior : null;
+                $conserva = $anterior?->notas === EmpaqueRegistro::NOTA_CONSERVA;
+                $yaEscaneado = $conserva ? (int) $pedido->items->sum(fn ($it) => (int) ($it->cantidad_pickeada ?? 0)) : 0;
+
                 // firstOrCreate para blindaje: aunque el lockForUpdate sobre dropi_pedidos
                 // ya serializa, esto garantiza idempotencia si alguien bypassa el lock.
                 EmpaqueRegistro::firstOrCreate(
@@ -135,7 +144,7 @@ class ProcesarEscaneoEmpaque
                         'operario_id' => $operarioId,
                         'inicio_at' => now(),
                         'items_totales' => $totalUnidades,
-                        'items_escaneados' => 0,
+                        'items_escaneados' => $yaEscaneado,
                     ]
                 );
 
@@ -150,8 +159,9 @@ class ProcesarEscaneoEmpaque
 
                 // Nadie lo estaba empacando (sin empaque en curso): un escaneo que
                 //   quedó de antes no cuenta, o sale en «1/1 ✔» y se confirma sin
-                //   escanear (24-nov-2026). Quien retoma su propio empaque lo conserva.
-                if (! $enCurso) {
+                //   escanear (24-nov-2026). Quien retoma su propio empaque lo conserva,
+                //   y también lo soltado al cerrar o recargar la pestaña (7-dic-2026).
+                if (! $enCurso && ! $conserva) {
                     $pedido->items()->update(['cantidad_pickeada' => 0, 'pickeado_at' => null, 'pickeado_por' => null]);
                     $pedido->load('items.variante.producto');
                 }
@@ -165,12 +175,24 @@ class ProcesarEscaneoEmpaque
                     );
                 }
 
+                // Que se note que ya se había empezado: puede haber una bolsa con su
+                //   guía y parte de los productos (7-dic-2026).
+                $yaEmpezado = '';
+                if ($anterior && ($yaEscaneado > 0 || $anterior->items_escaneados > 0)) {
+                    $hora = $anterior->inicio_at?->timezone('America/Bogota')->format('g:i a') ?? '';
+                    $yaEmpezado = $yaEscaneado > 0
+                        ? " · ⚠ Ya se había empezado a las {$hora}: van {$yaEscaneado} de {$totalUnidades}. Busca la bolsa con su guía y escanea sólo lo que falta."
+                        : " · ⚠ Ya se había empezado a las {$hora} ({$anterior->items_escaneados} de {$anterior->items_totales}) y se soltó: revisa que no haya una bolsa con su guía antes de empacarlo.";
+                }
+
                 return [
                     'tipo' => 'pedido_abierto',
                     'mensaje' => "Pedido {$codigo} abierto — {$pedido->items->count()} " . ($pedido->items->count() === 1 ? 'ítem' : 'ítems') . ' para empacar'
-                        . ($sinStock ? ' · ⚠ sin stock en el ERP: empácalo con la mercancía de la bodega' : ''),
+                        . ($sinStock ? ' · ⚠ sin stock en el ERP: empácalo con la mercancía de la bodega' : '')
+                        . $yaEmpezado,
                     'pedido_id' => $pedido->id,
-                    'sonido' => 'ok',
+                    'ya_empezado' => ltrim($yaEmpezado, ' ·'),
+                    'sonido' => $yaEmpezado !== '' ? 'warn' : 'ok',
                 ];
             }
 

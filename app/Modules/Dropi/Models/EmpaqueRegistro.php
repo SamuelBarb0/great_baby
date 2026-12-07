@@ -41,6 +41,12 @@ class EmpaqueRegistro extends Model
     }
 
     /**
+     * La marca del empaque que se soltó al cerrar o recargar la pestaña
+     * conservando lo escaneado: al reabrir el pedido sigue donde iba.
+     */
+    public const NOTA_CONSERVA = 'Soltado al cerrar o recargar la pestaña: lo escaneado se conserva.';
+
+    /**
      * Suelta el pedido que este operario tiene abierto: su empaque queda
      * anulado y lo escaneado vuelve a cero. Sólo el suyo: nunca el de otro.
      *
@@ -48,14 +54,19 @@ class EmpaqueRegistro extends Model
      * cerrar la pestaña (1-dic-2026: los pedidos quedaban tomados a nombre de
      * quien cerró la pestaña y nadie más los veía).
      *
+     * Al cerrar o recargar, lo escaneado se conserva (7-dic-2026, Samuel): el
+     * pedido 10808 se recargó con 1 de 2 lagartos ya en la bolsa, volvió a
+     * salir en 0 de 2 por ser el primero de la pila y se escanearon otros 2.
+     * Soltarlo a propósito (cambiar de pedido, anular la guía) sigue en cero.
+     *
      * @return int empaques soltados
      */
-    public static function soltar(int $pedidoId, int $operarioId): int
+    public static function soltar(int $pedidoId, int $operarioId, bool $conservarEscaneado = false): int
     {
-        return \Illuminate\Support\Facades\DB::transaction(function () use ($pedidoId, $operarioId) {
+        return \Illuminate\Support\Facades\DB::transaction(function () use ($pedidoId, $operarioId, $conservarEscaneado) {
             $soltados = self::where('pedido_id', $pedidoId)->where('estado', 'en_curso')->where('operario_id', $operarioId)
-                ->update(['estado' => 'anulado', 'fin_at' => now()]);
-            if ($soltados > 0) {
+                ->update(['estado' => 'anulado', 'fin_at' => now()] + ($conservarEscaneado ? ['notas' => self::NOTA_CONSERVA] : []));
+            if ($soltados > 0 && ! $conservarEscaneado) {
                 DropiPedidoItem::where('pedido_id', $pedidoId)
                     ->update(['cantidad_pickeada' => 0, 'pickeado_at' => null, 'pickeado_por' => null]);
             }

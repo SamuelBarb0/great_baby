@@ -791,15 +791,66 @@ it('al cerrar la pestaña el pedido abierto queda libre, y nadie suelta el de ot
     $this->actingAs($this->otro)->post(route('dropi.empaque.soltar'), ['pedido_id' => $p->id])->assertNoContent();
     expect($abierto())->toBe(1);
 
-    // El aviso de quien lo tenía, al cerrar la pestaña: queda libre y lo escaneado en cero.
+    // El aviso de quien lo tenía, al cerrar la pestaña: queda libre y lo escaneado
+    //   se conserva (7-dic-2026: lo que ya va en la bolsa no se vuelve a escanear).
     $this->actingAs($this->empacador)->post(route('dropi.empaque.soltar'), ['pedido_id' => $p->id])->assertNoContent();
     expect($abierto())->toBe(0)
         ->and(EmpaqueRegistro::where('pedido_id', $p->id)->value('estado')->value)->toBe('anulado')
-        ->and((int) \App\Modules\Dropi\Models\DropiPedidoItem::where('pedido_id', $p->id)->sum('cantidad_pickeada'))->toBe(0);
+        ->and((int) \App\Modules\Dropi\Models\DropiPedidoItem::where('pedido_id', $p->id)->sum('cantidad_pickeada'))->toBe(1);
 
-    // Otro empacador ya lo puede abrir.
+    // Otro empacador ya lo puede abrir, y sigue donde iba.
     $this->actingAs($this->otro);
-    Livewire::test(EstacionEmpaque::class)->set('codigo', 'ER-CT1')->call('escanear')->assertSet('pedidoActivoId', $p->id);
+    Livewire::test(EstacionEmpaque::class)->set('codigo', 'ER-CT1')->call('escanear')->assertSet('pedidoActivoId', $p->id)
+        ->assertSee('van 1 de 1');
+});
+
+it('un pedido soltado a medias no vuelve a salir en cero: al recargar sigue donde iba y avisa que ya se empezó (7-dic-2026, pedido 10808)', function () {
+    $p = erPedido('ER-MD1', 'ER-VOL', '2026-11-24 08:00');
+    $p->items()->update(['cantidad' => 2]); // «lagarto x2»: dos unidades en la línea
+    $pickeado = fn () => (int) \App\Modules\Dropi\Models\DropiPedidoItem::where('pedido_id', $p->id)->sum('cantidad_pickeada');
+    $this->actingAs($this->empacador);
+
+    // Se abre, va 1 de 2 en la bolsa y la pestaña se recarga.
+    Livewire::test(EstacionEmpaque::class)->set('codigo', 'ER-MD1')->call('escanear')->set('codigo', 'ER-VOL')->call('escanear');
+    $this->post(route('dropi.empaque.soltar'), ['pedido_id' => $p->id])->assertNoContent();
+    expect($pickeado())->toBe(1);
+
+    // Vuelve a salir por ser el primero de la pila: en 1 de 2, con el aviso, y basta escanear el que falta.
+    $estacion = Livewire::test(EstacionEmpaque::class)->call('siguientePedido')
+        ->assertSet('pedidoActivoId', $p->id)
+        ->assertSet('ultimoResultado.sonido', 'warn')
+        ->assertSee('Ya se había empezado')
+        ->assertSee('van 1 de 2');
+    expect($pickeado())->toBe(1)
+        ->and(EmpaqueRegistro::where('pedido_id', $p->id)->where('estado', 'en_curso')->value('items_escaneados'))->toBe(1);
+    $estacion->set('codigo', 'ER-VOL')->call('escanear')->assertSet('ultimoResultado.tipo', 'variante_marcada');
+    expect($pickeado())->toBe(2);
+});
+
+it('soltarlo a propósito para abrir otro sí lo deja en cero, pero al volver avisa que ya se había empezado (7-dic-2026)', function () {
+    $a = erPedido('ER-MD2', 'ER-VOL', '2026-11-24 08:00');
+    $a->items()->update(['cantidad' => 2]);
+    $b = erPedido('ER-MD3', 'ER-TAP', '2026-11-24 08:05');
+    $this->actingAs($this->empacador);
+
+    // 1 de 2 en el primero y se cambia al otro (el segundo toque confirma el cambio).
+    Livewire::test(EstacionEmpaque::class)->set('codigo', 'ER-MD2')->call('escanear')->set('codigo', 'ER-VOL')->call('escanear')
+        ->call('abrirPedido', $b->id)->call('abrirPedido', $b->id)
+        ->assertSet('pedidoActivoId', $b->id);
+    expect((int) \App\Modules\Dropi\Models\DropiPedidoItem::where('pedido_id', $a->id)->sum('cantidad_pickeada'))->toBe(0);
+
+    // Al volver al primero: en cero, con el aviso de revisar si ya hay una bolsa.
+    $this->actingAs($this->otro);
+    Livewire::test(EstacionEmpaque::class)->set('codigo', 'ER-MD2')->call('escanear')
+        ->assertSet('pedidoActivoId', $a->id)
+        ->assertSet('ultimoResultado.sonido', 'warn')
+        ->assertSee('1 de 2) y se soltó');
+
+    // Un pedido que nadie había empezado abre sin aviso.
+    $c = erPedido('ER-MD4', 'ER-TAP', '2026-11-24 08:10');
+    Livewire::test(EstacionEmpaque::class)->set('codigo', 'ER-MD4')->call('escanear')
+        ->assertSet('ultimoResultado.sonido', 'ok')
+        ->assertDontSee('Ya se había empezado');
 });
 
 it('«Lo que no salió del corte» lista lo que falta del corte con su porqué, aparte del empaque, y se baja en PDF y Excel (1-dic-2026)', function () {
