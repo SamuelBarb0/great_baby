@@ -36,7 +36,7 @@
             <div role="status" style="margin-bottom:1rem;padding:.75rem 1rem;border-radius:.5rem;border-left:4px solid {{ $ojo ? '#d97706' : '#059669' }};background:{{ $ojo ? 'rgba(217,119,6,.1)' : 'rgba(5,150,105,.1)' }};">
                 <strong>✓ Guía {{ $u['guia'] }} registrada</strong> · {{ $u['recibidas'] }} de {{ $u['esperadas'] }} unidades
                 @if($u['faltan'])<div style="font-size:.875rem;margin-top:.25rem;">Faltaron {{ $u['faltan'] }}: quedó anotado.</div>@endif
-                @if($u['sin_salida'])<div style="font-size:.875rem;margin-top:.25rem;">Era de antes del arranque: no se sumó al inventario.</div>@endif
+                @if($u['sin_salida'])<div style="font-size:.875rem;margin-top:.25rem;">Su salida ya se había reversado: no se sumó al inventario.</div>@endif
             </div>
         @endif
 
@@ -74,7 +74,11 @@
 
                     @if($this->sinSalidaEnKardex())
                         <p style="margin:.75rem 0 0;padding:.6rem .75rem;background:rgba(217,119,6,.12);border-radius:.5rem;font-size:.875rem;">
-                            Pedido de antes del arranque: se registra, pero no se suma al inventario.
+                            Su salida ya se había reversado en el inventario: se registra, pero no se suma otra vez.
+                        </p>
+                    @elseif($this->antesDelArranque())
+                        <p style="margin:.75rem 0 0;padding:.6rem .75rem;background:rgba(5,150,105,.1);border-radius:.5rem;font-size:.875rem;">
+                            Pedido de antes del arranque: lo que llegue se suma al inventario.
                         </p>
                     @endif
 

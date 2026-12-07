@@ -9,6 +9,7 @@ use App\Modules\Dropi\Models\DropiPedido;
 use App\Modules\Dropi\Models\InventarioMovimiento;
 use App\Modules\Dropi\Models\InventarioUbicacion;
 use App\Modules\Dropi\Services\SalidaInventarioDropi;
+use App\Modules\Dropi\Support\CostoArranqueDropi;
 use App\Modules\Inventario\Support\CostoPromedio;
 use Illuminate\Support\Facades\DB;
 use Lorisleiva\Actions\Concerns\AsAction;
@@ -110,13 +111,19 @@ class RegistrarDevolucion
             // Re-audit DR-β UX (UX-C4) · NoLlegoFisicamente y BajaTotal NO
             //   generan movimiento de kardex. `reingresaInventario()`
             //   centraliza la decisión.
-            // Sin salida en el kardex (pedidos de antes del arranque en cero, o
-            //   cuyo egreso se reversó) no hay nada que devolver: meterlas
-            //   sumaría unidades que el ERP nunca descontó, y sin costo. Quedan
-            //   recibidas; si hay stock de más, lo corrige el conteo físico.
+            // Sin salida en el kardex hay dos casos (7-dic-2026, Samuel):
+            //   - Nunca descontó (salió antes del arranque en cero): el conteo
+            //     del 7-dic no incluyó las cajas que venían en camino, así que lo
+            //     que llega SÍ se suma, a la bodega donde está ese producto y con
+            //     su costo de hoy.
+            //   - Su egreso se reversó (p. ej. se anuló la guía): ya volvió al
+            //     kardex; sumarlo otra vez lo duplicaría. Queda recibido sin más.
             $sinSalida = $destino->reingresaInventario() && ! self::tieneSalidaEnKardex($pedido);
-            if ($sinSalida) {
-                $devolucion->update(['notas' => trim(($devolucion->notas ?? '')."\n".self::NOTA_SIN_SALIDA)]);
+            $antesDelErp = $sinSalida && self::nuncaDesconto($pedido);
+            $sinSalida = $sinSalida && ! $antesDelErp;
+            if ($sinSalida || $antesDelErp) {
+                $nota = $antesDelErp ? self::NOTA_ANTES_DEL_ERP : self::NOTA_SIN_SALIDA;
+                $devolucion->update(['notas' => trim(($devolucion->notas ?? '')."\n".$nota)]);
             }
             $movimientos = $destino->reingresaInventario() && ! $sinSalida
                 ? $this->reingresarInventario($pedido, $destino, $userId, $recibidos)
@@ -134,11 +141,22 @@ class RegistrarDevolucion
                 ['devuelto_at' => now()],
             );
 
-            return ['devolucion' => $devolucion, 'movimientos' => $movimientos, 'faltantes' => $faltantes, 'sin_salida' => $sinSalida];
+            return ['devolucion' => $devolucion, 'movimientos' => $movimientos, 'faltantes' => $faltantes, 'sin_salida' => $sinSalida, 'antes_del_erp' => $antesDelErp];
         });
     }
 
-    public const NOTA_SIN_SALIDA = '[Sin salida en el ERP] El pedido no descontó inventario al salir (anterior al arranque en cero): se recibió sin reingresar unidades.';
+    public const NOTA_SIN_SALIDA = '[Sin salida en el ERP] La salida de este pedido ya se había reversado en el kardex: se recibió sin reingresar unidades.';
+
+    public const NOTA_ANTES_DEL_ERP = '[Antes del arranque] El pedido salió antes del arranque en cero y el conteo del 7-dic no lo incluía: lo recibido se sumó al inventario con el costo de hoy.';
+
+    /** ¿El ERP nunca le descontó nada? (salió antes del arranque en cero) */
+    public static function nuncaDesconto(DropiPedido $pedido): bool
+    {
+        return ! InventarioMovimiento::query()
+            ->where('referencia_tipo', SalidaInventarioDropi::EGRESO)
+            ->where('referencia_id', $pedido->id)
+            ->exists();
+    }
 
     /** Estados de un pedido que todavía no sale de la bodega de Great Baby. */
     private const SIN_SALIR = [
@@ -244,13 +262,18 @@ class RegistrarDevolucion
         foreach ($recibidos as $clave => $cantidad) {
             if ($cantidad <= 0) continue;
 
-            $ubicacionId = in_array($salida[$clave] ?? null, $validas, true) ? $salida[$clave] : $porDefecto;
-            if (! $ubicacionId) continue;
-
             [$tipo, $id] = explode(':', $clave);
             $sujeto = $tipo === 'v'
                 ? ['variante_id' => (int) $id]
                 : ['variante_id' => null, 'producto_id' => (int) $id];
+
+            // Sin salida (pedido de antes del arranque): a la bodega donde hoy
+            //   está ese producto y con su costo de hoy.
+            $ubicacionId = in_array($salida[$clave] ?? null, $validas, true)
+                ? $salida[$clave]
+                : (self::bodegaConStock($sujeto, $categoria) ?? $porDefecto);
+            if (! $ubicacionId) continue;
+            $costos[$clave] ??= self::costoDeHoy($sujeto, $clave, $ubicacionId);
 
             // Re-audit DR-ε (FUNC-C5) · idempotencia por (sujeto, pedido): un
             //   reintento no duplica el ingreso.
@@ -270,5 +293,39 @@ class RegistrarDevolucion
         }
 
         return $movimientos;
+    }
+
+    /**
+     * La bodega activa de la categoría donde hoy hay más unidades del sujeto.
+     *
+     * @param  array{variante_id: ?int, producto_id?: int}  $sujeto
+     */
+    private static function bodegaConStock(array $sujeto, string $categoria): ?int
+    {
+        $id = InventarioMovimiento::query()
+            ->join('inventario_ubicaciones as u', 'u.id', '=', 'inventario_movimientos.ubicacion_id')
+            ->where('u.categoria', $categoria)->where('u.activa', true)
+            ->when($sujeto['variante_id'],
+                fn ($q) => $q->where('inventario_movimientos.variante_id', $sujeto['variante_id']),
+                fn ($q) => $q->whereNull('inventario_movimientos.variante_id')->where('inventario_movimientos.producto_id', $sujeto['producto_id']))
+            ->groupBy('inventario_movimientos.ubicacion_id')
+            ->havingRaw('SUM(inventario_movimientos.cantidad) > 0')
+            ->orderByRaw('SUM(inventario_movimientos.cantidad) DESC')
+            ->value('inventario_movimientos.ubicacion_id');
+
+        return $id ? (int) $id : null;
+    }
+
+    /**
+     * Costo unitario de hoy: el promedio en esa bodega o, si no tiene, el del
+     * arranque (compra real o precio de Dropi). Nunca $0 por defecto.
+     *
+     * @param  array{variante_id: ?int, producto_id?: int}  $sujeto
+     */
+    private static function costoDeHoy(array $sujeto, string $clave, int $ubicacionId): ?float
+    {
+        $promedio = (float) (CostoPromedio::porUbicacion([$sujeto + ['producto_id' => null]], $ubicacionId)[$clave] ?? 0);
+
+        return $promedio > 0 ? $promedio : CostoArranqueDropi::de($sujeto['variante_id'], $sujeto['producto_id'] ?? null);
     }
 }

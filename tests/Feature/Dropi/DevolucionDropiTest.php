@@ -27,6 +27,7 @@ use App\Modules\Dropi\Models\InventarioUbicacion;
 use App\Modules\Dropi\Models\Producto;
 use App\Modules\Dropi\Models\ProductoVariante;
 use App\Modules\Siigo\Jobs\PushNotaCreditoASiigo;
+use App\Modules\Dropi\Services\SalidaInventarioDropi;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
@@ -222,20 +223,40 @@ it('no deja registrar como devolución un pedido que no ha salido de bodega', fu
     expect(DropiDevolucion::count())->toBe(0);
 });
 
-it('una guía que no descontó inventario (anterior al arranque) se recibe sin reingresar unidades', function () {
-    // Dropi la despachó y la devolvió, pero el ERP nunca la empacó.
+it('una guía de antes del arranque suma lo que llega: el conteo del 7-dic no la incluía', function () {
+    // Dropi la despachó y la devolvió, pero el ERP nunca la empacó (7-dic, Samuel).
     $p = devPedido('D-9', 2);
     $p->transicionar(EstadoPedidoDropi::DevolucionEnCamino, 'api', null, [], ['devuelto_at' => now()->subDays(20)]);
     $antes = InventarioMovimiento::sum('cantidad');
 
     $r = RegistrarDevolucion::run('D-9', DestinoDevolucion::Reingreso, $this->user->id, null, ['v:'.$this->variante->id => 2]);
 
+    // A la bodega donde está el producto (B, no «la primera»), con su costo de hoy.
+    $ingreso = InventarioMovimiento::where('referencia_tipo', 'devolucion')->sole();
+    expect($r['antes_del_erp'])->toBeTrue()
+        ->and($r['sin_salida'])->toBeFalse()
+        ->and($r['movimientos'])->toBe(1)
+        ->and((int) InventarioMovimiento::sum('cantidad'))->toBe((int) $antes + 2)
+        ->and($ingreso->ubicacion_id)->toBe($this->bodega->id)
+        ->and((float) $ingreso->costo_unit)->toBe(15000.0)
+        ->and($r['devolucion']->fresh()->notas)->toContain('[Antes del arranque]')
+        ->and($p->fresh()->estado)->toBe(EstadoPedidoDropi::Devuelto)
+        // Nunca causó costo de venta: no hay nada que reversar.
+        ->and(MovimientoContable::where('origen_type', DropiDevolucion::class)->count())->toBe(0);
+});
+
+it('una guía cuya salida ya se reversó se recibe sin sumar otra vez', function () {
+    $p = devDespachado('D-14', 2, $this->user->id);
+    app(SalidaInventarioDropi::class)->revertir($p->fresh(), $this->user->id, 'guía anulada');
+    $antes = InventarioMovimiento::sum('cantidad');
+
+    $r = RegistrarDevolucion::run('D-14', DestinoDevolucion::Reingreso, $this->user->id, null, ['v:'.$this->variante->id => 2]);
+
     expect($r['sin_salida'])->toBeTrue()
+        ->and($r['antes_del_erp'])->toBeFalse()
         ->and($r['movimientos'])->toBe(0)
         ->and((int) InventarioMovimiento::sum('cantidad'))->toBe((int) $antes)
-        ->and($r['devolucion']->fresh()->notas)->toContain('[Sin salida en el ERP]')
-        ->and($p->fresh()->estado)->toBe(EstadoPedidoDropi::Devuelto)
-        ->and(MovimientoContable::where('origen_type', DropiDevolucion::class)->count())->toBe(0);
+        ->and($r['devolucion']->fresh()->notas)->toContain('[Sin salida en el ERP]');
 });
 
 it('en /admin se recibe con la pistola: guía, productos, Enter y queda lista la siguiente', function () {

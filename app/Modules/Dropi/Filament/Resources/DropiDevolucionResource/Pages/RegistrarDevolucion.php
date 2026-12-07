@@ -111,10 +111,18 @@ class RegistrarDevolucion extends Page
         $this->enfocar($this->recibidos ? 'producto' : 'registrar');
     }
 
-    /** No salió del ERP: se recibe sin reingresar (ver RegistrarDevolucion). */
+    /** Su salida ya se reversó en el kardex: se recibe sin reingresar (ver RegistrarDevolucion). */
     public function sinSalidaEnKardex(): bool
     {
-        return $this->pedido !== null && ! RegistrarDevolucionAction::tieneSalidaEnKardex($this->pedido);
+        return $this->pedido !== null && ! RegistrarDevolucionAction::tieneSalidaEnKardex($this->pedido)
+            && ! RegistrarDevolucionAction::nuncaDesconto($this->pedido);
+    }
+
+    /** Salió antes del arranque en cero: lo que llegue se suma al inventario. */
+    public function antesDelArranque(): bool
+    {
+        return $this->pedido !== null && ! RegistrarDevolucionAction::tieneSalidaEnKardex($this->pedido)
+            && RegistrarDevolucionAction::nuncaDesconto($this->pedido);
     }
 
     /**
