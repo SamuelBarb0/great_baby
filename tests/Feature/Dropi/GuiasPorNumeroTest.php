@@ -83,3 +83,21 @@ it('sin nada que descargar lo dice, y nunca más de 300 guías de una vez', func
     expect($r['de_mas'])->toBe(5)
         ->and($r['no_encontrados'])->toHaveCount(300);
 });
+
+it('mientras se escanea, cada guía sale en su línea con ✔, ⚠ o ✖, en el orden en que entró', function () {
+    $hoy = gnPedido('240067000001', '99000001', EstadoPedidoDropi::Pending);
+    $viejo = gnPedido('240067110835', '98904936', EstadoPedidoDropi::GestionadoEnDropi);
+
+    // Como lo deja el escáner: cada guía con su Enter, y una repetida.
+    $texto = "240067110835\n240067000001\nNOEXISTE-1\n240067110835\n";
+    expect(GuiasPorNumero::filas($texto))->toBe([
+        ['numero' => '240067110835', 'estado' => 'aviso', 'texto' => 'Cliente 98904936 · INTERRAPIDISIMO · es del flujo anterior (antes del 7-dic). Confirma en Dropi que no haya salido.'],
+        ['numero' => '240067000001', 'estado' => 'ok', 'texto' => 'Cliente 99000001 · INTERRAPIDISIMO'],
+        ['numero' => 'NOEXISTE-1', 'estado' => 'no', 'texto' => 'No está en el ERP'],
+    ]);
+
+    $vista = (string) ListDropiPedidos::vistaGuias($texto);
+    expect($vista)->toContain('3 escaneada(s) · 2 encontrada(s)')
+        ->toContain('✔ 240067000001')->toContain('⚠ 240067110835')->toContain('✖ NOEXISTE-1')
+        ->and((string) ListDropiPedidos::vistaGuias(''))->toContain('Escanea la primera guía');
+});

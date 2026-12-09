@@ -74,22 +74,59 @@ class GuiasPorNumero
         $avisos = [];
         $con_sticker = [];
         foreach ($pedidos as $p) {
-            $quien = "{$p->guia} ({$p->cliente_nombre})";
-            if (! $p->tieneGuiaReal() || ! $p->stickerUrl()) {
-                $avisos[] = "{$quien}: no tiene sticker en Dropi, no sale en el PDF.";
-
-                continue;
+            if (self::tieneSticker($p)) {
+                $con_sticker[] = $p->id;
             }
-            $con_sticker[] = $p->id;
-            if (in_array($p->estado, self::YA_SALIO, true)) {
-                $avisos[] = "{$quien}: ya salió de bodega ({$p->estado->label()}). Confirma en Dropi antes de reimprimir.";
-            } elseif (in_array($p->estado, self::CANCELADO, true)) {
-                $avisos[] = "{$quien}: está {$p->estado->label()}.";
-            } elseif ($p->estado === EstadoPedidoDropi::GestionadoEnDropi) {
-                $avisos[] = "{$quien}: es del flujo anterior (antes del 7-dic). Confirma en Dropi que no haya salido.";
+            if ($aviso = self::aviso($p)) {
+                $avisos[] = "{$p->guia} ({$p->cliente_nombre}): {$aviso}";
             }
         }
 
         return compact('pedidos', 'con_sticker', 'no_encontrados', 'avisos', 'de_mas');
+    }
+
+    /**
+     * Lo escaneado, número por número y en el orden en que entró, para verlo
+     * mientras se escanea (9-dic-2026, Samuel: «que se pueda usar el escáner»).
+     *
+     * @return list<array{numero: string, estado: 'ok'|'aviso'|'no', texto: string}>
+     */
+    public static function filas(string $texto): array
+    {
+        $numeros = array_slice(self::numeros($texto), 0, ImprimirGuiasDropi::MAX_VARIAS);
+        if ($numeros === []) {
+            return [];
+        }
+        $pedidos = DropiPedido::query()
+            ->where(fn ($q) => $q->whereIn('guia', $numeros)->orWhereIn('dropi_orden_id', $numeros))
+            ->orderBy('id')->get();
+
+        return array_map(function (string $n) use ($pedidos) {
+            $p = $pedidos->first(fn (DropiPedido $p) => mb_strtoupper((string) $p->guia) === $n || mb_strtoupper((string) $p->dropi_orden_id) === $n);
+            if (! $p) {
+                return ['numero' => $n, 'estado' => 'no', 'texto' => 'No está en el ERP'];
+            }
+            $quien = trim("{$p->cliente_nombre} · {$p->transportadora}", ' ·');
+            $aviso = self::aviso($p);
+
+            return ['numero' => $n, 'estado' => $aviso ? 'aviso' : 'ok', 'texto' => $aviso ? "{$quien} · {$aviso}" : $quien];
+        }, $numeros);
+    }
+
+    private static function tieneSticker(DropiPedido $p): bool
+    {
+        return $p->tieneGuiaReal() && (bool) $p->stickerUrl();
+    }
+
+    /** Lo que conviene mirar antes de reimprimir, o null si no hay nada. */
+    private static function aviso(DropiPedido $p): ?string
+    {
+        return match (true) {
+            ! self::tieneSticker($p) => 'no tiene sticker en Dropi, no sale en el PDF.',
+            in_array($p->estado, self::YA_SALIO, true) => "ya salió de bodega ({$p->estado->label()}). Confirma en Dropi antes de reimprimir.",
+            in_array($p->estado, self::CANCELADO, true) => "está {$p->estado->label()}.",
+            $p->estado === EstadoPedidoDropi::GestionadoEnDropi => 'es del flujo anterior (antes del 7-dic). Confirma en Dropi que no haya salido.',
+            default => null,
+        };
     }
 }
