@@ -75,6 +75,18 @@
             @endif
         </div>
     @endif
+    {{-- La fila impresa (9-dic-2026, la señora Lahida): para que vayan alistando la
+         mercancía en el orden en que va a salir. Con el corte y el producto escogidos. --}}
+    @php $filaUrl = fn ($n) => route('dropi.empaque.fila.pdf', array_filter(['cantidad' => $n, 'corte' => $soloCorte, 'producto' => $soloProducto])); @endphp
+    <div data-gb-propio-foco style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;margin-bottom:.75rem;padding:.6rem .8rem;border-radius:.75rem;background:#111827;border:1px solid rgba(156,163,175,.35);">
+        <span style="font-weight:800;color:#fbbf24;flex:1;min-width:14rem;">🧾 Lista de la fila, para alistar la mercancía:</span>
+        @foreach ([50 => 'Próximos 50', 100 => 'Próximos 100', 'todos' => 'Toda la fila'] as $n => $txt)
+            <a href="{{ $filaUrl($n) }}" target="_blank" rel="noopener"
+               style="min-height:44px;display:inline-flex;align-items:center;padding:.4rem .9rem;border-radius:.5rem;border:1px solid rgba(245,158,11,.5);color:#fde68a;font-weight:700;text-decoration:none;">
+                {{ $txt }}
+            </a>
+        @endforeach
+    </div>
     {{-- Panel superior: escáner --}}
     <div class="estacion-panel-top">
 

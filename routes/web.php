@@ -1237,6 +1237,8 @@ Route::middleware(['web', 'auth'])->group(function () {
     Route::get('/dropi/no-salio/{corte}/excel', [\App\Http\Controllers\Dropi\NoSalioDelCortePdfController::class, 'excel'])->whereNumber('corte')->middleware('throttle:20,1')->name('dropi.no-salio.excel');
     // Estación de empaque (1-dic-2026): al cerrar la pestaña, el pedido abierto queda libre.
     Route::post('/dropi/empaque/soltar', \App\Http\Controllers\Dropi\SoltarEmpaqueController::class)->middleware('throttle:60,1')->name('dropi.empaque.soltar');
+    // La fila de empaque en PDF, en el orden en que van a salir (9-dic-2026, la señora Lahida).
+    Route::get('/dropi/empaque/fila/pdf', \App\Http\Controllers\Dropi\FilaEmpaquePdfController::class)->middleware('throttle:20,1')->name('dropi.empaque.fila.pdf');
     // Ventas directas del e-commerce (1-dic-2026): la cotización o el pedido para el cliente.
     Route::get('/dropi/venta-directa/{venta}/pdf', [\App\Http\Controllers\Dropi\VentaDirectaPdfController::class, 'pdf'])->middleware('throttle:20,1')->name('dropi.venta-directa.pdf');
 
