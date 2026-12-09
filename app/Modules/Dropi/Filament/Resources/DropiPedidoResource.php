@@ -357,6 +357,50 @@ class DropiPedidoResource extends Resource
      * casillas marcadas. Ahora es su casilla, y la piden también las acciones
      * que escriben, para que esconder el botón no sea la única barrera.
      */
+    /** Quien puede bajar guías: lo mismo que pide GuiasVariasController. */
+    public static function puedeBajarGuias(): bool
+    {
+        $u = auth()->user();
+
+        return \App\Auth\Permisos::puede($u, 'estacion_empaque') || \App\Auth\Permisos::puede($u, 'dropi_cambiar_en_dropi');
+    }
+
+    /**
+     * Lo que encontró GuiasPorNumero, en un aviso con el botón al PDF (9-dic-2026).
+     * El PDF abre en otra pestaña desde el botón: abrirlo solo lo frena el navegador.
+     *
+     * @param  array{con_sticker: list<int>, no_encontrados: list<string>, avisos: list<string>, de_mas: int}  $r
+     */
+    public static function avisarGuias(array $r): void
+    {
+        $lineas = $r['avisos'];
+        if ($r['no_encontrados']) {
+            $lineas[] = 'No están en el ERP: ' . implode(', ', $r['no_encontrados']) . '.';
+        }
+        if ($r['de_mas'] > 0) {
+            $lineas[] = 'Sólo van las primeras ' . \App\Modules\Dropi\Services\ImprimirGuiasDropi::MAX_VARIAS . ": quedaron {$r['de_mas']} por fuera.";
+        }
+        $cuerpo = $lineas ? new \Illuminate\Support\HtmlString(implode('<br>', array_map('e', $lineas))) : null;
+
+        if ($r['con_sticker'] === []) {
+            \Filament\Notifications\Notification::make()->danger()->title('No hay guías para descargar')
+                ->body($cuerpo)->persistent()->send();
+
+            return;
+        }
+
+        $n = count($r['con_sticker']);
+        $aviso = \Filament\Notifications\Notification::make()
+            ->title($n === 1 ? '1 guía lista' : "{$n} guías listas")
+            ->body($cuerpo ?? 'Ábrelas e imprímelas: no cambia nada del pedido.')
+            ->actions([
+                \Filament\Actions\Action::make('abrirGuias')->label('Abrir PDF')->button()
+                    ->url(route('dropi.guias.varias', ['ids' => implode(',', $r['con_sticker'])]), shouldOpenInNewTab: true),
+            ])
+            ->persistent();
+        ($lineas ? $aviso->warning() : $aviso->success())->send();
+    }
+
     /**
      * El reporte que todavía está generando guías, bajando stickers o armando el
      * PDF (27-nov-2026: se generó dos veces el mismo corte con 5 minutos de

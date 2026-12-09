@@ -101,6 +101,23 @@ class ListDropiPedidos extends ListRecords
                 ->modalDescription(fn () => DropiPedidoResource::descripcionCorte(DropiPedidoResource::candidatosCorteDeHoy()))
                 ->modalSubmitActionLabel('Sí, generar el corte')
                 ->action(fn () => DropiPedidoResource::ejecutarCorte(DropiPedidoResource::candidatosCorteDeHoy())),
+            // Guías por su número, también de pedidos viejos o sin corte (9-dic-2026,
+            //   la 240067110835 no salía en «Lo que no salió del corte»).
+            Action::make('guiasPorNumero')
+                ->label('Bajar guías por número')
+                ->icon('heroicon-o-printer')
+                ->color('gray')
+                ->visible(fn () => DropiPedidoResource::puedeBajarGuias())
+                ->modalHeading('Bajar guías por número')
+                ->modalDescription('Pega o escanea números de guía o de orden de Dropi, uno por línea o separados por espacio o coma. Salen en un solo PDF, de cualquier estado o corte, sin cambiar nada del pedido.')
+                ->schema([
+                    \Filament\Forms\Components\Textarea::make('numeros')->label('Números')->rows(6)->required()
+                        ->placeholder("240067110835\n36397408313"),
+                ])
+                ->modalSubmitActionLabel('Buscar guías')
+                ->action(fn (array $data) => DropiPedidoResource::avisarGuias(
+                    \App\Modules\Dropi\Support\GuiasPorNumero::buscar((string) $data['numeros'])
+                )),
             Action::make('sincronizar')
                 ->label(fn () => self::estadoSync()['label'])
                 ->icon(fn () => self::estadoSync()['icon'])
