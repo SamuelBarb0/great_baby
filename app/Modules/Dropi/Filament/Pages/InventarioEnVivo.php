@@ -4,7 +4,6 @@ namespace App\Modules\Dropi\Filament\Pages;
 
 use App\Auth\Permisos;
 use App\Modules\Dropi\Enums\CategoriaUbicacion;
-use App\Modules\Dropi\Models\InventarioMovimiento;
 use App\Modules\Dropi\Models\InventarioUbicacion;
 use App\Modules\Dropi\Models\Producto;
 use App\Modules\Dropi\Models\ProductoVariante;
@@ -18,7 +17,7 @@ class InventarioEnVivo extends Page
 
     protected static ?string $navigationLabel = 'Inventario en vivo';
 
-    protected static ?string $title = 'Saldo de inventario por variante × ubicación';
+    protected static ?string $title = 'Inventario en vivo: lo que hay y dónde está';
 
     protected static string|\UnitEnum|null $navigationGroup = 'Productos';
 
@@ -38,104 +37,77 @@ class InventarioEnVivo extends Page
     }
 
     /**
-     * C-F3 FIX ALTO auditor · devuelve saldos de ambos modos.
-     *   Granular: key "v-{variante_id}" → [ubicacion_id => saldo]
-     *   Agregado: key "p-{producto_id}"  → [ubicacion_id => saldo]
-     * Los llamadores usan getFilas() que ya emite las keys correctas.
-     */
-    public function getSaldos(): array
-    {
-        // Saldos granulares (movs con variante_id).
-        $granulares = InventarioMovimiento::query()
-            ->select('variante_id', 'ubicacion_id', DB::raw('SUM(cantidad) as saldo'))
-            ->whereNotNull('variante_id')
-            ->groupBy('variante_id', 'ubicacion_id')
-            ->having('saldo', '!=', 0)
-            ->get();
-
-        // Saldos agregados (movs sin variante_id, con producto_id).
-        $agregados = InventarioMovimiento::query()
-            ->select('producto_id', 'ubicacion_id', DB::raw('SUM(cantidad) as saldo'))
-            ->whereNull('variante_id')
-            ->whereNotNull('producto_id')
-            ->groupBy('producto_id', 'ubicacion_id')
-            ->having('saldo', '!=', 0)
-            ->get();
-
-        $map = [];
-        foreach ($granulares as $s) {
-            $map["v-{$s->variante_id}"][$s->ubicacion_id] = (int) $s->saldo;
-        }
-        foreach ($agregados as $s) {
-            $map["p-{$s->producto_id}"][$s->ubicacion_id] = (int) $s->saldo;
-        }
-        return $map;
-    }
-
-    /**
-     * C-F3 FIX ALTO auditor · devuelve una lista de "filas" (variante o producto agregado)
-     * para que la vista itere y renderice ambos tipos con la key consistente.
-     * Cada fila tiene: key, ref, nombre, etiqueta (variante detail o "AGREGADO"), badge.
+     * Lo que hay y dónde está (Samuel, 9-dic-2026: «que sólo aparezcan los
+     * productos que ya tienen stock y dónde están ubicados»).
      *
-     * @return array<int, array{key:string, ref:string, nombre:string, etiqueta:string, esAgregado:bool}>
+     * Antes la tabla era producto × bodega: listaba todo el catálogo aunque
+     * estuviera en cero y, como las columnas eran sólo las sedes y la
+     * mercancía vive en los racks (R3-S2-N1…), lo que estaba en un rack salía
+     * como «·» en su sede. Ahora cada fila es una variante o un producto sin
+     * desglose con saldo, y al lado cada rack o bodega donde está y cuánto.
+     *
+     * @return array<int, array{key:string, ref:string, nombre:string, etiqueta:string, esAgregado:bool, total:int, ubicaciones:array<int, array{codigo:string, ruta:string, categoria:string, vendible:bool, saldo:int}>}>
      */
-    public function getFilas(): array
+    public function getFilasConStock(): array
     {
-        $b = $this->busqueda !== '' ? "%{$this->busqueda}%" : null;
+        $b = trim($this->busqueda) !== '' ? '%'.trim($this->busqueda).'%' : null;
 
-        // Variantes de productos granulares.
-        $variantes = ProductoVariante::query()
-            ->with('producto:id,nombre,referencia,desglose_stock')
-            ->whereHas('producto', fn ($p) => $p->where('desglose_stock', true))
-            ->when($b, function ($q) use ($b) {
-                $q->where(function ($qq) use ($b) {
-                    $qq->where('codigo_barras', 'like', $b)
-                       ->orWhereHas('producto', fn ($p) => $p->where('nombre', 'like', $b)->orWhere('referencia', 'like', $b));
-                });
-            })
-            ->orderBy('producto_id')->orderBy('codigo_barras')
-            ->limit(150)
-            ->get()
-            ->map(fn ($v) => [
-                'key'        => "v-{$v->id}",
-                'ref'        => (string) ($v->producto?->referencia ?? '—'),
-                'nombre'     => (string) ($v->producto?->nombre ?? '—'),
-                'etiqueta'   => trim(($v->color_nombre ?? '').' '.($v->talla ?? '').' · '.$v->codigo_barras),
-                'esAgregado' => false,
+        $saldos = DB::table('inventario_movimientos as m')
+            ->join('inventario_ubicaciones as u', 'u.id', '=', 'm.ubicacion_id')
+            ->join('productos as p', 'p.id', '=', 'm.producto_id')
+            ->leftJoin('producto_variantes as v', 'v.id', '=', 'm.variante_id')
+            ->whereNull('m.deleted_at')
+            ->where('u.activa', true)
+            ->when($this->filtroCategoria !== '', fn ($q) => $q->where('u.categoria', $this->filtroCategoria))
+            ->when($b, fn ($q) => $q->where(fn ($w) => $w->where('p.nombre', 'like', $b)->orWhere('p.referencia', 'like', $b)
+                ->orWhere('v.codigo_barras', 'like', $b)->orWhere('v.color_nombre', 'like', $b)->orWhere('u.codigo', 'like', $b)))
+            ->groupBy('m.producto_id', 'm.variante_id', 'm.ubicacion_id')
+            ->havingRaw('SUM(m.cantidad) <> 0')
+            ->get([
+                DB::raw('m.producto_id'), DB::raw('m.variante_id'), DB::raw('m.ubicacion_id'), DB::raw('SUM(m.cantidad) as saldo'),
             ]);
 
-        // Productos agregados (sin desglose).
-        $agregados = Producto::query()
-            ->where('desglose_stock', false)
-            ->when($b, fn ($q) => $q->where(fn ($qq) => $qq->where('nombre', 'like', $b)->orWhere('referencia', 'like', $b)))
-            ->orderBy('referencia')
-            ->limit(150)
-            ->get()
-            ->map(fn ($p) => [
-                'key'        => "p-{$p->id}",
-                'ref'        => (string) $p->referencia,
-                'nombre'     => (string) $p->nombre,
-                'etiqueta'   => 'AGREGADO · '.mb_strimwidth((string) ($p->descripcion ?? ''), 0, 60, '…'),
-                'esAgregado' => true,
-            ]);
+        $productos = Producto::whereIn('id', $saldos->pluck('producto_id')->unique())->get(['id', 'referencia', 'nombre', 'descripcion'])->keyBy('id');
+        $variantes = ProductoVariante::whereIn('id', $saldos->pluck('variante_id')->filter()->unique())->get(['id', 'color_nombre', 'talla', 'codigo_barras'])->keyBy('id');
+        $ubicaciones = InventarioUbicacion::with('bodega:id,nombre')->whereIn('id', $saldos->pluck('ubicacion_id')->unique())->get()->keyBy('id');
 
-        return $variantes->concat($agregados)->all();
-    }
+        $filas = [];
+        foreach ($saldos as $s) {
+            $key = $s->variante_id ? "v-{$s->variante_id}" : "p-{$s->producto_id}";
+            $p = $productos[$s->producto_id] ?? null;
+            $v = $s->variante_id ? ($variantes[$s->variante_id] ?? null) : null;
+            $u = $ubicaciones[$s->ubicacion_id];
+            $filas[$key] ??= [
+                'key' => $key,
+                'ref' => (string) ($p?->referencia ?? '—'),
+                'nombre' => (string) ($p?->nombre ?? '—'),
+                'etiqueta' => $v
+                    ? trim(($v->color_nombre ?? '').' '.($v->talla ?? '').' · '.$v->codigo_barras)
+                    : 'AGREGADO'.($p?->descripcion ? ' · '.mb_strimwidth((string) $p->descripcion, 0, 60, '…') : ''),
+                'esAgregado' => $v === null,
+                'total' => 0,
+                'ubicaciones' => [],
+            ];
+            $filas[$key]['total'] += (int) $s->saldo;
+            $filas[$key]['ubicaciones'][] = [
+                'codigo' => (string) $u->codigo,
+                'ruta' => $u->rutaCompleta(),
+                'categoria' => $u->categoria?->label() ?? (string) $u->categoria,
+                'vendible' => (bool) $u->disponible_para_venta,
+                'saldo' => (int) $s->saldo,
+            ];
+        }
 
-    /** @return \Illuminate\Support\Collection<int, InventarioUbicacion> */
-    public function getUbicaciones()
-    {
-        return InventarioUbicacion::query()
-            ->where('activa', true)
-            // Una columna por BODEGA. Con las 435 posiciones cargadas esta
-            // matriz pasaba a 491 columnas y ~98.000 celdas. Es la misma
-            // corrección que en DropiReportesController; son dos copias de la
-            // misma pantalla.
-            ->whereNull('bodega_id')
-            ->when($this->filtroCategoria !== '', fn ($q) => $q->where('categoria', $this->filtroCategoria))
-            ->orderByRaw("FIELD(categoria, 'venta','reserva_proveedor','garantia','averia_reparar','averia_baja','cuarentena')")
-            ->orderBy('codigo')
-            ->get();
+        // Sólo lo que tiene stock: un producto que quedó en cero (o en negativo
+        // sumando todo) no es inventario que se pueda buscar en la bodega.
+        $filas = array_filter($filas, fn ($f) => $f['total'] > 0);
+        foreach ($filas as &$f) {
+            usort($f['ubicaciones'], fn ($a, $c) => $c['saldo'] <=> $a['saldo']);
+        }
+        unset($f);
+        uasort($filas, fn ($a, $c) => [$a['ref'], $a['etiqueta']] <=> [$c['ref'], $c['etiqueta']]);
+
+        return array_values($filas);
     }
 
     public function getCategorias(): array

@@ -58,6 +58,33 @@ it('pinta el saldo de cada variante y de cada producto sin desglose en su ubicac
         ->assertSee('9,398');                // «Unidades totales» cuadra con las celdas
 });
 
+it('sólo lista lo que tiene stock y dice en qué rack está (Samuel, 9-dic)', function () {
+    $rack = InventarioUbicacion::create(['bodega_id' => $this->bodega->id, 'codigo' => 'R3-S2-N1-D', 'nombre' => 'Rack 3 · Sección 2 · Nivel 1', 'categoria' => CategoriaUbicacion::Venta, 'activa' => true]);
+    $enRack = Producto::sinKardexAutomatico(fn () => Producto::create([
+        'referencia' => 'RS-9021C', 'nombre' => 'La vaca lola', 'precio_proveedor' => 1, 'activo' => true, 'desglose_stock' => false,
+    ]));
+    InventarioMovimiento::create(['tipo' => 'ingreso', 'costo_unit' => 1, 'producto_id' => $enRack->id, 'ubicacion_id' => $rack->id, 'cantidad' => 174]);
+    $agotado = Producto::sinKardexAutomatico(fn () => Producto::create([
+        'referencia' => 'AGO-001', 'nombre' => 'Producto agotado', 'precio_proveedor' => 1, 'activo' => true, 'desglose_stock' => false,
+    ]));
+    InventarioMovimiento::create(['tipo' => 'ingreso', 'costo_unit' => 1, 'producto_id' => $agotado->id, 'ubicacion_id' => $this->bodega->id, 'cantidad' => 5]);
+    InventarioMovimiento::create(['tipo' => 'egreso', 'costo_unit' => 1, 'producto_id' => $agotado->id, 'ubicacion_id' => $this->bodega->id, 'cantidad' => -5]);
+    Producto::sinKardexAutomatico(fn () => Producto::create([
+        'referencia' => 'SIN-MOV', 'nombre' => 'Nunca tuvo stock', 'precio_proveedor' => 1, 'activo' => true, 'desglose_stock' => false,
+    ]));
+    $this->actingAs($this->aracely);
+
+    Livewire::test(InventarioEnVivo::class)
+        ->assertSee('La vaca lola')
+        ->assertSee('R3-S2-N1-D')
+        ->assertSeeHtml('>174</span>')
+        ->assertDontSee('Producto agotado')
+        ->assertDontSee('Nunca tuvo stock')
+        ->set('busqueda', 'R3-S2')
+        ->assertSee('La vaca lola')
+        ->assertDontSee('Mordedera sin desglose');
+});
+
 it('el buscador y el filtro de categoría siguen filtrando filas y columnas', function () {
     $this->actingAs($this->aracely);
 
