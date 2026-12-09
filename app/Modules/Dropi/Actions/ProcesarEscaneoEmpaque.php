@@ -105,6 +105,19 @@ class ProcesarEscaneoEmpaque
                     ];
                 }
 
+                // Un pedido que no puede pasar a «Alistando» no se abre (9-dic-2026,
+                //   video de bodega: la guía 36397408313, «Gestionado en Dropi» desde
+                //   el arranque, reventaba la pantalla con «Error al cargar la página»).
+                //   Cancelados, devoluciones y lo del flujo anterior: se dice por qué.
+                if ($pedido->estado !== EstadoPedidoDropi::Alistando
+                    && ! $pedido->estado->puedeIrA(EstadoPedidoDropi::Alistando, 'manual')) {
+                    return [
+                        'tipo' => 'error',
+                        'mensaje' => "Pedido {$codigo} está «{$pedido->estado->label()}»: no se empaca aquí. Si sí va a salir, avísale a Samuel.",
+                        'sonido' => 'error',
+                    ];
+                }
+
                 // Rechazar guía sin ítems (empaque fantasma).
                 $totalUnidades = (int) $pedido->items->sum(fn ($it) => $it->unidadesErp());
                 if ($totalUnidades === 0) {

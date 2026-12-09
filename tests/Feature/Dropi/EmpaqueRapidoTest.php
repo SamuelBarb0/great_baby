@@ -1048,3 +1048,35 @@ it('la lupa 🔍 muestra el pedido del ERP y de Dropi con las notas, y avisa si 
     // Sólo leyó: el pedido sigue igual.
     expect((int) $p->fresh()->items()->sum('cantidad'))->toBe(2);
 });
+
+it('escanear un pedido que no se empaca dice por qué y no revienta la pantalla (9-dic-2026)', function () {
+    // Video de bodega: la guía 36397408313, «Gestionado en Dropi» desde el arranque,
+    //   salía con «Error al cargar la página» (transición inválida → alistando).
+    $this->actingAs($this->empacador);
+    $estados = [
+        'ER-GES' => EstadoPedidoDropi::GestionadoEnDropi,
+        'ER-CAN' => EstadoPedidoDropi::CanceladoGb,
+        'ER-DEV' => EstadoPedidoDropi::DevolucionEnCamino,
+    ];
+    foreach ($estados as $guia => $estado) {
+        $p = erPedido($guia, 'ER-VOL', '2026-11-30 08:00');
+        DropiPedido::whereKey($p->id)->update(['estado' => $estado->value]);
+
+        Livewire::test(EstacionEmpaque::class)
+            ->set('codigo', $guia)
+            ->call('escanear')
+            ->assertSet('pedidoActivoId', null)
+            ->assertSet('ultimoResultado.tipo', 'error')
+            ->assertSet('ultimoResultado.mensaje', "Pedido {$guia} está «{$estado->label()}»: no se empaca aquí. Si sí va a salir, avísale a Samuel.");
+
+        // Nada cambió: ni estado ni registro de empaque.
+        expect($p->fresh()->estado)->toBe($estado)
+            ->and(EmpaqueRegistro::where('pedido_id', $p->id)->exists())->toBeFalse();
+    }
+
+    // Un pedido normal se sigue abriendo.
+    $ok = erPedido('ER-OK', 'ER-VOL', '2026-11-30 09:00');
+    Livewire::test(EstacionEmpaque::class)->set('codigo', 'ER-OK')->call('escanear')
+        ->assertSet('pedidoActivoId', $ok->id)
+        ->assertSet('ultimoResultado.tipo', 'pedido_abierto');
+});
