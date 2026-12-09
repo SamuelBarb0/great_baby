@@ -29,6 +29,14 @@ enum CategoriaUbicacion: string
      */
     case Cuarentena = 'cuarentena';
 
+    /**
+     * Mercancía guardada en un espacio prestado de otra bodega (Ara en la
+     * bodega grande, reunión del 9-dic-2026). Es de quien la guarda y está
+     * contada, pero no se despacha de ahí: sale con un traslado que aprueba el
+     * encargado de esa bodega, y se vende cuando llega a un rack de venta.
+     */
+    case Almacenaje = 'almacenaje';
+
     public function label(): string
     {
         return match ($this) {
@@ -38,6 +46,7 @@ enum CategoriaUbicacion: string
             self::Garantia => 'Reservado para garantía',
             self::ReservaProveedor => 'Reserva de proveedor',
             self::Cuarentena => 'En piso — sin entrar a estantería',
+            self::Almacenaje => 'Almacenaje — sale con traslado aprobado',
         };
     }
 
@@ -45,7 +54,7 @@ enum CategoriaUbicacion: string
     {
         return match ($this) {
             self::Venta, self::ReservaProveedor => true,
-            self::AveriaReparar, self::AveriaBaja, self::Garantia, self::Cuarentena => false,
+            self::AveriaReparar, self::AveriaBaja, self::Garantia, self::Cuarentena, self::Almacenaje => false,
         };
     }
 }

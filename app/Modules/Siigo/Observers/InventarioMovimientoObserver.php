@@ -49,9 +49,25 @@ class InventarioMovimientoObserver
         // Sin costo_unit no hay asiento posible (valor = 0).
         if ((float) $m->costo_unit <= 0) return;
 
+        // Un traslado entre dos ubicaciones con la misma cuenta de inventario
+        //   (de un rack a otro, 9-dic-2026) no mueve plata: el asiento sumaría
+        //   cero. Igual que las reclasificaciones, no se manda.
+        if (str_starts_with((string) $m->tipo, 'traslado_') && self::mismaCuentaEnLasDosPuntas($m)) return;
+
         $id = $m->id;
         DB::afterCommit(function () use ($id) {
             PushAsientoASiigo::dispatch($id);
         });
+    }
+
+    private static function mismaCuentaEnLasDosPuntas(InventarioMovimiento $m): bool
+    {
+        if ($m->referencia_tipo !== \App\Modules\Inventario\Models\Traslado::class || ! $m->referencia_id) {
+            return false;
+        }
+        $t = \App\Modules\Inventario\Models\Traslado::with(['origen', 'destino'])->find($m->referencia_id);
+
+        return $t && $t->origen && $t->destino
+            && $t->origen->ctaInventarioEfectiva() === $t->destino->ctaInventarioEfectiva();
     }
 }

@@ -86,6 +86,14 @@ class EjecutarTraslado
                 );
             }
 
+            // Dropi (9-dic-2026) · lo que sale de una bodega con encargado sale
+            //   con su aprobación.
+            if ($traslado->requiereAprobacionDelOrigen() && ! $traslado->aprobado_at) {
+                throw new InvalidArgumentException(
+                    "Traslado {$traslado->numero}: falta la aprobación del encargado de {$traslado->origen?->nombre}."
+                );
+            }
+
             $items = $traslado->items()->orderBy('id')->get();
             if ($items->isEmpty()) {
                 throw new InvalidArgumentException('El traslado no tiene ítems.');
@@ -463,6 +471,18 @@ class EjecutarTraslado
          * mercancía de Exhibición hacia una bodega ajena.
          */
         if ($traslado->motivo === Traslado::MOTIVO_SURTIDO && $this->esSurtidoDelRespaldo($traslado, $u)) {
+            return;
+        }
+
+        /*
+         * TRASLADOS DE DROPI (9-dic-2026) · los opera quien tiene la casilla
+         * `dropi_traslados`, y también el encargado del origen: es él quien
+         * aprueba y, al aprobar, el traslado sale. Sin lo segundo, don Jorge
+         * aprobaba y recibía un 403 porque el destino (un rack de Ara) no es
+         * una bodega suya.
+         */
+        if ($traslado->motivo === Traslado::MOTIVO_DROPI
+            && (\App\Auth\Permisos::puede($u, 'dropi_traslados') || $traslado->responsableDelOrigen() === (int) $u->id)) {
             return;
         }
 

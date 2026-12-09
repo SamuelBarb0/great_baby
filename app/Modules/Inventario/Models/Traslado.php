@@ -44,6 +44,48 @@ class Traslado extends Model implements AuditableContract
      */
     public const MOTIVO_SURTIDO = 'surtido_respaldo';
 
+    /**
+     * Traslado hecho desde el panel de Dropi (reunión con Laida, 9-dic-2026).
+     *
+     * Ara guarda mercancía en un espacio de la bodega grande y la mueve entre
+     * sus racks. Lo que sale de una bodega que tiene encargado lo aprueba ese
+     * encargado antes de salir (`requiereAprobacionDelOrigen`). La regla vive
+     * sólo en este motivo: los traslados de /app siguen como estaban.
+     */
+    public const MOTIVO_DROPI = 'dropi';
+
+    /** Quién responde por el origen: el encargado de la ubicación o, si no tiene, el de su sede. */
+    public function responsableDelOrigen(): ?int
+    {
+        $origen = $this->origen;
+        $id = $origen?->responsable_user_id ?: $origen?->bodega?->responsable_user_id;
+
+        return $id ? (int) $id : null;
+    }
+
+    /**
+     * ¿Hay que esperar la aprobación del encargado del origen?
+     *
+     * Sólo en los traslados de Dropi, y sólo si quien lo pide no es el
+     * encargado mismo: mover lo propio no se autoriza a uno mismo.
+     */
+    public function requiereAprobacionDelOrigen(): bool
+    {
+        $responsable = $this->responsableDelOrigen();
+
+        return $this->motivo === self::MOTIVO_DROPI
+            && $responsable !== null
+            && $responsable !== (int) $this->solicitado_por;
+    }
+
+    /** ¿Origen y destino están en la misma sede? Entonces no hay viaje: se mueve en un paso. */
+    public function esDentroDeLaMismaSede(): bool
+    {
+        $sede = fn ($u) => $u ? (int) ($u->bodega_id ?: $u->id) : null;
+
+        return $sede($this->origen) !== null && $sede($this->origen) === $sede($this->destino);
+    }
+
     public const ESTADOS_MERCANCIA = [
         'completo' => 'Completa y en buen estado',
         'incompleto' => 'Incompleta',
