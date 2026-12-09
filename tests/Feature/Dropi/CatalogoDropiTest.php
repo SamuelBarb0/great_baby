@@ -278,6 +278,72 @@ it('la lectura de cada hora suma al índice y la completa lee sin filtro de bode
         ->and(app(CatalogoDropi::class)->foto()['productos'])->toHaveCount(8);
 });
 
+/*
+ * 9-dic-2026 (Samuel): «Mis productos en Dropi» vuelve a mostrar lo que está en
+ * cero. La foto no lo trae (filtro de bodega); el índice, con su ficha, sí.
+ */
+it('«Mis productos en Dropi» suma con stock 0 lo que el índice tiene y la foto no', function () {
+    $catalogo = app(CatalogoDropi::class);
+    // La lectura completa ve el tapete, los bloques y una pelota con stock en otra bodega.
+    (fn () => $this->sumarAlIndice([
+        CatalogoDropi::resumir(catSimple(1, 'D2341', 'TAPETE MAGICO', stock: 9)),
+        CatalogoDropi::resumir(catVariable(2, '2801-16', 'BLOQUES SUAVES', [[2508490, '40 PZS', 3], [2508491, '80 PZS', 0]])),
+        CatalogoDropi::resumir(catSimple(50, 'ZZ-50', 'PELOTA SIN STOCK', stock: 4)),
+    ], completo: true))->call($catalogo);
+    // La foto de cada hora sólo trae el tapete.
+    Storage::disk('local')->put(CatalogoDropi::FOTO, json_encode(['leido_at' => now()->toIso8601String(),
+        'productos' => [CatalogoDropi::resumir(catSimple(1, 'D2341', 'TAPETE MAGICO', stock: 9))]]));
+
+    $mis = collect(app(CatalogoDropi::class)->misProductos()['productos'])->keyBy('id');
+
+    expect($mis->keys()->sort()->values()->all())->toBe([1, 2, 50])
+        // El de la foto sigue con su stock; los del índice, en cero.
+        ->and($mis[1]['stock'])->toBe(9)
+        ->and($mis[2]['stock'])->toBe(0)
+        ->and($mis[50]['stock'])->toBe(0)
+        // Con su ficha completa: colores, precio y vínculo.
+        ->and(array_column($mis[2]['variaciones'], 'variacion'))->toBe(['40 PZS', '80 PZS'])
+        ->and(array_column($mis[2]['variaciones'], 'stock'))->toBe([0, 0])
+        ->and($mis[2]['precio_min'])->toEqual(30000)
+        ->and($mis[2]['vinculo'])->toBe('no')
+        // No toca la foto.
+        ->and(app(CatalogoDropi::class)->foto()['productos'])->toHaveCount(1);
+});
+
+it('no vuelve lo que dejó de salir en la lectura completa, ni lo indexado sin ficha', function () {
+    $catalogo = app(CatalogoDropi::class);
+    Carbon\Carbon::setTestNow('2026-12-09 08:00');
+    (fn () => $this->sumarAlIndice([CatalogoDropi::resumir(catSimple(60, 'ARCH-60', 'ARCHIVADO EN DROPI'))], completo: true))->call($catalogo);
+    // La siguiente lectura completa ya no lo trae (se archivó en Dropi).
+    Carbon\Carbon::setTestNow('2026-12-10 08:00');
+    (fn () => $this->sumarAlIndice([CatalogoDropi::resumir(catSimple(61, 'VIVO-61', 'SIGUE EN DROPI', stock: 0))], completo: true))->call($catalogo);
+    // Y la de cada hora, después, trae otro que sí tiene stock.
+    Carbon\Carbon::setTestNow('2026-12-10 09:00');
+    (fn () => $this->sumarAlIndice([CatalogoDropi::resumir(catSimple(1, 'D2341', 'TAPETE MAGICO'))]))->call($catalogo);
+    // Uno indexado antes del 9-dic: sólo id, nombre, SKU y llaves.
+    $datos = json_decode(Storage::disk('local')->get(CatalogoDropi::INDICE), true);
+    $datos['productos'][70] = ['id' => 70, 'nombre' => 'VIEJO', 'sku' => 'V-70', 'llaves' => ['V-70']];
+    Storage::disk('local')->put(CatalogoDropi::INDICE, json_encode($datos));
+    Storage::disk('local')->put(CatalogoDropi::FOTO, json_encode(['leido_at' => now()->toIso8601String(),
+        'productos' => [CatalogoDropi::resumir(catSimple(1, 'D2341', 'TAPETE MAGICO'))]]));
+
+    $ids = collect(app(CatalogoDropi::class)->misProductos()['productos'])->pluck('id')->sort()->values()->all();
+    Carbon\Carbon::setTestNow();
+
+    expect($ids)->toBe([1, 61])
+        // El completo_at se conserva en la lectura de cada hora.
+        ->and(json_decode(Storage::disk('local')->get(CatalogoDropi::INDICE), true)['completo_at'])->toStartWith('2026-12-10T08:00')
+        // Y la búsqueda por SKU sigue viendo todo lo indexado.
+        ->and(array_keys(app(CatalogoDropi::class)->indice()))->toEqualCanonicalizing([60, 61, 1, 70]);
+});
+
+it('con el índice dañado, «Mis productos en Dropi» sigue con la foto', function () {
+    app(CatalogoDropi::class)->actualizar();
+    Storage::disk('local')->put(CatalogoDropi::INDICE, '{esto no es json');
+
+    expect(app(CatalogoDropi::class)->misProductos()['productos'])->toHaveCount(8);
+});
+
 it('sin índice, o con el índice dañado, la búsqueda sigue con la lectura como antes', function () {
     $this->tapete->forceFill(['dropi_sku' => '1'])->save();
     app(CatalogoDropi::class)->actualizar();

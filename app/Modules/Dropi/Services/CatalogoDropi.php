@@ -47,6 +47,11 @@ class CatalogoDropi
      * sigue igual y esto es aparte: id, nombre, SKU y llaves de todo lo que Dropi
      * ha mostrado alguna vez. Sólo crece (lo que deja de salir se queda) y sólo
      * lo lee la búsqueda.
+     *
+     * 9-dic-2026 (Samuel: «volverle a poner los productos que no tienen stock»):
+     * cada producto guarda además su `ficha` completa (como la deja `resumir()`)
+     * y cuándo se vio. Con eso «Mis productos en Dropi» vuelve a mostrar, con
+     * stock 0, lo que no salió en la foto. Ver `sinStockDelIndice()`.
      */
     public const INDICE = 'dropi/catalogo-indice.json';
 
@@ -154,7 +159,7 @@ class CatalogoDropi
             }
         }
 
-        return ['leidos' => count($productos), 'indice' => $this->sumarAlIndice(array_values($productos))];
+        return ['leidos' => count($productos), 'indice' => $this->sumarAlIndice(array_values($productos), completo: true)];
     }
 
     /**
@@ -165,38 +170,86 @@ class CatalogoDropi
      */
     public function indice(): array
     {
+        $datos = $this->leerIndice();
+
+        return is_array($datos['productos'] ?? null) ? $datos['productos'] : [];
+    }
+
+    /** El archivo del índice tal cual, o [] si no existe o está dañado. */
+    private function leerIndice(): array
+    {
         if (! Storage::disk('local')->exists(self::INDICE)) {
             return [];
         }
         $datos = json_decode((string) Storage::disk('local')->get(self::INDICE), true);
 
-        return is_array($datos['productos'] ?? null) ? $datos['productos'] : [];
+        return is_array($datos) ? $datos : [];
     }
 
     /**
      * Suma productos (como los deja `resumir()`) al índice: el que ya estaba se
-     * actualiza, el que no vino se queda.
+     * actualiza, el que no vino se queda. Con `$completo` (la lectura sin filtro
+     * de bodega) queda anotado cuándo se vio el catálogo entero.
      *
      * @param  list<array>  $productos
      * @return int productos en el índice
      */
-    private function sumarAlIndice(array $productos): int
+    private function sumarAlIndice(array $productos, bool $completo = false): int
     {
-        $indice = $this->indice();
+        $datos = $this->leerIndice();
+        $indice = is_array($datos['productos'] ?? null) ? $datos['productos'] : [];
+        $ahora = now()->toIso8601String();
         foreach ($productos as $p) {
             $indice[(int) $p['id']] = [
                 'id' => (int) $p['id'],
                 'nombre' => (string) $p['nombre'],
                 'sku' => $p['sku'] ?? null,
                 'llaves' => array_values(array_column($p['llaves'] ?? [], 'llave')),
+                'ficha' => $p,
+                'visto_at' => $ahora,
             ];
         }
-        Storage::disk('local')->put(self::INDICE, json_encode(
-            ['actualizado_at' => now()->toIso8601String(), 'productos' => $indice],
-            JSON_UNESCAPED_UNICODE,
-        ));
+        Storage::disk('local')->put(self::INDICE, json_encode([
+            'actualizado_at' => $ahora,
+            'completo_at' => $completo ? $ahora : ($datos['completo_at'] ?? null),
+            'productos' => $indice,
+        ], JSON_UNESCAPED_UNICODE));
 
         return count($indice);
+    }
+
+    /**
+     * Lo del índice que no salió en la foto, con stock 0 en cada llave: la foto
+     * va filtrada por nuestra bodega y Dropi así deja fuera lo que está en cero.
+     *
+     * Sólo cuenta lo que trae `ficha` (lo indexado antes del 9-dic no la tiene
+     * hasta la próxima `dropi:indice-catalogo`) y lo que se vio en la última
+     * lectura completa o después: lo que se archivó en Dropi deja de salir ahí
+     * y así no vuelve a aparecer aunque el índice lo guarde para buscar.
+     *
+     * @param  array<int, array>  $enFoto  productos de la foto
+     * @return list<array> como los deja `resumir()`
+     */
+    private function sinStockDelIndice(array $enFoto): array
+    {
+        $datos = $this->leerIndice();
+        $desde = isset($datos['completo_at']) ? \Illuminate\Support\Carbon::parse($datos['completo_at']) : null;
+        $yaEstan = array_flip(array_map(fn ($p) => (int) $p['id'], $enFoto));
+
+        $faltan = [];
+        foreach (($datos['productos'] ?? []) as $id => $e) {
+            $ficha = $e['ficha'] ?? null;
+            if (! is_array($ficha) || ! is_array($ficha['llaves'] ?? null) || isset($yaEstan[(int) $id])) {
+                continue;
+            }
+            if ($desde && (! isset($e['visto_at']) || \Illuminate\Support\Carbon::parse($e['visto_at'])->lt($desde))) {
+                continue;
+            }
+            $ficha['llaves'] = array_map(fn ($ll) => array_merge($ll, ['stock' => 0]), $ficha['llaves']);
+            $faltan[] = $ficha;
+        }
+
+        return $faltan;
     }
 
     /** Una página, esperando lo que Dropi pida si responde «Too Many Attempts». Sin bodega, todo el catálogo. */
@@ -455,7 +508,8 @@ class CatalogoDropi
 
     /**
      * «Mis productos en Dropi»: el catálogo tal cual está en Dropi, producto por
-     * producto, con cada variación y si ya está vinculada al ERP. Sólo lee la foto.
+     * producto, con cada variación y si ya está vinculada al ERP. Lee la foto y,
+     * con stock 0, lo que el índice tiene y la foto no (ver `sinStockDelIndice()`).
      *
      * @return array{leido_at: ?string, productos: array<int, array>}
      */
@@ -464,6 +518,13 @@ class CatalogoDropi
         $foto = $this->foto();
         if (! $foto) {
             return ['leido_at' => null, 'productos' => []];
+        }
+
+        // Si el índice falla, la pantalla sigue con la foto, como antes del 9-dic.
+        try {
+            $foto['productos'] = array_merge($foto['productos'], $this->sinStockDelIndice($foto['productos']));
+        } catch (\Throwable $e) {
+            report($e);
         }
 
         $vinculos = DropiVinculoProducto::query()->with(['variante.producto', 'producto'])->get()->keyBy('sku_dropi');
