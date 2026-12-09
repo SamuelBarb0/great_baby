@@ -43,6 +43,22 @@ class ListDropiPedidos extends ListRecords
             ->when(\App\Modules\Dropi\Enums\EstadoPedidoDropi::tryFrom((string) $this->etapa), fn (Builder $q, $e) => $q->where('estado', $e));
     }
 
+    /** La lista de «Bajar guías por número» mientras se escanea: ✔ lista, ⚠ mirar antes, ✖ no está. */
+    public static function vistaGuias(string $texto): \Illuminate\Support\HtmlString
+    {
+        $filas = \App\Modules\Dropi\Support\GuiasPorNumero::filas($texto);
+        if ($filas === []) {
+            return new \Illuminate\Support\HtmlString('<span style="opacity:.7">Escanea la primera guía.</span>');
+        }
+        $marca = ['ok' => ['✔', '#16a34a'], 'aviso' => ['⚠', '#d97706'], 'no' => ['✖', '#dc2626']];
+        $html = collect($filas)->map(fn (array $f) => '<div style="padding:2px 0"><b style="color:' . $marca[$f['estado']][1] . '">'
+            . $marca[$f['estado']][0] . ' ' . e($f['numero']) . '</b> · ' . e($f['texto']) . '</div>')->implode('');
+        $listas = count(array_filter($filas, fn ($f) => $f['estado'] !== 'no'));
+
+        return new \Illuminate\Support\HtmlString('<div style="font-weight:600;margin-bottom:4px">' . count($filas) . ' escaneada(s) · '
+            . $listas . ' encontrada(s)</div><div style="max-height:16rem;overflow:auto">' . $html . '</div>');
+    }
+
     public function quitarEtapa(): void
     {
         $this->etapa = null;
@@ -101,6 +117,29 @@ class ListDropiPedidos extends ListRecords
                 ->modalDescription(fn () => DropiPedidoResource::descripcionCorte(DropiPedidoResource::candidatosCorteDeHoy()))
                 ->modalSubmitActionLabel('Sí, generar el corte')
                 ->action(fn () => DropiPedidoResource::ejecutarCorte(DropiPedidoResource::candidatosCorteDeHoy())),
+            // Guías por su número, también de pedidos viejos o sin corte (9-dic-2026,
+            //   la 240067110835 no salía en «Lo que no salió del corte»).
+            Action::make('guiasPorNumero')
+                ->label('Bajar guías por número')
+                ->icon('heroicon-o-printer')
+                ->color('gray')
+                ->visible(fn () => DropiPedidoResource::puedeBajarGuias())
+                ->modalHeading('Bajar guías por número')
+                ->modalDescription('Escanea las guías una tras otra (o pega los números de guía o de orden de Dropi). Salen en un solo PDF, de cualquier estado o corte, sin cambiar nada del pedido.')
+                ->schema([
+                    // Listo para el escáner (9-dic-2026): el cursor entra solo, cada
+                    //   Enter del escáner deja la guía en su línea y abajo se ve qué es.
+                    \Filament\Forms\Components\Textarea::make('numeros')->label('Guías')->rows(6)->required()
+                        ->autofocus()
+                        ->live(debounce: 500)
+                        ->placeholder("240067110835\n36397408313"),
+                    \Filament\Forms\Components\Placeholder::make('escaneadas')->hiddenLabel()
+                        ->content(fn (\Filament\Schemas\Components\Utilities\Get $get) => self::vistaGuias((string) $get('numeros'))),
+                ])
+                ->modalSubmitActionLabel('Bajar las guías')
+                ->action(fn (array $data) => DropiPedidoResource::avisarGuias(
+                    \App\Modules\Dropi\Support\GuiasPorNumero::buscar((string) $data['numeros'])
+                )),
             Action::make('sincronizar')
                 ->label(fn () => self::estadoSync()['label'])
                 ->icon(fn () => self::estadoSync()['icon'])
