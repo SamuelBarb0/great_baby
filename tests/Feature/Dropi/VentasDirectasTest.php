@@ -195,3 +195,24 @@ it('el buscador de producto lista al abrir y busca palabra por palabra, también
         ->and(VentasDirectas::buscarProductos('bicicleta'))->toHaveKeys([$bici->id, $otra->id])
         ->and(VentasDirectas::buscarProductos('100%'))->toBe([]);
 });
+
+it('al escribir en «Producto» o en «Cliente» del formulario sí busca (video de bodega, 10-dic: «no me salen los productos»)', function () {
+    // Filament le pasa el texto al closure POR NOMBRE ($search). Con `fn (string $s)`
+    //   cada tecla lanzaba «[$s] was unresolvable» y el campo quedaba sin resultados.
+    $campos = [];
+    $recorrer = function (array $componentes) use (&$recorrer, &$campos) {
+        foreach ($componentes as $c) {
+            if ($c instanceof \Filament\Forms\Components\Select) {
+                $campos[$c->getName()] = $c;
+            }
+            $hijos = (new ReflectionProperty($c, 'childComponents'))->getValue($c);
+            foreach ($hijos as $grupo) {
+                $recorrer(is_array($grupo) ? $grupo : []);
+            }
+        }
+    };
+    $recorrer((new ReflectionMethod(VentasDirectasDropi::class, 'formulario'))->invoke(null));
+
+    expect($campos['producto_id']->getSearchResults('cubo'))->toHaveKey($this->producto->id)
+        ->and($campos['contacto_id']->getSearchResults('jorge'))->toHaveKey($this->cliente->id);
+});

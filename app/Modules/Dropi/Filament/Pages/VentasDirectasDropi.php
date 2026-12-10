@@ -68,8 +68,10 @@ class VentasDirectasDropi extends PaginaTablaDropi
         return [
             Grid::make(3)->schema([
                 Select::make('contacto_id')->label('Cliente')->required()->searchable()->columnSpan(2)
-                    ->getSearchResultsUsing(fn (string $s) => Contacto::query()
-                        ->where(fn ($q) => $q->where('nombre_completo', 'like', "%{$s}%")->orWhere('razon_social', 'like', "%{$s}%")->orWhere('numero_documento', 'like', "{$s}%"))
+                    // Filament pasa el texto por NOMBRE: tiene que llamarse $search
+                    //   (con $s fallaba cada búsqueda, video de bodega del 10-dic).
+                    ->getSearchResultsUsing(fn (string $search) => Contacto::query()
+                        ->where(fn ($q) => $q->where('nombre_completo', 'like', "%{$search}%")->orWhere('razon_social', 'like', "%{$search}%")->orWhere('numero_documento', 'like', "{$search}%"))
                         ->limit(30)->get()->mapWithKeys(fn ($c) => [$c->id => trim(($c->razon_social ?: $c->nombre_completo).' · '.$c->numero_documento, ' ·')])->all())
                     ->getOptionLabelUsing(fn ($value) => ($c = Contacto::find($value)) ? trim(($c->razon_social ?: $c->nombre_completo).' · '.$c->numero_documento, ' ·') : $value)
                     // Lahida, 3-dic-2026: el cliente se crea aquí mismo, sin ir a
@@ -118,7 +120,7 @@ class VentasDirectasDropi extends PaginaTablaDropi
                     Select::make('producto_id')->label('Producto')->required()->searchable()->live()->columnSpan(5)
                         // Al abrir ya muestra productos; al escribir, busca palabra por palabra.
                         ->options(fn () => VentasDirectas::buscarProductos())
-                        ->getSearchResultsUsing(fn (string $s) => VentasDirectas::buscarProductos($s, 30))
+                        ->getSearchResultsUsing(fn (string $search) => VentasDirectas::buscarProductos($search, 30))
                         ->getOptionLabelUsing(fn ($value) => ($p = Producto::find($value)) ? "{$p->referencia} · {$p->nombre}" : $value)
                         // El precio sugerido es el que se le cobra al dropshipper en Dropi.
                         ->afterStateUpdated(function (Set $set, $state) {
