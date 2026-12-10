@@ -387,6 +387,9 @@ Route::middleware(['web', 'auth'])->prefix('app')->group(function () {
     Route::post('/inventario/importar-cliente', [\App\Http\Controllers\App\ImportarInventarioClienteController::class, 'procesar'])->middleware('throttle:30,1')->name('app.inventario.importar.cliente.procesar');
     // Documento de cada carga masiva: motivo, referencias y su asiento contable.
     Route::get('/inventario/cargas/{carga}', [\App\Http\Controllers\App\CargasInventarioController::class, 'show'])->middleware('throttle:60,1')->name('app.inventario.cargas.show');
+    // Valorización por categoría en Excel (reunión 9-dic, punto 8): la de una carga y la de hoy.
+    Route::get('/inventario/cargas/{carga}/valorizacion', [\App\Http\Controllers\App\ValorizacionInventarioController::class, 'carga'])->middleware('throttle:20,1')->name('app.inventario.cargas.valorizacion');
+    Route::get('/inventario/valorizacion', [\App\Http\Controllers\App\ValorizacionInventarioController::class, 'hoy'])->middleware('throttle:20,1')->name('app.inventario.valorizacion');
     // Re-audit M3 PATRÓN θ (SEG-A3) · throttle en /app/inventario/* — antes sin
     //   límite; kardex agregaba 500 movs, reporte-stock hacía SUM group by sobre
     //   todo el kardex. Un actor autenticado saturaba la DB con requests.

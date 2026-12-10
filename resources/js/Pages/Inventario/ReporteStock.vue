@@ -1,6 +1,6 @@
 <script setup>
 import { Head } from '@inertiajs/vue3';
-import { BarChart3, MapPin, Package, DollarSign, Cloud, CloudOff, Search } from 'lucide-vue-next';
+import { BarChart3, MapPin, Package, DollarSign, Cloud, CloudOff, Search, Download } from 'lucide-vue-next';
 import { ref, computed, watch } from 'vue';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import { useMoney } from '@/composables/useMoney';
@@ -69,6 +69,11 @@ const totalFiltrado = computed(() => ({
                 <p class="text-sm text-surface-500 mt-1">
                     Valorización de inventario a costo promedio ponderado (base contable SIIGO).
                 </p>
+                <!-- Reunión 9-dic, punto 8: referencia, cantidad, costo y total agrupado por categoría. -->
+                <a href="/app/inventario/valorizacion"
+                   class="mt-2 inline-flex items-center gap-1 text-sm font-semibold text-brand-600 hover:underline">
+                    <Download class="h-4 w-4"/> Valorización de hoy por categoría (Excel)
+                </a>
             </div>
 
             <!-- KPIs incluyen valorización -->

@@ -1,7 +1,7 @@
 <script setup>
 import { computed } from 'vue';
 import { Head, Link } from '@inertiajs/vue3';
-import { ArrowLeft, PackagePlus, Scale, AlertTriangle, ExternalLink } from 'lucide-vue-next';
+import { ArrowLeft, PackagePlus, Scale, AlertTriangle, ExternalLink, Download } from 'lucide-vue-next';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import { useMoney } from '@/composables/useMoney';
 import { pucLabel } from '@/composables/pucLabels';
@@ -31,6 +31,11 @@ const totalHaber = computed(() => props.asiento.reduce((s, l) => s + l.haber, 0)
                     <PackagePlus class="h-6 w-6 text-brand-600"/>
                     Carga de inventario <span class="font-mono">{{ carga.numero }}</span>
                 </h1>
+                <!-- Reunión 9-dic, punto 8: lo que entró, por categoría, para los saldos iniciales. -->
+                <a :href="`/app/inventario/cargas/${carga.id}/valorizacion`"
+                   class="mt-2 inline-flex items-center gap-1 text-sm font-semibold text-brand-600 hover:underline">
+                    <Download class="h-4 w-4"/> Valorización por categoría (Excel)
+                </a>
                 <dl class="mt-4 grid sm:grid-cols-2 gap-x-6 gap-y-2 text-sm">
                     <div><dt class="text-surface-500 inline">Motivo:</dt> <dd class="inline font-semibold">{{ carga.motivo }}</dd></div>
                     <div><dt class="text-surface-500 inline">Fecha:</dt> <dd class="inline">{{ carga.fecha }}</dd></div>
