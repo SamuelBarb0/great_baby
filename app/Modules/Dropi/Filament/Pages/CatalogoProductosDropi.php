@@ -49,7 +49,20 @@ class CatalogoProductosDropi extends Page implements HasTable
     /** El catálogo para clientes también aquí (2-dic-2026, Samuel: «donde aparece Catálogo de productos»). */
     protected function getHeaderActions(): array
     {
-        return [$this->armarCatalogoClientesAccion()];
+        return [
+            $this->armarCatalogoClientesAccion(),
+            // Reunión con Laida, 9-dic, punto 14: todo el inventario con su precio de Dropi y el sugerido.
+            \Filament\Actions\Action::make('informePrecios')
+                ->label('Informe de precios (Excel)')
+                ->icon('heroicon-o-arrow-down-tray')
+                ->color('gray')
+                ->action(function () {
+                    $servicio = app(\App\Modules\Dropi\Services\InformePreciosDropi::class);
+
+                    return response()->download($servicio->excel($servicio->generar()), 'informe-precios-'.now('America/Bogota')->format('Y-m-d').'.xlsx')
+                        ->deleteFileAfterSend();
+                }),
+        ];
     }
 
     public static function canAccess(): bool

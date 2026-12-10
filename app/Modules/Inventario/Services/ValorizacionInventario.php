@@ -54,6 +54,34 @@ class ValorizacionInventario
     /** @return Informe */
     public function deHoy(): array
     {
+        $costos = $this->costosPromedio();
+        $porSujeto = [];
+        foreach ($this->saldos() as $llave => $cantidad) {
+            $porSujeto[$llave]['cantidad'] = $cantidad;
+        }
+        $negativos = 0;
+        foreach ($porSujeto as $llave => $s) {
+            if ($s['cantidad'] <= 0) {
+                // Saldo negativo (se empacó sin stock en el ERP) o en cero: no se valoriza.
+                $negativos += $s['cantidad'] < 0 ? 1 : 0;
+                unset($porSujeto[$llave]);
+
+                continue;
+            }
+            $porSujeto[$llave]['total'] = round($s['cantidad'] * ($costos[$llave] ?? 0), 2);
+        }
+
+        return $this->armar('Inventario de hoy · '.now('America/Bogota')->format('Y-m-d H:i').' · costo promedio', $porSujeto, $negativos);
+    }
+
+    /**
+     * Costo promedio ponderado de las entradas con costo, por `v:{id}` / `p:{id}`.
+     * También lo usa el informe de precios (punto 14).
+     *
+     * @return array<string, float>
+     */
+    public function costosPromedio(): array
+    {
         $costos = [];
         $entradas = InventarioMovimiento::query()
             ->selectRaw('variante_id, producto_id, SUM(cantidad * costo_unit) AS valor, SUM(cantidad) AS cant')
@@ -71,28 +99,28 @@ class ValorizacionInventario
             $costos[$llave] = $a['cant'] > 0 ? round($a['valor'] / $a['cant'], 4) : 0.0;
         }
 
-        $saldos = InventarioMovimiento::query()
+        return $costos;
+    }
+
+    /**
+     * Saldo de cada referencia en todo el inventario, por `v:{id}` / `p:{id}`
+     * (ceros y negativos incluidos).
+     *
+     * @return array<string, float>
+     */
+    public function saldos(): array
+    {
+        $out = [];
+        $filas = InventarioMovimiento::query()
             ->selectRaw('variante_id, producto_id, SUM(cantidad) AS saldo')
             ->groupBy('variante_id', 'producto_id')
             ->get();
-        $porSujeto = [];
-        foreach ($saldos as $s) {
+        foreach ($filas as $s) {
             $llave = self::llave($s->variante_id, $s->producto_id);
-            $porSujeto[$llave]['cantidad'] = ($porSujeto[$llave]['cantidad'] ?? 0) + (float) $s->saldo;
-        }
-        $negativos = 0;
-        foreach ($porSujeto as $llave => $s) {
-            if ($s['cantidad'] <= 0) {
-                // Saldo negativo (se empacó sin stock en el ERP) o en cero: no se valoriza.
-                $negativos += $s['cantidad'] < 0 ? 1 : 0;
-                unset($porSujeto[$llave]);
-
-                continue;
-            }
-            $porSujeto[$llave]['total'] = round($s['cantidad'] * ($costos[$llave] ?? 0), 2);
+            $out[$llave] = ($out[$llave] ?? 0) + (float) $s->saldo;
         }
 
-        return $this->armar('Inventario de hoy · '.now('America/Bogota')->format('Y-m-d H:i').' · costo promedio', $porSujeto, $negativos);
+        return $out;
     }
 
     /**
