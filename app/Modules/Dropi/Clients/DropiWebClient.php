@@ -360,16 +360,87 @@ class DropiWebClient implements DropiClientInterface
             $seleccion = collect($seleccion)->groupBy('variation_id')->map(fn ($g) => $g->values()->all())->values()->all();
         }
 
+        // Un producto que el ERP ocultó por no tener stock se vuelve a mostrar
+        //   en el mismo guardado en que le entra mercancía (10-dic-2026). Lo
+        //   que Ara dejó privado a propósito no está en la lista y no se toca.
+        $mostrar = (bool) ($p['privated_product'] ?? false)
+            && collect($movimientos)->contains(fn ($m) => $m['type_movement'] === 'ENTRADA')
+            && app(\App\Modules\Dropi\Services\OcultosDropi::class)->contiene($productoId);
+
         $body = array_merge(self::cuerpoEdicion($p), [
             'user_id' => $this->auth->usuarioId() ?? (int) $p['user_id'],
-        ]) + [
+        ], $mostrar ? ['privated_product' => false] : []) + [
             'variations' => $variable ? self::variacionesEdicion($p) : [],
             'warehouselected' => $seleccion,
             'warehouse_previus' => null,
             'controlChangesPhotos' => [],
         ];
 
-        return $this->legacyJson($this->legacy()->put("products/{$productoId}", $body), "mover el stock del producto {$productoId}");
+        $resp = $this->legacyJson($this->legacy()->put("products/{$productoId}", $body), "mover el stock del producto {$productoId}");
+
+        if ($mostrar) {
+            // El stock ya entró: si anotarlo falla no se deshace el movimiento.
+            try {
+                app(\App\Modules\Dropi\Services\OcultosDropi::class)->quitar([$productoId]);
+                \App\Modules\Dropi\Services\CatalogoDropi::anotarPrivado([$productoId], false);
+            } catch (\Throwable $e) {
+                report($e);
+            }
+        }
+
+        return $resp;
+    }
+
+    /**
+     * Oculta (privado) o vuelve a mostrar un producto en el catálogo de Dropi
+     * (reunión 9-dic-2026, punto 4). Es el mismo guardado de la ficha que usa
+     * `moverStock`, con solo `privated_product` cambiado; colores, precios y
+     * stock quedan como estaban (probado el 10-dic en 2325807).
+     *
+     * Archivar no sirve: la subcuenta del ERP no tiene permiso, y el `active`
+     * del guardado Dropi lo ignora aunque responda «éxito». Por eso se relee
+     * después y se exige que el cambio haya quedado.
+     *
+     * Con `$soloSinStock`, al ocultar no toca un producto que tenga stock en
+     * Dropi en ese momento (la lectura de la pantalla puede tener minutos).
+     *
+     * @return 'cambiado'|'igual'|'con_stock'
+     */
+    public function cambiarPrivado(int $productoId, bool $privado, bool $soloSinStock = false): string
+    {
+        $p = $this->producto($productoId);
+        if ((bool) ($p['privated_product'] ?? false) === $privado) {
+            return 'igual';
+        }
+        if ($privado && $soloSinStock && self::stockTotal($p) > 0) {
+            return 'con_stock';
+        }
+
+        $variable = ($p['type'] ?? '') === 'VARIABLE';
+        $body = array_merge(self::cuerpoEdicion($p), [
+            'user_id' => $this->auth->usuarioId() ?? (int) $p['user_id'],
+            'privated_product' => $privado,
+        ]) + [
+            'variations' => $variable ? self::variacionesEdicion($p) : [],
+            'warehouselected' => [],
+            'warehouse_previus' => null,
+            'controlChangesPhotos' => [],
+        ];
+        $que = ($privado ? 'ocultar' : 'mostrar') . " el producto {$productoId}";
+        $this->legacyJson($this->legacy()->put("products/{$productoId}", $body), $que);
+
+        if ((bool) ($this->producto($productoId)['privated_product'] ?? false) !== $privado) {
+            throw new \RuntimeException("Dropi respondió bien pero no guardó el cambio al {$que}.");
+        }
+
+        return 'cambiado';
+    }
+
+    /** Unidades del producto en todas las bodegas, sumando sus variaciones. */
+    public static function stockTotal(array $p): int
+    {
+        return (int) collect($p['warehouse_product'] ?? [])->sum('stock')
+            + (int) collect($p['variations'] ?? [])->sum(fn ($v) => collect($v['warehouse_product_variation'] ?? [])->sum('stock'));
     }
 
     /**

@@ -6,8 +6,10 @@ use App\Auth\Permisos;
 use App\Modules\Dropi\Clients\DropiWebClient;
 use App\Modules\Dropi\Filament\Concerns\ConCatalogoClientes;
 use App\Modules\Dropi\Filament\Support\ArmarComboAccion;
+use App\Modules\Dropi\Jobs\CambiarVisibilidadDropiJob;
 use App\Modules\Dropi\Services\CatalogoDropi;
 use App\Modules\Dropi\Services\CombosDropi;
+use App\Modules\Dropi\Services\OcultosDropi;
 use BackedEnum;
 use Filament\Actions\Action;
 use Filament\Notifications\Notification;
@@ -41,7 +43,7 @@ class MisProductosDropi extends Page
 
     public string $buscar = '';
 
-    /** todos | con_stock | sin_stock | variables | sin_vincular */
+    /** todos | con_stock | sin_stock | ocultos | variables | sin_vincular */
     public string $filtro = 'todos';
 
     public const POR_PAGINA = 48;
@@ -52,6 +54,7 @@ class MisProductosDropi extends Page
         'todos' => 'Todos',
         'con_stock' => 'Con stock',
         'sin_stock' => 'Sin stock',
+        'ocultos' => 'Ocultos en Dropi',
         'variables' => 'Con variaciones',
         'sin_vincular' => 'Sin vincular al ERP',
     ];
@@ -84,7 +87,140 @@ class MisProductosDropi extends Page
             //   precio sugerido y un ZIP con las fotos, armados en segundo plano.
             $this->armarCatalogoClientesAccion(),
             $this->stockCombosAccion(),
+            $this->ocultarSinStockAccion(),
+            $this->mostrarOcultosAccion(),
         ];
+    }
+
+    /**
+     * Ocultar y mostrar en Dropi (reunión con Laida y Ara, 9-dic-2026, punto 4):
+     * lo que no tiene stock no se borra, porque es el catálogo, pero Ara decide
+     * si los dropshippers lo ven. Oculto = privado en Dropi.
+     */
+    protected function ocultarSinStockAccion(): Action
+    {
+        return Action::make('ocultarSinStock')
+            ->label('Ocultar los sin stock')
+            ->icon('heroicon-o-eye-slash')
+            ->color('gray')
+            ->visible(fn (): bool => Permisos::puede(auth()->user(), 'dropi_productos'))
+            ->disabled(fn (): bool => CambiarVisibilidadDropiJob::enCurso())
+            ->modalHeading('Ocultar en Dropi los productos sin stock')
+            ->modalDescription(fn () => 'Quedan privados en Dropi: los dropshippers dejan de verlos en el catálogo y no se borra nada. Antes de ocultar cada uno se relee su stock en Dropi y, si ya tiene, se deja visible. Cuando le entre mercancía por el ERP se vuelve a mostrar solo. Son ' . count($this->candidatos(true)) . ' producto(s).')
+            ->modalSubmitActionLabel('Ocultar en Dropi')
+            ->modalContent(fn () => new HtmlString(self::listaNombres($this->candidatos(true))))
+            ->action(fn () => $this->iniciarCambio($this->candidatos(true), true));
+    }
+
+    /** Solo lo que ocultó el ERP: lo que Ara dejó privado a propósito no se toca. */
+    protected function mostrarOcultosAccion(): Action
+    {
+        return Action::make('mostrarOcultos')
+            ->label('Mostrar los que ocultó el ERP')
+            ->icon('heroicon-o-eye')
+            ->color('gray')
+            ->visible(fn (): bool => Permisos::puede(auth()->user(), 'dropi_productos'))
+            ->disabled(fn (): bool => CambiarVisibilidadDropiJob::enCurso())
+            ->modalHeading('Mostrar en Dropi lo que ocultó el ERP')
+            ->modalDescription(fn () => 'Vuelven al catálogo de Dropi, aunque sigan sin stock. Los que estaban privados antes de usar «Ocultar» no se tocan. Son ' . count($this->candidatos(false)) . ' producto(s).')
+            ->modalSubmitActionLabel('Mostrar en Dropi')
+            ->modalContent(fn () => new HtmlString(self::listaNombres($this->candidatos(false))))
+            ->action(fn () => $this->iniciarCambio($this->candidatos(false), false));
+    }
+
+    /**
+     * Ocultar: visibles en Dropi y sin stock. Mostrar: los que ocultó el ERP y
+     * siguen ocultos.
+     *
+     * @return array<int, string> id de Dropi → nombre
+     */
+    public function candidatos(bool $ocultar): array
+    {
+        $ocultosPorErp = array_flip(app(OcultosDropi::class)->ids());
+        $lista = array_filter($this->catalogo['productos'], fn (array $p) => $ocultar
+            ? ! $p['privado'] && $p['stock'] <= 0
+            : $p['privado'] && isset($ocultosPorErp[(int) $p['id']]));
+
+        return array_column($lista, 'nombre', 'id');
+    }
+
+    /** @param  array<int, string>  $productos */
+    private function iniciarCambio(array $productos, bool $ocultar): void
+    {
+        if ($productos === []) {
+            Notification::make()->title('No hay productos para ' . ($ocultar ? 'ocultar' : 'mostrar'))->info()->send();
+
+            return;
+        }
+        if (! CambiarVisibilidadDropiJob::iniciar($productos, $ocultar, auth()->id())) {
+            Notification::make()->title('Ya hay un cambio en curso')->body('Espera a que termine; el avance sale arriba de los productos.')->warning()->send();
+
+            return;
+        }
+        Notification::make()
+            ->title(($ocultar ? 'Ocultando' : 'Mostrando') . ' ' . count($productos) . ' producto(s) en Dropi')
+            ->body('Va de a pocos para que Dropi no lo frene: unos ' . max(1, (int) ceil(count($productos) * 6 / 60)) . ' minuto(s). El avance sale arriba de los productos.')
+            ->success()->send();
+    }
+
+    /** @param  array<int, string>  $productos */
+    private static function listaNombres(array $productos): string
+    {
+        if ($productos === []) {
+            return '<p style="color:#9ca3af;">No hay ninguno.</p>';
+        }
+        $items = implode('', array_map(fn ($n) => '<li>' . e($n) . '</li>', $productos));
+
+        return '<details><summary style="cursor:pointer;font-size:.85rem;">Ver cuáles</summary><ul style="margin:.4rem 0 0 1rem;font-size:.8rem;list-style:disc;max-height:16rem;overflow:auto;">' . $items . '</ul></details>';
+    }
+
+    /**
+     * «Ocultar en Dropi» / «Mostrar en Dropi» de cada tarjeta (argumento
+     * `producto` = id de Dropi). Es inmediato: un producto son tres llamadas.
+     */
+    public function cambiarVisibilidadAction(): Action
+    {
+        $producto = fn (array $arguments): ?array => collect($this->catalogo['productos'])->firstWhere('id', (int) ($arguments['producto'] ?? 0));
+
+        return Action::make('cambiarVisibilidad')
+            ->visible(fn (): bool => Permisos::puede(auth()->user(), 'dropi_productos'))
+            ->requiresConfirmation()
+            ->modalHeading(fn (array $arguments) => (($producto($arguments)['privado'] ?? false) ? 'Mostrar en Dropi · ' : 'Ocultar en Dropi · ') . ($producto($arguments)['nombre'] ?? ''))
+            ->modalDescription(fn (array $arguments) => ($producto($arguments)['privado'] ?? false)
+                ? 'Vuelve al catálogo de Dropi y los dropshippers lo pueden ver y pedir.'
+                : 'Queda privado en Dropi: sale del catálogo de los dropshippers y no se borra. Se vuelve a mostrar con este mismo botón o solo cuando le entre mercancía por el ERP.')
+            ->modalSubmitActionLabel(fn (array $arguments) => ($producto($arguments)['privado'] ?? false) ? 'Mostrar' : 'Ocultar')
+            ->action(function (array $arguments) use ($producto) {
+                $p = $producto($arguments);
+                abort_unless($p, 404, 'Ese producto ya no está en la lectura de Dropi.');
+                $ocultar = ! $p['privado'];
+                try {
+                    $r = app(DropiWebClient::class)->cambiarPrivado((int) $p['id'], $ocultar);
+                } catch (\Throwable $e) {
+                    report($e);
+                    Notification::make()->title('Dropi no hizo el cambio')->body($e->getMessage())->danger()->send();
+
+                    return;
+                }
+                // Se vuelve a mostrar solo al llegarle stock lo que se ocultó por
+                //   no tener; lo que Ara esconde con stock lo decidió ella.
+                if (! $ocultar) {
+                    app(OcultosDropi::class)->quitar([(int) $p['id']]);
+                } elseif ($r === 'cambiado' && $p['stock'] <= 0) {
+                    app(OcultosDropi::class)->agregar([(int) $p['id']], auth()->id());
+                }
+                CatalogoDropi::anotarPrivado([(int) $p['id']], $ocultar);
+                Notification::make()
+                    ->title(($ocultar ? 'Oculto en Dropi: ' : 'Visible en Dropi: ') . $p['nombre'])
+                    ->body($r === 'igual' ? 'Ya estaba así en Dropi.' : null)
+                    ->success()->send();
+            });
+    }
+
+    /** Avance del último «Ocultar los sin stock» / «Mostrar los que ocultó el ERP». */
+    public function getVisibilidadProperty(): ?array
+    {
+        return \Illuminate\Support\Facades\Cache::get(CambiarVisibilidadDropiJob::ESTADO);
     }
 
     /**
@@ -208,6 +344,7 @@ class MisProductosDropi extends Page
             $pasa = match ($this->filtro) {
                 'con_stock' => $p['stock'] > 0,
                 'sin_stock' => $p['stock'] <= 0,
+                'ocultos' => (bool) $p['privado'],
                 'variables' => count($p['variaciones']) > 1 || $p['tipo'] === 'VARIABLE',
                 'sin_vincular' => $p['vinculo'] !== 'si',
                 default => true,

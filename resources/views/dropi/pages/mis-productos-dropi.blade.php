@@ -20,6 +20,42 @@
 
     @include('dropi.partials.catalogo-clientes')
 
+    {{-- Ocultar / mostrar en bloque (10-dic-2026): avance y resultado. --}}
+    @php
+        $vis = $this->visibilidad;
+        $visTrabajando = \App\Modules\Dropi\Jobs\CambiarVisibilidadDropiJob::enCurso();
+    @endphp
+    @if($vis)
+        <div @if($visTrabajando) wire:poll.5s @endif
+             style="border:1px solid rgba(148,163,184,.3);border-radius:.75rem;padding:.75rem 1rem;font-size:.875rem;">
+            <b>{{ ($vis['accion'] ?? '') === 'ocultar' ? 'Ocultar los sin stock' : 'Mostrar los que ocultó el ERP' }}</b>
+            @if($visTrabajando)
+                <span style="color:#f59e0b;"> · {{ $vis['hechos'] ?? 0 }} de {{ $vis['total'] ?? 0 }}… va de a pocos para que Dropi no lo frene.</span>
+            @elseif(($vis['estado'] ?? null) === 'listo')
+                <span style="color:#059669;"> · listo: {{ $vis['cambiados'] ?? 0 }} de {{ $vis['total'] ?? 0 }} {{ ($vis['accion'] ?? '') === 'ocultar' ? 'ocultados' : 'visibles otra vez' }}</span>
+                <span style="color:#9ca3af;">· {{ \Illuminate\Support\Carbon::parse($vis['terminado_at'])->timezone('America/Bogota')->format('d/m/Y h:i a') }}</span>
+            @else
+                <span style="color:#ef4444;"> · se detuvo en {{ $vis['hechos'] ?? 0 }} de {{ $vis['total'] ?? 0 }}. Vuelve a usar el botón: sigue con los que faltan.</span>
+            @endif
+            @if(! empty($vis['con_stock']))
+                <details style="margin-top:.35rem;">
+                    <summary style="cursor:pointer;color:#9ca3af;font-size:.8rem;">{{ count($vis['con_stock']) }} no se ocultaron porque ya tenían stock en Dropi</summary>
+                    <ul style="margin:.35rem 0 0 1rem;font-size:.8rem;color:#9ca3af;list-style:disc;">
+                        @foreach($vis['con_stock'] as $n)<li>{{ $n }}</li>@endforeach
+                    </ul>
+                </details>
+            @endif
+            @if(! empty($vis['errores']))
+                <details style="margin-top:.35rem;" open>
+                    <summary style="cursor:pointer;color:#ef4444;font-size:.8rem;">{{ count($vis['errores']) }} con error</summary>
+                    <ul style="margin:.35rem 0 0 1rem;font-size:.8rem;color:#ef4444;list-style:disc;">
+                        @foreach($vis['errores'] as $err)<li>{{ $err }}</li>@endforeach
+                    </ul>
+                </details>
+            @endif
+        </div>
+    @endif
+
     @if(! $cat['leido_at'])
         <x-filament::section>
             <p style="color:#9ca3af;">
@@ -64,9 +100,12 @@
                         @endif
                         <div style="padding:.75rem;display:flex;flex-direction:column;gap:.35rem;flex:1;">
                             <div style="font-weight:600;line-height:1.25;">{{ $p['nombre'] }}</div>
+                            @if($p['privado'])
+                                <span title="Privado en Dropi: los dropshippers no lo ven en el catálogo"
+                                      style="align-self:flex-start;font-size:.75rem;font-weight:700;padding:.1rem .5rem;border-radius:999px;color:#6b7280;background:rgba(107,114,128,.15);">🙈 Oculto en Dropi</span>
+                            @endif
                             <div style="font-size:.72rem;color:#9ca3af;">
                                 ID {{ $p['id'] }}@if($p['sku']) · SKU {{ $p['sku'] }}@endif · {{ $p['tipo'] }}
-                                @if($p['privado']) · <b>privado</b>@endif
                                 @if($p['categorias']) · {{ implode(', ', $p['categorias']) }}@endif
                             </div>
                             <div style="display:flex;justify-content:space-between;align-items:baseline;margin-top:.15rem;">
@@ -87,6 +126,14 @@
                                     Editar en Dropi ↗
                                 </a>
                             </div>
+                            {{-- Ocultar o mostrar en el catálogo de Dropi (10-dic-2026, reunión del 9-dic punto 4). --}}
+                            @if($puedeArmarCombo)
+                                <button type="button" wire:click="mountAction('cambiarVisibilidad', { producto: {{ (int) $p['id'] }} })"
+                                        title="{{ $p['privado'] ? 'Que los dropshippers lo vuelvan a ver en el catálogo' : 'Que los dropshippers no lo vean en el catálogo; no se borra' }}"
+                                        style="min-height:36px;font-size:.85rem;font-weight:700;color:#4b5563;border:1px solid rgba(107,114,128,.5);border-radius:.5rem;padding:.3rem .7rem;text-align:center;background:none;cursor:pointer;">
+                                    {{ $p['privado'] ? '👁 Mostrar en Dropi' : '🙈 Ocultar en Dropi' }}
+                                </button>
+                            @endif
                             {{-- La etiqueta lleva el código del ERP vinculado: es lo que reconoce la pistola de empaque. --}}
                             @php $erpId = $p['vinculo'] !== 'no' ? \App\Modules\Dropi\Filament\Pages\MisProductosDropi::productoErp($p) : null; @endphp
                             {{-- Las etiquetas, con el mismo botón en todas las tarjetas (27-nov-2026). --}}

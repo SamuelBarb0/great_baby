@@ -252,6 +252,45 @@ class CatalogoDropi
         return $faltan;
     }
 
+    /**
+     * Anota en la foto y en el índice que unos productos quedaron ocultos
+     * (privados) o visibles en Dropi, para que «Mis productos en Dropi» lo
+     * muestre ya y no hasta la próxima lectura (10-dic-2026).
+     *
+     * @param  list<int>  $ids
+     */
+    public static function anotarPrivado(array $ids, bool $privado): void
+    {
+        $ids = array_flip(array_map('intval', $ids));
+        $disco = Storage::disk('local');
+
+        if ($disco->exists(self::FOTO)) {
+            $foto = json_decode((string) $disco->get(self::FOTO), true);
+            if (is_array($foto['productos'] ?? null)) {
+                foreach ($foto['productos'] as &$p) {
+                    if (isset($ids[(int) $p['id']])) {
+                        $p['privado'] = $privado;
+                    }
+                }
+                unset($p);
+                $disco->put(self::FOTO, json_encode($foto, JSON_UNESCAPED_UNICODE));
+            }
+        }
+
+        if ($disco->exists(self::INDICE)) {
+            $datos = json_decode((string) $disco->get(self::INDICE), true);
+            if (is_array($datos['productos'] ?? null)) {
+                foreach ($datos['productos'] as $id => &$e) {
+                    if (isset($ids[(int) $id]) && is_array($e['ficha'] ?? null)) {
+                        $e['ficha']['privado'] = $privado;
+                    }
+                }
+                unset($e);
+                $disco->put(self::INDICE, json_encode($datos, JSON_UNESCAPED_UNICODE));
+            }
+        }
+    }
+
     /** Una página, esperando lo que Dropi pida si responde «Too Many Attempts». Sin bodega, todo el catálogo. */
     private function pagina(int $desde, int $porPagina, ?int $bodega): array
     {
