@@ -46,6 +46,7 @@ class DropiPedido extends Model implements AuditableContract
         'ganancia_vendedor' => 'decimal:2',
         'flete_transportadora' => 'decimal:2',
         'guia_impresa_at' => 'datetime',
+        'fuera_de_corte_at' => 'datetime',
     ];
 
     /** Lo último que el sync vio de este pedido en Dropi (estatus tal cual, guía descargada). */

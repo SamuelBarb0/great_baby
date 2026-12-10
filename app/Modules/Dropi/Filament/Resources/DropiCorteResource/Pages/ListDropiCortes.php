@@ -24,7 +24,10 @@ class ListDropiCortes extends ListRecords
      */
     public static function despachadosSinCorte(): Builder
     {
-        return DropiPedido::query()->whereNull('corte_id')->whereIn('estado', DropiPedido::estadosYaDespachados());
+        // Los marcados «fuera de corte» ya se resolvieron por fuera (10-dic-2026):
+        //   ni cuentan en el aviso ni el botón los mete a un corte de hoy.
+        return DropiPedido::query()->whereNull('corte_id')->whereNull('fuera_de_corte_at')
+            ->whereIn('estado', DropiPedido::estadosYaDespachados());
     }
 
     public function getSubheading(): ?string

@@ -381,3 +381,24 @@ it('lo empacado o despachado sin corte sale como alerta en Cortes y entra al cor
 
     expect($p->fresh()->corte_id)->not->toBeNull();
 });
+
+it('un pedido marcado fuera de corte ya no sale en el aviso ni lo arrastra el botón; uno nuevo sí', function () {
+    $this->seed(\Database\Seeders\PermisosSeeder::class);
+    $aracely = \App\Models\User::factory()->create();
+    $aracely->assignRole(\Spatie\Permission\Models\Role::firstOrCreate(['name' => 'Aracely', 'guard_name' => 'web']));
+    $viejo = cdePedido('841', 'DESPACHADA', cambios: ['corte_id' => null]);
+    $nuevo = cdePedido('842', 'DESPACHADA', cambios: ['corte_id' => null]);
+    DB::table('dropi_pedidos')->whereIn('id', [$viejo->id, $nuevo->id])
+        ->update(['estado' => \App\Modules\Dropi\Enums\EstadoPedidoDropi::Despachado->value]);
+    DB::table('dropi_pedidos')->where('id', $viejo->id)
+        ->update(['fuera_de_corte_at' => now(), 'fuera_de_corte_nota' => 'Resuelto por fuera']);
+    $this->actingAs($aracely);
+    \Filament\Facades\Filament::setCurrentPanel('admin');
+
+    \Livewire\Livewire::test(\App\Modules\Dropi\Filament\Resources\DropiCorteResource\Pages\ListDropiCortes::class)
+        ->assertSee('1 pedido(s) empacados o despachados sin corte')
+        ->callAction('meterSinCorte');
+
+    expect($nuevo->fresh()->corte_id)->not->toBeNull()
+        ->and($viejo->fresh()->corte_id)->toBeNull();
+});
