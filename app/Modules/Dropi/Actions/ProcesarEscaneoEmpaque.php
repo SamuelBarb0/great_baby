@@ -292,6 +292,31 @@ class ProcesarEscaneoEmpaque
                 ];
             }
 
+            // Otro PRODUCTO (nota de voz de bodega, 10-dic-2026: no hay ojitos azules
+            //   y se manda el patito azul). Sólo si queda UNA línea sin nada escaneado:
+            //   con varias no se adivina cuál se reemplaza.
+            $sinEscanear = $variante && ! $item && $pedido
+                ? $pedido->items->filter(fn ($i) => $i->variante_id !== null && (int) ($i->cantidad_pickeada ?? 0) === 0)
+                : collect();
+            if ($sinEscanear->count() === 1) {
+                $linea = $sinEscanear->first();
+                $pedia = trim(($linea->variante?->producto?->nombre ?? $linea->producto_nombre ?? 'el producto')
+                    . ' ' . ($linea->variante?->color_nombre ?: trim((string) $linea->variacion)));
+                $va = trim(($variante->producto?->nombre ?? 'otro producto') . ' ' . $variante->color_nombre);
+
+                return [
+                    'tipo' => 'otra_variante',
+                    'otro_producto' => true,
+                    'mensaje' => "El pedido es {$pedia}. Escaneaste {$va}, que es OTRO producto. ¿Lo envías en su lugar?",
+                    'item_id' => $linea->id,
+                    'variante_id' => $variante->id,
+                    'codigo' => $codigo,
+                    'pedia' => $pedia,
+                    'va' => $va,
+                    'sonido' => 'warn',
+                ];
+            }
+
             if (! $item) {
                 return [
                     'tipo' => 'error',

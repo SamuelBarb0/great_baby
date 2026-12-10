@@ -97,14 +97,50 @@ it('escanear el color pedido después de la pregunta sigue como siempre', functi
     expect($p->items()->first()->variante_id)->toBe($this->rojo->id);
 });
 
-it('otro producto no es «otro color»: sigue siendo un error', function () {
+it('otro producto también se ofrece (10-dic-2026), y al confirmar la línea pasa a ese producto', function () {
     $p = ocPedido('990003');
-    $r1 = ProcesarEscaneoEmpaque::run(codigo: $p->guia, pedidoActivoId: null, operarioId: $this->empacador->id);
 
-    $r = ProcesarEscaneoEmpaque::run(codigo: 'OC-PEL-VER', pedidoActivoId: $r1['pedido_id'], operarioId: $this->empacador->id);
+    $estacion = Livewire::test(EstacionEmpaque::class)
+        ->set('codigo', $p->guia)->call('escanear')
+        ->set('codigo', 'OC-PEL-VER')->call('escanear')
+        ->assertSet('ultimoResultado.tipo', 'otra_variante')
+        ->assertSet('ultimoResultado.otro_producto', true)
+        ->assertSee('OTRO producto')
+        ->assertSee('Sí, enviar Pelota Verde')
+        ->assertSee('o escanea Carrito Rojo');
 
+    expect($p->items()->first()->variante_id)->toBe($this->rojo->id);
+
+    $estacion->call('enviarOtraVariante')
+        ->assertSet('ultimoResultado.tipo', 'variante_marcada')
+        ->assertDispatched('empaque-completo');
+
+    $item = $p->items()->first();
+    expect($item->variante_id)->toBe($this->pelota->id)
+        ->and($item->producto_id)->toBe($this->pelota->producto_id)
+        ->and($item->cantidad_pickeada)->toBe(1)
+        ->and($item->variacion)->toBe('ROJO');
+});
+
+it('otro producto con varias líneas sin escanear no adivina cuál reemplazar', function () {
+    $p = ocPedido('990006');
+    $osito = Producto::create(['referencia' => 'OC-OSO', 'nombre' => 'Osito', 'desglose_stock' => true, 'activo' => true]);
+    $cafe = ProductoVariante::create(['producto_id' => $osito->id, 'color_codigo' => 'CAF', 'color_nombre' => 'Café', 'codigo_barras' => 'OC-OSO-CAF']);
+    $p->items()->create([
+        'sku_dropi' => 'SKU-OSO', 'producto_nombre' => 'Osito', 'variacion' => 'CAFE', 'cantidad' => 1,
+        'precio_proveedor_unit' => 1000, 'variante_id' => $cafe->id,
+    ]);
+    ProcesarEscaneoEmpaque::run(codigo: $p->guia, pedidoActivoId: null, operarioId: $this->empacador->id);
+
+    $r = ProcesarEscaneoEmpaque::run(codigo: 'OC-PEL-VER', pedidoActivoId: $p->id, operarioId: $this->empacador->id);
     expect($r['tipo'])->toBe('error')
         ->and($r['mensaje'])->toContain('no está en el pedido actual');
+
+    // Escaneado el osito, queda una sola línea sin nada: ahí sí se ofrece.
+    ProcesarEscaneoEmpaque::run(codigo: 'OC-OSO-CAF', pedidoActivoId: $p->id, operarioId: $this->empacador->id);
+    $r = ProcesarEscaneoEmpaque::run(codigo: 'OC-PEL-VER', pedidoActivoId: $p->id, operarioId: $this->empacador->id);
+    expect($r['tipo'])->toBe('otra_variante')
+        ->and($r['otro_producto'])->toBeTrue();
 });
 
 it('una línea con unidades ya escaneadas no se cambia de color a medias', function () {
@@ -120,14 +156,14 @@ it('una línea con unidades ya escaneadas no se cambia de color a medias', funct
         ->and($p->items()->first()->variante_id)->toBe($this->rojo->id);
 });
 
-it('el cambio sólo lo hace quien tiene el pedido abierto, y sólo por un color del mismo producto', function () {
+it('el cambio sólo lo hace quien tiene el pedido abierto', function () {
     $p = ocPedido('990005');
     ProcesarEscaneoEmpaque::run(codigo: $p->guia, pedidoActivoId: null, operarioId: $this->empacador->id);
     $item = $p->items()->first();
     $otro = User::factory()->create();
 
     expect(CambiarVarianteAlEmpacar::run($p->id, $item->id, $this->azul->id, $otro->id)['ok'])->toBeFalse()
-        ->and(CambiarVarianteAlEmpacar::run($p->id, $item->id, $this->pelota->id, $this->empacador->id)['ok'])->toBeFalse()
+        ->and(CambiarVarianteAlEmpacar::run($p->id, $item->id, $this->pelota->id, $otro->id)['ok'])->toBeFalse()
         ->and($item->fresh()->variante_id)->toBe($this->rojo->id)
         ->and(CambiarVarianteAlEmpacar::run($p->id, $item->id, $this->azul->id, $this->empacador->id)['ok'])->toBeTrue()
         ->and($item->fresh()->variante_id)->toBe($this->azul->id);

@@ -14,8 +14,9 @@ use Lorisleiva\Actions\Concerns\AsAction;
  * «Enviar otro color» en la estación de empaque (WhatsApp de la señora Lahida,
  * 3-dic-2026: la clienta negoció otro color o el diseño que pidió se agotó).
  *
- * La línea del pedido pasa a la variante que se va a enviar, del mismo producto:
- * así el inventario descuenta lo que de verdad sale al confirmar. El cambio queda
+ * La línea del pedido pasa a la variante que se va a enviar: así el inventario
+ * descuenta lo que de verdad sale al confirmar. Desde el 10-dic-2026 también
+ * puede ser otro producto (no hay ojitos azules y se manda el patito azul). El cambio queda
  * en la auditoría del ítem (quién y cuándo, la variante de antes y la de ahora);
  * la variación que pidió la clienta en Dropi (`variacion`) no se toca.
  */
@@ -43,9 +44,6 @@ class CambiarVarianteAlEmpacar
             if (! $item || ! $item->variante || ! $nueva) {
                 return ['ok' => false, 'mensaje' => 'No encontré la línea o el color escaneado.'];
             }
-            if ((int) $nueva->producto_id !== (int) $item->variante->producto_id) {
-                return ['ok' => false, 'mensaje' => 'Sólo se cambia por otro color o diseño del mismo producto.'];
-            }
             if ((int) ($item->cantidad_pickeada ?? 0) > 0) {
                 return ['ok' => false, 'mensaje' => 'Esa línea ya tiene unidades escaneadas: no se puede cambiar de color a medias.'];
             }
@@ -53,12 +51,18 @@ class CambiarVarianteAlEmpacar
                 return ['ok' => true, 'mensaje' => 'Ya estaba con ese color.'];
             }
 
-            $antes = $item->variante->color_nombre;
+            $mismoProducto = (int) $nueva->producto_id === (int) $item->variante->producto_id;
+            $antes = $mismoProducto
+                ? $item->variante->color_nombre
+                : trim(($item->variante->producto?->nombre ?? '') . ' ' . $item->variante->color_nombre);
+            $ahora = $mismoProducto
+                ? $nueva->color_nombre
+                : trim(($nueva->producto?->nombre ?? '') . ' ' . $nueva->color_nombre);
             $item->variante_id = $nueva->id;
             $item->producto_id = $nueva->producto_id;
             $item->save();
 
-            return ['ok' => true, 'mensaje' => "Cambiado: va {$nueva->color_nombre} en lugar de {$antes}."];
+            return ['ok' => true, 'mensaje' => "Cambiado: va {$ahora} en lugar de {$antes}."];
         });
     }
 }
