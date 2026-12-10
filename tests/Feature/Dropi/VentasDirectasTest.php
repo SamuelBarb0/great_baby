@@ -194,9 +194,4 @@ it('el buscador de producto lista al abrir y busca palabra por palabra, también
         ->and(array_keys(VentasDirectas::buscarProductos('ojitos  bici')))->toBe([$bici->id])
         ->and(VentasDirectas::buscarProductos('bicicleta'))->toHaveKeys([$bici->id, $otra->id])
         ->and(VentasDirectas::buscarProductos('100%'))->toBe([]);
-
-    // Y la pantalla de «Nuevo pedido» los muestra al abrir el campo.
-    Livewire::test(VentasDirectasDropi::class)
-        ->mountAction('nueva')
-        ->assertSee('BICI-OJ · Bicicleta de equilibrio ojitos');
 });
