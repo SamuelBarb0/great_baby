@@ -116,9 +116,9 @@ class VentasDirectasDropi extends PaginaTablaDropi
                 ->addActionLabel('Agregar producto')->columns(12)
                 ->schema([
                     Select::make('producto_id')->label('Producto')->required()->searchable()->live()->columnSpan(5)
-                        ->getSearchResultsUsing(fn (string $s) => Producto::query()->where('activo', true)
-                            ->where(fn ($q) => $q->where('referencia', 'like', "%{$s}%")->orWhere('nombre', 'like', "%{$s}%"))
-                            ->limit(30)->get()->mapWithKeys(fn ($p) => [$p->id => "{$p->referencia} · {$p->nombre}"])->all())
+                        // Al abrir ya muestra productos; al escribir, busca palabra por palabra.
+                        ->options(fn () => VentasDirectas::buscarProductos())
+                        ->getSearchResultsUsing(fn (string $s) => VentasDirectas::buscarProductos($s, 30))
                         ->getOptionLabelUsing(fn ($value) => ($p = Producto::find($value)) ? "{$p->referencia} · {$p->nombre}" : $value)
                         // El precio sugerido es el que se le cobra al dropshipper en Dropi.
                         ->afterStateUpdated(function (Set $set, $state) {

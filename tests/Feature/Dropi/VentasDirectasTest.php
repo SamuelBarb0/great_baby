@@ -177,3 +177,26 @@ it('la pistola agrega el producto con su precio de Dropi y suma si se escanea ot
     $v = VentasDirectas::crearPedido(['contacto_id' => $this->cliente->id, 'items' => $r['items']], $this->user);
     expect($v->items()->count())->toBe(2);
 });
+
+it('el buscador de producto lista al abrir y busca palabra por palabra, también por color', function () {
+    $bici = Producto::create(['referencia' => 'BICI-OJ', 'nombre' => 'Bicicleta de equilibrio ojitos', 'activo' => true, 'desglose_stock' => true]);
+    ProductoVariante::create(['producto_id' => $bici->id, 'color_codigo' => 'AZU', 'color_nombre' => 'Azul', 'codigo_barras' => '7700000000999']);
+    $otra = Producto::create(['referencia' => 'BICI-RO', 'nombre' => 'Bicicleta roja', 'activo' => true, 'desglose_stock' => false]);
+    $vieja = Producto::create(['referencia' => 'BICI-OLD', 'nombre' => 'Bicicleta vieja', 'activo' => false, 'desglose_stock' => false]);
+
+    // Con la caja vacía ya hay productos (sólo activos).
+    $todos = VentasDirectas::buscarProductos();
+    expect($todos)->toHaveKeys([$bici->id, $otra->id, $this->producto->id])
+        ->and($todos)->not->toHaveKey($vieja->id);
+
+    // «Bicicleta azul»: «azul» es el color de una variante, no parte del nombre.
+    expect(array_keys(VentasDirectas::buscarProductos('Bicicleta azul')))->toBe([$bici->id])
+        ->and(array_keys(VentasDirectas::buscarProductos('ojitos  bici')))->toBe([$bici->id])
+        ->and(VentasDirectas::buscarProductos('bicicleta'))->toHaveKeys([$bici->id, $otra->id])
+        ->and(VentasDirectas::buscarProductos('100%'))->toBe([]);
+
+    // Y la pantalla de «Nuevo pedido» los muestra al abrir el campo.
+    Livewire::test(VentasDirectasDropi::class)
+        ->mountAction('nueva')
+        ->assertSee('BICI-OJ · Bicicleta de equilibrio ojitos');
+});

@@ -113,6 +113,30 @@ final class VentasDirectas
     }
 
     /**
+     * El buscador de «Producto» (video de bodega, 10-dic-2026: con la caja vacía
+     * no salía nada y «Bicicleta azul» no encontraba nada). Sin texto, los
+     * productos activos por nombre; con texto, cada palabra tiene que estar en la
+     * referencia, el nombre o el color, diseño o código de barras de una variante.
+     *
+     * @return array<int, string>
+     */
+    public static function buscarProductos(string $texto = '', int $limite = 50): array
+    {
+        $palabras = array_values(array_filter(preg_split('/\s+/', trim($texto)) ?: [], fn ($w) => $w !== ''));
+
+        $q = Producto::query()->where('activo', true);
+        foreach ($palabras as $w) {
+            $like = '%'.addcslashes($w, '%_\\').'%';
+            $q->where(fn ($q) => $q->where('referencia', 'like', $like)->orWhere('nombre', 'like', $like)
+                ->orWhereHas('variantes', fn ($v) => $v->where('color_nombre', 'like', $like)
+                    ->orWhere('diseno_nombre', 'like', $like)->orWhere('codigo_barras', 'like', $like)));
+        }
+
+        return $q->orderBy('nombre')->limit($limite)->get()
+            ->mapWithKeys(fn (Producto $p) => [$p->id => "{$p->referencia} · {$p->nombre}"])->all();
+    }
+
+    /**
      * La pistola en «Nuevo pedido»: el código (barras de la variante, referencia
      * del agregado o código corto de la etiqueta, como en la Estación de Empaque)
      * suma una unidad si el producto ya está en el pedido o agrega el renglón con
