@@ -380,7 +380,9 @@ class EstacionEmpaque extends Page
         }
 
         $cambio = \App\Modules\Dropi\Actions\CambiarVarianteAlEmpacar::run(
-            $this->pedidoActivoId, (int) $r['item_id'], (int) $r['variante_id'], (int) auth()->id(),
+            $this->pedidoActivoId, (int) $r['item_id'],
+            ! empty($r['variante_id']) ? (int) $r['variante_id'] : null, (int) auth()->id(),
+            ! empty($r['producto_id']) ? (int) $r['producto_id'] : null,
         );
         if (! $cambio['ok']) {
             $this->ultimoResultado = ['tipo' => 'error', 'mensaje' => $cambio['mensaje'], 'sonido' => 'error'];

@@ -6,6 +6,7 @@ use App\Modules\Dropi\Enums\EstadoPedidoDropi;
 use App\Modules\Dropi\Models\DropiPedido;
 use App\Modules\Dropi\Models\DropiPedidoItem;
 use App\Modules\Dropi\Models\EmpaqueRegistro;
+use App\Modules\Dropi\Models\Producto;
 use App\Modules\Dropi\Models\ProductoVariante;
 use Illuminate\Support\Facades\DB;
 use Lorisleiva\Actions\Concerns\AsAction;
@@ -24,10 +25,15 @@ class CambiarVarianteAlEmpacar
 {
     use AsAction;
 
-    /** @return array{ok: bool, mensaje: string} */
-    public function handle(int $pedidoId, int $itemId, int $varianteId, int $operarioId): array
+    /**
+     * Lo que se envía es una variante (`$varianteId`) o, si no tiene colores, un
+     * producto agregado (`$productoId`).
+     *
+     * @return array{ok: bool, mensaje: string}
+     */
+    public function handle(int $pedidoId, int $itemId, ?int $varianteId, int $operarioId, ?int $productoId = null): array
     {
-        return DB::transaction(function () use ($pedidoId, $itemId, $varianteId, $operarioId) {
+        return DB::transaction(function () use ($pedidoId, $itemId, $varianteId, $operarioId, $productoId) {
             $pedido = DropiPedido::lockForUpdate()->find($pedidoId);
             if (! $pedido || $pedido->estado !== EstadoPedidoDropi::Alistando) {
                 return ['ok' => false, 'mensaje' => 'El pedido ya no se está empacando.'];
@@ -39,27 +45,29 @@ class CambiarVarianteAlEmpacar
                 return ['ok' => false, 'mensaje' => 'Este pedido no lo tienes abierto tú.'];
             }
 
-            $item = DropiPedidoItem::with('variante')->where('pedido_id', $pedidoId)->lockForUpdate()->find($itemId);
-            $nueva = ProductoVariante::find($varianteId);
-            if (! $item || ! $item->variante || ! $nueva) {
-                return ['ok' => false, 'mensaje' => 'No encontré la línea o el color escaneado.'];
+            $item = DropiPedidoItem::with(['variante.producto', 'producto'])->where('pedido_id', $pedidoId)->lockForUpdate()->find($itemId);
+            $nueva = $varianteId ? ProductoVariante::with('producto')->find($varianteId) : null;
+            $productoNuevo = $nueva ? $nueva->producto : ($productoId ? Producto::find($productoId) : null);
+            // La línea puede estar vinculada a una variante o sólo al producto.
+            $productoAntes = $item?->variante?->producto ?? $item?->producto;
+            if (! $item || ! $productoAntes || ! $productoNuevo) {
+                return ['ok' => false, 'mensaje' => 'No encontré la línea o lo escaneado.'];
             }
             if ((int) ($item->cantidad_pickeada ?? 0) > 0) {
-                return ['ok' => false, 'mensaje' => 'Esa línea ya tiene unidades escaneadas: no se puede cambiar de color a medias.'];
+                return ['ok' => false, 'mensaje' => 'Esa línea ya tiene unidades escaneadas: no se puede cambiar a medias.'];
             }
-            if ($item->variante_id === $nueva->id) {
-                return ['ok' => true, 'mensaje' => 'Ya estaba con ese color.'];
+            if ($item->variante_id === $nueva?->id && (int) $item->producto_id === (int) $productoNuevo->id) {
+                return ['ok' => true, 'mensaje' => 'Ya estaba con eso.'];
             }
 
-            $mismoProducto = (int) $nueva->producto_id === (int) $item->variante->producto_id;
-            $antes = $mismoProducto
-                ? $item->variante->color_nombre
-                : trim(($item->variante->producto?->nombre ?? '') . ' ' . $item->variante->color_nombre);
+            $colorAntes = $item->variante?->color_nombre ?: trim((string) $item->variacion);
+            $mismoProducto = (int) $productoNuevo->id === (int) $productoAntes->id;
+            $antes = $mismoProducto ? $colorAntes : trim($productoAntes->nombre . ' ' . $colorAntes);
             $ahora = $mismoProducto
-                ? $nueva->color_nombre
-                : trim(($nueva->producto?->nombre ?? '') . ' ' . $nueva->color_nombre);
-            $item->variante_id = $nueva->id;
-            $item->producto_id = $nueva->producto_id;
+                ? ($nueva?->color_nombre ?: $productoNuevo->nombre)
+                : trim($productoNuevo->nombre . ' ' . ($nueva?->color_nombre ?? ''));
+            $item->variante_id = $nueva?->id;
+            $item->producto_id = $productoNuevo->id;
             $item->save();
 
             return ['ok' => true, 'mensaje' => "Cambiado: va {$ahora} en lugar de {$antes}."];

@@ -122,6 +122,52 @@ it('otro producto también se ofrece (10-dic-2026), y al confirmar la línea pas
         ->and($item->variacion)->toBe('ROJO');
 });
 
+it('una línea vinculada sólo al producto (sin color) también se reemplaza (pedido 10859)', function () {
+    $triciclo = Producto::create(['referencia' => 'OC-TRI', 'nombre' => 'Triciclo ojitos', 'desglose_stock' => false, 'activo' => true]);
+    $p = DropiPedido::create([
+        'corte_id' => $this->corte->id, 'guia' => '240067741389', 'dropi_orden_id' => '990010', 'transportadora' => 'X',
+        'cliente_nombre' => 'Loren', 'monto_esperado_proveedor' => 1000, 'dropi_creado_at' => now()->subDay(),
+    ]);
+    $p->items()->create([
+        'sku_dropi' => 'DV-2549479', 'producto_nombre' => 'triciclo ojitos', 'variacion' => 'Azul', 'cantidad' => 1,
+        'precio_proveedor_unit' => 1000, 'variante_id' => null, 'producto_id' => $triciclo->id,
+    ]);
+    DropiPedido::whereKey($p->id)->update(['estado' => EstadoPedidoDropi::Pending->value, 'guia_impresa_at' => now()]);
+
+    Livewire::test(EstacionEmpaque::class)
+        ->set('codigo', $p->guia)->call('escanear')
+        ->set('codigo', 'OC-PEL-VER')->call('escanear')
+        ->assertSet('ultimoResultado.tipo', 'otra_variante')
+        ->assertSet('ultimoResultado.otro_producto', true)
+        ->assertSee('Sí, enviar Pelota Verde')
+        ->call('enviarOtraVariante')
+        ->assertSet('ultimoResultado.tipo', 'variante_marcada');
+
+    $item = $p->items()->first();
+    expect($item->variante_id)->toBe($this->pelota->id)
+        ->and($item->producto_id)->toBe($this->pelota->producto_id)
+        ->and($item->cantidad_pickeada)->toBe(1);
+});
+
+it('el reemplazo puede ser un producto agregado (sin colores)', function () {
+    $patito = Producto::create(['referencia' => 'OC-PAT', 'nombre' => 'Patito', 'desglose_stock' => false, 'activo' => true]);
+    $p = ocPedido('990011');
+
+    Livewire::test(EstacionEmpaque::class)
+        ->set('codigo', $p->guia)->call('escanear')
+        ->set('codigo', 'OC-PAT')->call('escanear')
+        ->assertSet('ultimoResultado.tipo', 'otra_variante')
+        ->assertSet('ultimoResultado.otro_producto', true)
+        ->assertSee('Sí, enviar Patito')
+        ->call('enviarOtraVariante')
+        ->assertSet('ultimoResultado.tipo', 'variante_marcada');
+
+    $item = $p->items()->first();
+    expect($item->variante_id)->toBeNull()
+        ->and($item->producto_id)->toBe($patito->id)
+        ->and($item->cantidad_pickeada)->toBe(1);
+});
+
 it('otro producto con varias líneas sin escanear no adivina cuál reemplazar', function () {
     $p = ocPedido('990006');
     $osito = Producto::create(['referencia' => 'OC-OSO', 'nombre' => 'Osito', 'desglose_stock' => true, 'activo' => true]);

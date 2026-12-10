@@ -294,22 +294,32 @@ class ProcesarEscaneoEmpaque
 
             // Otro PRODUCTO (nota de voz de bodega, 10-dic-2026: no hay ojitos azules
             //   y se manda el patito azul). Sólo si queda UNA línea sin nada escaneado:
-            //   con varias no se adivina cuál se reemplaza.
-            $sinEscanear = $variante && ! $item && $pedido
-                ? $pedido->items->filter(fn ($i) => $i->variante_id !== null && (int) ($i->cantidad_pickeada ?? 0) === 0)
+            //   con varias no se adivina cuál se reemplaza. La línea puede estar
+            //   vinculada a una variante o sólo al producto, y lo escaneado puede ser
+            //   una variante o un producto agregado (pedido 10859, 10-dic-2026: la
+            //   línea era sólo del producto y salía «no está en el pedido actual»).
+            $sinEscanear = ! $item && $pedido
+                ? $pedido->items->filter(fn ($i) => ($i->variante_id !== null || $i->producto_id !== null)
+                    && (int) ($i->cantidad_pickeada ?? 0) === 0)
                 : collect();
             if ($sinEscanear->count() === 1) {
                 $linea = $sinEscanear->first();
-                $pedia = trim(($linea->variante?->producto?->nombre ?? $linea->producto_nombre ?? 'el producto')
+                $productoLinea = $linea->variante?->producto ?? $linea->producto;
+                $productoVa = $variante ? $variante->producto : $productoAgregado;
+                $otroProducto = (int) ($productoLinea?->id ?? 0) !== (int) ($productoVa?->id ?? 0);
+                $pedia = trim(($productoLinea?->nombre ?? $linea->producto_nombre ?? 'el producto')
                     . ' ' . ($linea->variante?->color_nombre ?: trim((string) $linea->variacion)));
-                $va = trim(($variante->producto?->nombre ?? 'otro producto') . ' ' . $variante->color_nombre);
+                $va = trim(($productoVa?->nombre ?? 'otro producto') . ' ' . ($variante?->color_nombre ?? ''));
 
                 return [
                     'tipo' => 'otra_variante',
-                    'otro_producto' => true,
-                    'mensaje' => "El pedido es {$pedia}. Escaneaste {$va}, que es OTRO producto. ¿Lo envías en su lugar?",
+                    'otro_producto' => $otroProducto,
+                    'mensaje' => $otroProducto
+                        ? "El pedido es {$pedia}. Escaneaste {$va}, que es OTRO producto. ¿Lo envías en su lugar?"
+                        : "El pedido es {$pedia}. Escaneaste {$va}. ¿Lo envías en su lugar?",
                     'item_id' => $linea->id,
-                    'variante_id' => $variante->id,
+                    'variante_id' => $variante?->id,
+                    'producto_id' => $variante ? null : $productoAgregado?->id,
                     'codigo' => $codigo,
                     'pedia' => $pedia,
                     'va' => $va,
