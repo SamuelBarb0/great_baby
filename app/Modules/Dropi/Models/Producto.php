@@ -25,6 +25,8 @@ class Producto extends Model implements AuditableContract, HasMedia
     protected $fillable = [
         'referencia', 'nombre', 'categoria', 'descripcion',
         'precio_proveedor', 'activo', 'requiere_talla', 'es_set',
+        // 10-dic-2026 · por consignación (reunión 9-dic, punto 5).
+        'consignacion',
         'marca_id', 'categoria_id', 'coleccion_id', 'unidad_medida_id', 'impuesto_id',
         'neto', 'peso_gr', 'alto_cm', 'ancho_cm', 'largo_cm',
         // REU-1 · Parametrización contable
@@ -66,6 +68,7 @@ class Producto extends Model implements AuditableContract, HasMedia
         'precio_sugerido_dropi' => 'decimal:2',
         'precios_dropi_at' => 'datetime',
         'activo' => 'boolean',
+        'consignacion' => 'boolean',
         'requiere_talla' => 'boolean',
         'es_set' => 'boolean',
         'neto' => 'boolean',

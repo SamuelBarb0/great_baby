@@ -87,6 +87,15 @@ class EnviarStockRecepcionADropiJob implements ShouldQueue, ShouldBeUnique
 
                 continue;
             }
+            // Por consignación (reunión 9-dic, punto 5): Ara ya puso ese stock
+            //   en Dropi a mano y lo vendido ya lo descontó; sumar la OC lo
+            //   contaría dos veces.
+            if ($p->consignacion) {
+                $ops[] = $base + ['tipo' => Op::ACTUALIZAR, 'estado' => Op::OMITIDO, 'detalle' => ['lineas' => []], 'dropi_producto_id' => (int) $p->dropi_sku,
+                    'motivo' => 'Por consignación: el stock de Dropi lo maneja Ara a mano; la recepción no le suma.'];
+
+                continue;
+            }
             try {
                 $ops[] = $base + $planificador->planFila($f, $dropi->producto((int) $p->dropi_sku), $bodega, "recepción {$rec->numero}");
             } catch (\Throwable $e) {

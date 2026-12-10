@@ -836,6 +836,19 @@ describe('lo recibido en el ERP llega a Dropi (24-nov-2026)', function () {
             ->and(Carga::where('recepcion_id', $rec->id)->count())->toBe(1);
     });
 
+    it('un producto por consignación no se suma a Dropi al recibir: Ara ya puso ese stock (reunión 9-dic, punto 5)', function () {
+        $p = vdProducto('VD-CON', 'Celular de juguete');
+        $p->forceFill(['dropi_sku' => '100', 'consignacion' => true])->save();
+        $rec = vdRecibir([[$p, null, 10]]);
+
+        app()->call([new \App\Modules\Dropi\Jobs\EnviarStockRecepcionADropiJob($rec->id), 'handle']);
+
+        $op = Carga::where('recepcion_id', $rec->id)->firstOrFail()->operaciones->first();
+        expect($op->estado)->toBe(Op::OMITIDO)
+            ->and($op->motivo)->toContain('consignación')
+            ->and($this->dropi->stock(100))->toBe(432);
+    });
+
     it('con la regla apagada no sube nada', function () {
         \App\Support\Reglas::set('dropi.stock_al_recibir', '0');
         $p = vdProducto('VD-PAT', 'Pato');

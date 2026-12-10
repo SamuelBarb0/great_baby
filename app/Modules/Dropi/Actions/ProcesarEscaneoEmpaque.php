@@ -142,6 +142,18 @@ class ProcesarEscaneoEmpaque
                     ];
                 }
 
+                // Por consignación (reunión 9-dic, punto 5): el stock de Dropi lo
+                //   puso Ara a mano; sin la OC recibida no hay qué empacar. Antes de
+                //   abrir el empaque, para no dejar un registro en curso.
+                if ($pedido->estado === EstadoPedidoDropi::PendienteInventario
+                    && app(\App\Modules\Dropi\Services\ConsignacionDropi::class)->pedidoEsDeConsignacion($pedido)) {
+                    return [
+                        'tipo' => 'error',
+                        'mensaje' => "Pedido {$codigo} es de consignación y no hay stock en el ERP: pide a la distribuidora y recibe la OC antes de empacarlo.",
+                        'sonido' => 'error',
+                    ];
+                }
+
                 // Un empaque anterior que quedó a medias (7-dic-2026, pedido 10808: se
                 //   recargó con 1 de 2 en la bolsa y volvió a salir en 0 de 2). Si se
                 //   soltó al cerrar o recargar, lo escaneado sigue contando.

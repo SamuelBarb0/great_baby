@@ -104,6 +104,10 @@
                                 <span title="Privado en Dropi: los dropshippers no lo ven en el catálogo"
                                       style="align-self:flex-start;font-size:.75rem;font-weight:700;padding:.1rem .5rem;border-radius:999px;color:#6b7280;background:rgba(107,114,128,.15);">🙈 Oculto en Dropi</span>
                             @endif
+                            @if($p['consignacion'] ?? false)
+                                <span title="Su stock en Dropi lo pone Ara a mano: no se empaca sin la OC recibida"
+                                      style="align-self:flex-start;font-size:.75rem;font-weight:700;padding:.1rem .5rem;border-radius:999px;color:#0e7490;background:rgba(14,116,144,.12);">🚚 Por consignación</span>
+                            @endif
                             <div style="font-size:.72rem;color:#9ca3af;">
                                 ID {{ $p['id'] }}@if($p['sku']) · SKU {{ $p['sku'] }}@endif · {{ $p['tipo'] }}
                                 @if($p['categorias']) · {{ implode(', ', $p['categorias']) }}@endif
@@ -133,6 +137,14 @@
                                         style="min-height:36px;font-size:.85rem;font-weight:700;color:#4b5563;border:1px solid rgba(107,114,128,.5);border-radius:.5rem;padding:.3rem .7rem;text-align:center;background:none;cursor:pointer;">
                                     {{ $p['privado'] ? '👁 Mostrar en Dropi' : '🙈 Ocultar en Dropi' }}
                                 </button>
+                                {{-- Por consignación (reunión 9-dic, punto 5): solo si está vinculado al ERP. --}}
+                                @if($p['vinculo'] !== 'no')
+                                    <button type="button" wire:click="mountAction('marcarConsignacion', { producto: {{ (int) $p['id'] }} })"
+                                            title="{{ ($p['consignacion'] ?? false) ? 'Volver a producto normal' : 'La distribuidora lo despacha según lo que pidan; su stock en Dropi lo pones a mano' }}"
+                                            style="min-height:36px;font-size:.85rem;font-weight:700;color:#0e7490;border:1px solid rgba(14,116,144,.5);border-radius:.5rem;padding:.3rem .7rem;text-align:center;background:none;cursor:pointer;">
+                                        {{ ($p['consignacion'] ?? false) ? '🚚 Quitar «por consignación»' : '🚚 Marcar por consignación' }}
+                                    </button>
+                                @endif
                             @endif
                             {{-- La etiqueta lleva el código del ERP vinculado: es lo que reconoce la pistola de empaque. --}}
                             @php $erpId = $p['vinculo'] !== 'no' ? \App\Modules\Dropi\Filament\Pages\MisProductosDropi::productoErp($p) : null; @endphp

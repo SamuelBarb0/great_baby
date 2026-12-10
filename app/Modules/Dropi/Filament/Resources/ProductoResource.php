@@ -93,6 +93,8 @@ class ProductoResource extends Resource
 
                 \Filament\Schemas\Components\Tabs\Tab::make('Reglas y dimensiones')->icon('heroicon-o-cog-6-tooth')->schema([
                     Toggle::make('activo')->default(true),
+                    Toggle::make('consignacion')->label('Por consignación')
+                        ->helperText('La distribuidora lo despacha según lo que pidan. Su stock en Dropi lo pone Ara a mano: no se empaca sin stock en el ERP (primero la OC) y al recibir la compra no se le suma a Dropi.'),
                     Toggle::make('requiere_talla')->label('Requiere talla'),
                     Toggle::make('es_set')->label('Es set/kit'),
                     Toggle::make('neto')->label('Neto (aplica descuentos y flete)')->default(true)

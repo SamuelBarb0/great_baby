@@ -582,6 +582,8 @@ class CatalogoDropi
                         : ($v->producto?->referencia ?? '') . ' · ' . ($v->producto?->nombre ?? '')) : null,
                     // Para el selector de etiquetas de «Mis productos en Dropi».
                     'producto_erp' => $v ? ($v->variante?->producto_id ?? $v->producto_id) : null,
+                    // Punto 5 de la reunión del 9-dic: el producto del ERP es por consignación.
+                    'consignacion' => (bool) ($v?->variante?->producto?->consignacion ?? $v?->producto?->consignacion ?? false),
                 ];
             }, $p['llaves']);
 
@@ -594,6 +596,7 @@ class CatalogoDropi
                 'tipo' => $p['tipo'],
                 'sku' => $p['sku'],
                 'privado' => $p['privado'],
+                'consignacion' => in_array(true, array_column($variaciones, 'consignacion'), true),
                 'categorias' => $p['categorias'] ?? [],
                 'descripcion' => $p['descripcion'] ?? null,
                 'stock' => array_sum(array_column($variaciones, 'stock')),

@@ -9,6 +9,7 @@ use App\Modules\Dropi\Filament\Support\ArmarComboAccion;
 use App\Modules\Dropi\Jobs\CambiarVisibilidadDropiJob;
 use App\Modules\Dropi\Services\CatalogoDropi;
 use App\Modules\Dropi\Services\CombosDropi;
+use App\Modules\Dropi\Services\ConsignacionDropi;
 use App\Modules\Dropi\Services\OcultosDropi;
 use BackedEnum;
 use Filament\Actions\Action;
@@ -43,7 +44,7 @@ class MisProductosDropi extends Page
 
     public string $buscar = '';
 
-    /** todos | con_stock | sin_stock | ocultos | variables | sin_vincular */
+    /** todos | con_stock | sin_stock | ocultos | consignacion | variables | sin_vincular */
     public string $filtro = 'todos';
 
     public const POR_PAGINA = 48;
@@ -55,6 +56,7 @@ class MisProductosDropi extends Page
         'con_stock' => 'Con stock',
         'sin_stock' => 'Sin stock',
         'ocultos' => 'Ocultos en Dropi',
+        'consignacion' => 'Por consignación',
         'variables' => 'Con variaciones',
         'sin_vincular' => 'Sin vincular al ERP',
     ];
@@ -89,7 +91,79 @@ class MisProductosDropi extends Page
             $this->stockCombosAccion(),
             $this->ocultarSinStockAccion(),
             $this->mostrarOcultosAccion(),
+            $this->porPedirConsignacionAccion(),
         ];
+    }
+
+    /**
+     * «Qué pedir a la distribuidora» (reunión 9-dic, punto 5): los productos por
+     * consignación con pedidos esperando inventario y cuánto falta en el ERP.
+     */
+    protected function porPedirConsignacionAccion(): Action
+    {
+        return Action::make('porPedirConsignacion')
+            ->label('Qué pedir a la distribuidora')
+            ->icon('heroicon-o-truck')
+            ->color('gray')
+            ->visible(fn (): bool => Permisos::puede(auth()->user(), 'dropi_productos'))
+            ->modalHeading('Qué pedir a la distribuidora')
+            ->modalDescription('Productos por consignación con pedidos esperando inventario. Sin la OC recibida esos pedidos no se dejan empacar; al recibirla se liberan solos.')
+            ->modalContent(fn () => new HtmlString(self::tablaPorPedir(app(ConsignacionDropi::class)->porPedir())))
+            ->modalSubmitAction(false)
+            ->modalCancelActionLabel('Cerrar');
+    }
+
+    /** @param  list<array<string, mixed>>  $filas */
+    private static function tablaPorPedir(array $filas): string
+    {
+        if ($filas === []) {
+            return '<p style="color:#9ca3af;">No hay pedidos de productos por consignación esperando inventario.</p>';
+        }
+        $e = fn ($s) => e((string) $s);
+        $html = '<table style="width:100%;font-size:.85rem;border-collapse:collapse;"><thead><tr style="text-align:left;border-bottom:1px solid rgba(148,163,184,.4);">'
+            . '<th style="padding:.3rem;">Producto</th><th style="padding:.3rem;">Color</th><th style="padding:.3rem;text-align:right;">Pedidos</th>'
+            . '<th style="padding:.3rem;text-align:right;">Piden</th><th style="padding:.3rem;text-align:right;">En el ERP</th><th style="padding:.3rem;text-align:right;">Faltan</th></tr></thead><tbody>';
+        foreach ($filas as $f) {
+            $html .= '<tr style="border-bottom:1px solid rgba(148,163,184,.15);' . ($f['faltan'] > 0 ? 'font-weight:700;' : 'opacity:.7;') . '">'
+                . '<td style="padding:.3rem;">' . $e($f['nombre']) . ' <span style="color:#9ca3af;font-weight:400;">' . $e($f['referencia']) . '</span></td>'
+                . '<td style="padding:.3rem;">' . $e($f['color'] ?? '—') . '</td>'
+                . '<td style="padding:.3rem;text-align:right;">' . (int) $f['pedidos'] . '</td>'
+                . '<td style="padding:.3rem;text-align:right;">' . (int) $f['piden'] . '</td>'
+                . '<td style="padding:.3rem;text-align:right;">' . (int) $f['en_erp'] . '</td>'
+                . '<td style="padding:.3rem;text-align:right;">' . (int) $f['faltan'] . '</td></tr>';
+        }
+
+        return $html . '</tbody></table>';
+    }
+
+    /**
+     * «Por consignación» de cada tarjeta (argumento `producto` = id de Dropi):
+     * marca o desmarca los productos del ERP con que está vinculado.
+     */
+    public function marcarConsignacionAction(): Action
+    {
+        $producto = fn (array $arguments): ?array => collect($this->catalogo['productos'])->firstWhere('id', (int) ($arguments['producto'] ?? 0));
+
+        return Action::make('marcarConsignacion')
+            ->visible(fn (): bool => Permisos::puede(auth()->user(), 'dropi_productos'))
+            ->requiresConfirmation()
+            ->modalHeading(fn (array $arguments) => (($producto($arguments)['consignacion'] ?? false) ? 'Quitar «por consignación» · ' : 'Marcar por consignación · ') . ($producto($arguments)['nombre'] ?? ''))
+            ->modalDescription(fn (array $arguments) => ($producto($arguments)['consignacion'] ?? false)
+                ? 'Vuelve a ser un producto normal: al recibir una compra se suma a Dropi, y su pedido se empaca como los demás.'
+                : 'Su stock en Dropi lo pones tú a mano. Un pedido sin stock en el ERP no se deja empacar hasta recibir la OC, y al recibirla no se le suma a Dropi lo que ya pusiste.')
+            ->action(function (array $arguments) use ($producto) {
+                $p = $producto($arguments);
+                abort_unless($p, 404, 'Ese producto ya no está en la lectura de Dropi.');
+                $ids = array_values(array_unique(array_filter(array_column($p['variaciones'], 'producto_erp'))));
+                if ($ids === []) {
+                    Notification::make()->title('Primero vincúlalo con el ERP')->body('La marca va en el producto del ERP con que está vinculado.')->warning()->send();
+
+                    return;
+                }
+                $marcar = ! $p['consignacion'];
+                \App\Modules\Dropi\Models\Producto::whereIn('id', $ids)->get()->each->update(['consignacion' => $marcar]);
+                Notification::make()->title(($marcar ? 'Por consignación: ' : 'Ya no es por consignación: ') . $p['nombre'])->success()->send();
+            });
     }
 
     /**
@@ -345,6 +419,7 @@ class MisProductosDropi extends Page
                 'con_stock' => $p['stock'] > 0,
                 'sin_stock' => $p['stock'] <= 0,
                 'ocultos' => (bool) $p['privado'],
+                'consignacion' => (bool) ($p['consignacion'] ?? false),
                 'variables' => count($p['variaciones']) > 1 || $p['tipo'] === 'VARIABLE',
                 'sin_vincular' => $p['vinculo'] !== 'si',
                 default => true,
