@@ -117,6 +117,8 @@ final class VentasDirectas
      * no salía nada y «Bicicleta azul» no encontraba nada). Sin texto, los
      * productos activos por nombre; con texto, cada palabra tiene que estar en la
      * referencia, el nombre o el color, diseño o código de barras de una variante.
+     * En la referencia no cuentan guiones, espacios ni puntos (10-dic-2026: «xt606»
+     * no encontraba el XT-606).
      *
      * @return array<int, string>
      */
@@ -127,7 +129,10 @@ final class VentasDirectas
         $q = Producto::query()->where('activo', true);
         foreach ($palabras as $w) {
             $like = '%'.addcslashes($w, '%_\\').'%';
+            $pegada = str_replace(['-', '.', ' '], '', $w);
+            $likePegada = '%'.addcslashes($pegada, '%_\\').'%';
             $q->where(fn ($q) => $q->where('referencia', 'like', $like)->orWhere('nombre', 'like', $like)
+                ->when($pegada !== '', fn ($q) => $q->orWhereRaw("REPLACE(REPLACE(REPLACE(referencia, '-', ''), '.', ''), ' ', '') LIKE ?", [$likePegada]))
                 ->orWhereHas('variantes', fn ($v) => $v->where('color_nombre', 'like', $like)
                     ->orWhere('diseno_nombre', 'like', $like)->orWhere('codigo_barras', 'like', $like)));
         }
