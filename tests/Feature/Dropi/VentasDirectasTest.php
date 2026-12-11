@@ -283,6 +283,17 @@ it('«Imprimir factura» y «Registrar pago» desde Ventas directas y desde la f
     $saldo = (float) $f->saldo;
     expect($saldo)->toBeGreaterThan(0);
 
+    // El número de factura se ve debajo del de la venta y se busca por él.
+    $otraVenta = VentasDirectas::crearPedido([
+        'contacto_id' => $this->cliente->id, 'destino_fiscal' => DestinoFiscal::Interno->value,
+        'motivo_destino' => 'Venta a empleado, no se declara',
+        'items' => [['producto_id' => $this->producto->id, 'cantidad' => 1, 'precio_unit' => 20000]],
+    ], $this->user);
+    Livewire::test(VentasDirectasDropi::class)
+        ->assertSee("Factura {$f->numero}")
+        ->searchTable($f->numero)->assertCanSeeTableRecords([$v])->assertCanNotSeeTableRecords([$otraVenta]);
+    $otraVenta->delete();
+
     // Imprimir: el PDF del ERP, también para quien no es contable.
     $pdf = route('cartera.factura.pdf', $f->id, false);
     Livewire::test(VentasDirectasDropi::class)->assertTableActionHasUrl('imprimir', $pdf, $v);

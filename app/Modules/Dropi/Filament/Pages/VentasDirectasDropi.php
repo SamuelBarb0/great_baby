@@ -190,7 +190,13 @@ class VentasDirectasDropi extends PaginaTablaDropi
         return $table
             ->query(fn () => VentaDirecta::query()->with(['cliente:id,nombre_completo,razon_social', 'factura:id,numero'])->withCount('items'))
             ->columns([
-                TextColumn::make('numero')->label('Número')->searchable()->weight('bold'),
+                // La factura debajo del número de la venta (11-dic-2026): en la
+                //   última columna quedaba tapada por los botones de la fila.
+                TextColumn::make('numero')->label('Número')->weight('bold')
+                    ->description(fn (VentaDirecta $record) => $record->factura ? "Factura {$record->factura->numero}" : null)
+                    ->searchable(query: fn ($query, string $search) => $query->where(fn ($q) => $q
+                        ->where('numero', 'like', "%{$search}%")
+                        ->orWhereHas('factura', fn ($f) => $f->where('numero', 'like', "%{$search}%")))),
                 TextColumn::make('fecha')->date('d/m/Y')->sortable(),
                 TextColumn::make('cliente.nombre_completo')->label('Cliente')->searchable()
                     ->formatStateUsing(fn ($state, VentaDirecta $record) => $record->cliente?->razon_social ?: $state),
@@ -201,7 +207,6 @@ class VentasDirectasDropi extends PaginaTablaDropi
                         VentaDirecta::COTIZACION => 'gray', VentaDirecta::PEDIDO => 'warning',
                         VentaDirecta::FACTURADA => 'success', default => 'danger',
                     }),
-                TextColumn::make('factura.numero')->label('Factura')->placeholder('—'),
             ])
             ->defaultSort('id', 'desc')
             ->filters([
