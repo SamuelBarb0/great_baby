@@ -461,7 +461,7 @@ class ImportadorOrdenesCompraDropi
         if ($valor === '') {
             $id = ComprasDropi::bodegaPorDefecto();
 
-            return $id ? [$id, null] : [null, 'escriba la bodega (no hay bodega de e-commerce por defecto en Reglas).'];
+            return $id ? [$id, null] : [null, 'escriba la bodega (no hay bodega de compras de Dropi por defecto en Reglas).'];
         }
         foreach (ComprasDropi::bodegas() as $id => $nombre) {
             if ((string) $id === $valor || mb_strtolower(trim($nombre)) === mb_strtolower($valor)) {

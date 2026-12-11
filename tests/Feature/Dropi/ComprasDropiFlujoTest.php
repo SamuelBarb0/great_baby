@@ -81,6 +81,25 @@ it('«Nueva OC» crea la orden en la línea Dropi, en borrador', function () {
         ->and($oc->items->first()->producto_id)->toBe($this->producto->id);
 });
 
+it('«Bodega a donde llega» sale con la bodega de Dropi de las Reglas escogida y primera en la lista', function () {
+    $this->actingAs($this->aracely);
+    $eco = InventarioUbicacion::create(['codigo' => 'ECO-2', 'nombre' => 'Otra e-commerce', 'categoria' => CategoriaUbicacion::Venta, 'activa' => true]);
+    $dropi = InventarioUbicacion::create(['codigo' => 'R-Z-01', 'nombre' => 'Bodega Dropi', 'categoria' => CategoriaUbicacion::Venta, 'activa' => true]);
+
+    // Sin la regla de Dropi manda la de e-commerce de compras, como antes.
+    App\Support\Reglas::set('compras.ubicacion_ecommerce', $eco->id);
+    Livewire::test(NuevaOrdenCompraDropi::class)->assertFormSet(['bodega_id' => $eco->id]);
+
+    // Con la regla, la de Dropi: escogida y de primera.
+    App\Support\Reglas::set('dropi.bodega_compras', $dropi->id);
+    Livewire::test(NuevaOrdenCompraDropi::class)->assertFormSet(['bodega_id' => $dropi->id]);
+    expect(array_key_first(App\Modules\Dropi\Filament\Support\ComprasDropi::bodegas()))->toBe($dropi->id);
+
+    // Una bodega inactiva no se preselecciona.
+    $dropi->update(['activa' => false]);
+    expect(App\Modules\Dropi\Filament\Support\ComprasDropi::bodegaPorDefecto())->toBe($eco->id);
+});
+
 it('aprobar y recibir: sube el inventario y la recepción y su asiento son de Dropi', function () {
     $oc = ocDropiPorPantalla(10, 18000);
 

@@ -63,7 +63,7 @@ final class ComprasDropi
     }
 
     /**
-     * Las bodegas a donde puede llegar la compra, con la de e-commerce primero.
+     * Las bodegas a donde puede llegar la compra, con la de por defecto primero.
      *
      * Son BODEGAS, no posiciones ni espejos de SIIGO. Esto listaba las 491
      * ubicaciones activas, así que se podía crear una orden cuyo destino fuera
@@ -87,11 +87,20 @@ final class ComprasDropi
             ->pluck('nombre', 'id')->all();
     }
 
-    /** La ubicación de e-commerce de las Reglas, si está configurada. */
+    /**
+     * La bodega que sale escogida en una OC de Dropi: la de la regla
+     * «dropi.bodega_compras» (11-dic-2026: «una opción que diga Bodega Dropi»)
+     * y, si no está configurada, la de e-commerce de compras.
+     */
     public static function bodegaPorDefecto(): ?int
     {
-        $id = (int) setting('compras.ubicacion_ecommerce', 0);
+        foreach (['dropi.bodega_compras', 'compras.ubicacion_ecommerce'] as $regla) {
+            $id = (int) setting($regla, 0);
+            if ($id > 0 && InventarioUbicacion::whereKey($id)->where('activa', true)->exists()) {
+                return $id;
+            }
+        }
 
-        return $id > 0 && InventarioUbicacion::whereKey($id)->exists() ? $id : null;
+        return null;
     }
 }
