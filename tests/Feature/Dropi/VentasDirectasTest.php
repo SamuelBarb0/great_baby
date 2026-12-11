@@ -261,3 +261,88 @@ it('anular una venta facturada hace la nota crédito, devuelve la mercancía con
     // Ya anulada no se anula otra vez.
     expect(fn () => VentasDirectas::anularFactura($v, 'Otra vez por error', $this->user))->toThrow(PasoNoPermitido::class, 'Sólo se anula una venta facturada');
 });
+
+it('«Imprimir factura» y «Registrar pago» desde Ventas directas y desde la factura (audio de la señora Lahida, 11-dic)', function () {
+    $this->seed(Database\Seeders\PermisosSeeder::class);
+    // Un rol que factura ventas directas pero no es contable: el PDF del ERP
+    //   antes le daba 403.
+    $rol = Role::firstOrCreate(['name' => 'Bodega VD', 'guard_name' => 'web']);
+    $rol->syncPermissions(Permisos::permisosDe('facturas'));
+    $this->user->assignRole($rol);
+    $this->actingAs($this->user);
+    Filament::setCurrentPanel('admin');
+    expect($this->user->refresh()->esContable())->toBeFalse();
+
+    $v = VentasDirectas::crearPedido([
+        'contacto_id' => $this->cliente->id, 'destino_fiscal' => DestinoFiscal::Interno->value,
+        'motivo_destino' => 'Venta a empleado, no se declara',
+        'items' => [['producto_id' => $this->producto->id, 'cantidad' => 2, 'precio_unit' => 20000]],
+    ], $this->user);
+    $v = VentasDirectas::facturar($v, $this->user);
+    $f = FacturaVenta::findOrFail($v->factura_venta_id);
+    $saldo = (float) $f->saldo;
+    expect($saldo)->toBeGreaterThan(0);
+
+    // El número de factura se ve debajo del de la venta y se busca por él.
+    $otraVenta = VentasDirectas::crearPedido([
+        'contacto_id' => $this->cliente->id, 'destino_fiscal' => DestinoFiscal::Interno->value,
+        'motivo_destino' => 'Venta a empleado, no se declara',
+        'items' => [['producto_id' => $this->producto->id, 'cantidad' => 1, 'precio_unit' => 20000]],
+    ], $this->user);
+    Livewire::test(VentasDirectasDropi::class)
+        ->assertSee("Factura {$f->numero}")
+        ->searchTable($f->numero)->assertCanSeeTableRecords([$v])->assertCanNotSeeTableRecords([$otraVenta]);
+    $otraVenta->delete();
+
+    // Imprimir: el PDF del ERP, también para quien no es contable.
+    $pdf = route('cartera.factura.pdf', $f->id, false);
+    Livewire::test(VentasDirectasDropi::class)->assertTableActionHasUrl('imprimir', $pdf, $v);
+    $this->get($pdf)->assertOk()->assertHeader('content-type', 'application/pdf');
+
+    // Un abono desde la tabla y el resto desde la factura.
+    Livewire::test(VentasDirectasDropi::class)
+        ->assertTableActionVisible('registrarPago', $v)
+        ->callTableAction('registrarPago', $v, ['monto' => 10000, 'fecha' => now()->toDateString(), 'medio' => 'efectivo', 'referencia' => null])
+        ->assertHasNoTableActionErrors();
+    expect((float) $f->refresh()->saldo)->toBe(round($saldo - 10000, 2))
+        ->and($f->pagos()->count())->toBe(1);
+
+    Livewire::test(\App\Modules\Dropi\Filament\Pages\VerFacturaDropi::class, ['factura' => $f->id])
+        ->assertActionVisible('imprimir')
+        ->callAction('registrarPago', ['monto' => $saldo - 10000, 'fecha' => now()->toDateString(), 'medio' => 'transferencia', 'referencia' => 'TRF-123'])
+        ->assertHasNoActionErrors();
+    expect((float) $f->refresh()->saldo)->toBe(0.0)
+        ->and($f->pagos()->latest('id')->first()->referencia)->toBe('TRF-123');
+
+    // Pagada: el botón ya no sale y la acción no deja pasar otro pago.
+    Livewire::test(VentasDirectasDropi::class)->assertTableActionHidden('registrarPago', $v);
+    expect(fn () => VentasDirectas::registrarPago($f->id, 1000, now()->toDateString(), 'efectivo', null, $this->user))
+        ->toThrow(PasoNoPermitido::class, 'ya está pagada');
+
+    // Una factura que no es de Dropi sigue cerrada para este rol.
+    $vOtra = VentasDirectas::facturar(VentasDirectas::crearPedido([
+        'contacto_id' => $this->cliente->id, 'destino_fiscal' => DestinoFiscal::Interno->value,
+        'motivo_destino' => 'Venta a empleado, no se declara',
+        'items' => [['producto_id' => $this->producto->id, 'cantidad' => 1, 'precio_unit' => 20000]],
+    ], $this->user), $this->user);
+    Illuminate\Support\Facades\DB::table('facturas_venta')->where('id', $vOtra->factura_venta_id)->update(['linea_negocio' => LineaNegocio::GreatBaby->value]);
+    $otra = FacturaVenta::findOrFail($vOtra->factura_venta_id);
+    $this->get(route('cartera.factura.pdf', $otra->id, false))->assertForbidden();
+    expect(fn () => VentasDirectas::registrarPago($otra->id, 1000, now()->toDateString(), 'efectivo', null, $this->user))
+        ->toThrow(Illuminate\Database\Eloquent\ModelNotFoundException::class);
+});
+
+it('un pago por más del saldo o con fecha futura no se registra', function () {
+    $v = VentasDirectas::facturar(VentasDirectas::crearPedido([
+        'contacto_id' => $this->cliente->id, 'destino_fiscal' => DestinoFiscal::Interno->value,
+        'motivo_destino' => 'Venta a empleado, no se declara',
+        'items' => [['producto_id' => $this->producto->id, 'cantidad' => 1, 'precio_unit' => 20000]],
+    ], $this->user), $this->user);
+    $f = FacturaVenta::findOrFail($v->factura_venta_id);
+
+    expect(fn () => VentasDirectas::registrarPago($f->id, (float) $f->saldo + 5000, now()->toDateString(), 'efectivo', null, $this->user))
+        ->toThrow(PasoNoPermitido::class, 'baje el monto')
+        ->and(fn () => VentasDirectas::registrarPago($f->id, 1000, now()->addDay()->toDateString(), 'efectivo', null, $this->user))
+        ->toThrow(PasoNoPermitido::class, 'fecha futura')
+        ->and($f->pagos()->count())->toBe(0);
+});
