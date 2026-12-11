@@ -144,6 +144,42 @@ it('recibir de a partes deja la orden parcial y sólo pide lo que falta', functi
         ->and((float) $linea['cantidad_recibida'])->toBe(6.0);
 });
 
+it('la recepción trae escogido el rack donde ya está el producto, se puede cambiar y lo dañado no va a un rack', function () {
+    $rackA = InventarioUbicacion::create(['codigo' => 'R1-S1-N1-D', 'nombre' => 'R1-S1-N1-D', 'categoria' => CategoriaUbicacion::Venta, 'activa' => true, 'bodega_id' => $this->bodega->id]);
+    $rackB = InventarioUbicacion::create(['codigo' => 'R2-S1-N1-D', 'nombre' => 'R2-S1-N1-D', 'categoria' => CategoriaUbicacion::Venta, 'activa' => true, 'bodega_id' => $this->bodega->id]);
+    InventarioMovimiento::create(['producto_id' => $this->producto->id, 'ubicacion_id' => $rackA->id, 'tipo' => 'ajuste_saldo_inicial', 'cantidad' => 7, 'costo_unit' => 18000]);
+
+    // Un producto que nunca ha estado en un rack sale sin escoger.
+    expect(App\Modules\Dropi\Filament\Support\ComprasDropi::rackActual(null, 999999, $this->bodega->id))->toBeNull();
+
+    $oc = ocDropiPorPantalla(10, 18000);
+    Livewire::test(VerOrdenCompraDropi::class, ['orden' => $oc->id])->callAction('aprobar');
+    $itemId = $oc->items->first()->id;
+    $enRack = fn ($rack) => (int) InventarioMovimiento::where('producto_id', $this->producto->id)->where('ubicacion_id', $rack->id)->sum('cantidad');
+
+    // 1) Sale escogido el rack donde está, con lo que tiene.
+    $pantalla = Livewire::test(RegistrarRecepcionDropi::class, ['orden' => $oc->id]);
+    $linea = collect($pantalla->get('data.items'))->first();
+    expect((int) $linea['ubicacion_id'])->toBe($rackA->id)
+        ->and($linea['rack_hoy'])->toContain('R1-S1-N1-D (7 u)');
+    $pantalla->fillForm(['items' => [['orden_item_id' => $itemId, 'cantidad_recibida' => 4, 'clasificacion' => 'apto', 'ubicacion_id' => $linea['ubicacion_id']]]])
+        ->call('confirmar')->assertHasNoFormErrors();
+    expect($enRack($rackA))->toBe(11);
+
+    // 2) Se cambia a otro rack.
+    Livewire::test(RegistrarRecepcionDropi::class, ['orden' => $oc->id])
+        ->fillForm(['items' => [['orden_item_id' => $itemId, 'cantidad_recibida' => 3, 'clasificacion' => 'apto', 'ubicacion_id' => $rackB->id]]])
+        ->call('confirmar')->assertHasNoFormErrors();
+    expect($enRack($rackB))->toBe(3);
+
+    // 3) Lo que llega dañado no queda en el rack aunque tenga uno escogido.
+    Livewire::test(RegistrarRecepcionDropi::class, ['orden' => $oc->id])
+        ->fillForm(['items' => [['orden_item_id' => $itemId, 'cantidad_recibida' => 3, 'clasificacion' => 'averia', 'motivo_clasificacion' => 'Cajas rotas', 'ubicacion_id' => $rackA->id]]])
+        ->call('confirmar')->assertHasNoFormErrors();
+    expect($enRack($rackA))->toBe(11)
+        ->and($oc->fresh()->estado)->toBe(EstadoOrdenCompra::Recibida);
+});
+
 it('anular pide motivo y duplicar conserva la línea Dropi', function () {
     $oc = ocDropiPorPantalla(5, 18000);
 

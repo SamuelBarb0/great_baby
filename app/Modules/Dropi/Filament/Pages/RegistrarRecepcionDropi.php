@@ -72,13 +72,21 @@ class RegistrarRecepcionDropi extends Page implements HasForms
 
         $this->form->fill([
             'items' => $o->items
-                ->map(fn ($i) => [
-                    'orden_item_id' => $i->id,
-                    'descripcion' => $i->descripcion,
-                    'pendiente' => max(0, (float) $i->cantidad - (float) $i->cantidad_recibida),
-                    'cantidad_recibida' => max(0, (float) $i->cantidad - (float) $i->cantidad_recibida),
-                    'clasificacion' => 'apto',
-                ])
+                ->map(function ($i) use ($o) {
+                    // El rack donde ya está esa referencia sale escogido (11-dic-2026).
+                    $rack = $o->bodega_id ? ComprasDropi::rackActual($i->variante_id, $i->producto_id, (int) $o->bodega_id) : null;
+
+                    return [
+                        'orden_item_id' => $i->id,
+                        'descripcion' => $i->descripcion,
+                        'pendiente' => max(0, (float) $i->cantidad - (float) $i->cantidad_recibida),
+                        'cantidad_recibida' => max(0, (float) $i->cantidad - (float) $i->cantidad_recibida),
+                        'clasificacion' => 'apto',
+                        'ubicacion_id' => $rack['id'] ?? null,
+                        'rack_hoy' => $rack === null ? 'Aún no tiene rack: sin escoger entra a la bodega en general.'
+                            : ($rack['saldo'] > 0 ? "Hoy está en {$rack['codigo']} ({$rack['saldo']} u)." : "Estaba en {$rack['codigo']} (hoy sin unidades)."),
+                    ];
+                })
                 ->filter(fn ($i) => $i['pendiente'] > 0)
                 ->values()->all(),
         ]);
@@ -103,6 +111,14 @@ class RegistrarRecepcionDropi extends Page implements HasForms
                         TextInput::make('pendiente')->label('Pendiente')->disabled()->dehydrated(false),
                         TextInput::make('cantidad_recibida')->label('Llegó')->numeric()->required()->minValue(0),
                         Select::make('clasificacion')->label('Estado')->options(self::CLASIFICACIONES)->default('apto')->required()->live(),
+                        Hidden::make('rack_hoy')->dehydrated(false),
+                        Select::make('ubicacion_id')->label('Rack')
+                            ->options(fn () => ($b = (int) $this->getOrden()->bodega_id) ? ComprasDropi::racksDe($b) : [])
+                            ->searchable()->placeholder('Bodega en general')
+                            ->helperText(fn (Get $get) => $get('rack_hoy'))
+                            // Lo que no llega apto va a la zona no vendible, no a un rack.
+                            ->visible(fn (Get $get) => $get('clasificacion') === 'apto')
+                            ->columnSpan(2),
                         TextInput::make('lote')->maxLength(80),
                         TextInput::make('motivo_clasificacion')->label('Motivo')->maxLength(180)
                             ->required(fn (Get $get) => ! in_array($get('clasificacion'), ['apto', null], true))
@@ -120,6 +136,7 @@ class RegistrarRecepcionDropi extends Page implements HasForms
     public function confirmar(): void
     {
         $datos = $this->form->getState();
+        $racks = ComprasDropi::racksDe((int) $this->getOrden()->bodega_id);
         $items = collect($datos['items'] ?? [])
             ->filter(fn ($i) => (float) ($i['cantidad_recibida'] ?? 0) > 0)
             ->map(fn ($i) => [
@@ -128,6 +145,8 @@ class RegistrarRecepcionDropi extends Page implements HasForms
                 'lote' => $i['lote'] ?? null,
                 'clasificacion' => $i['clasificacion'] ?? 'apto',
                 'motivo_clasificacion' => $i['motivo_clasificacion'] ?? null,
+                // Sólo los racks de la bodega de la orden; lo demás es «la bodega en general».
+                'ubicacion_id' => ($r = (int) ($i['ubicacion_id'] ?? 0)) > 0 && array_key_exists($r, $racks) ? $r : null,
             ])->values()->all();
 
         if ($items === []) {

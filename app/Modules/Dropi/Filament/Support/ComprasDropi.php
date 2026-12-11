@@ -88,6 +88,56 @@ final class ComprasDropi
     }
 
     /**
+     * Los racks (posiciones) de una bodega, para «Rack» en la recepción
+     * (11-dic-2026: «la ubicación de los racks cuando reciben»).
+     *
+     * @return array<int, string> id => código
+     */
+    public static function racksDe(int $bodegaId): array
+    {
+        return InventarioUbicacion::query()
+            ->where('bodega_id', $bodegaId)->where('activa', true)
+            ->orderBy('codigo')->pluck('codigo', 'id')->all();
+    }
+
+    /**
+     * Dónde está hoy una referencia dentro de la bodega: el rack con más
+     * unidades y, si ya no tiene ninguna, el último donde estuvo (lo que se
+     * agotó vuelve a su sitio). Null si nunca ha estado en un rack de ahí.
+     * Una variante se mira por su variante; un producto agregado, por sus
+     * movimientos sin variante (como la recolección del corte).
+     *
+     * @return array{id: int, codigo: string, saldo: int}|null
+     */
+    public static function rackActual(?int $varianteId, ?int $productoId, int $bodegaId): ?array
+    {
+        if (! $varianteId && ! $productoId) {
+            return null;
+        }
+        $racks = self::racksDe($bodegaId);
+        if ($racks === []) {
+            return null;
+        }
+        $movs = \App\Modules\Dropi\Models\InventarioMovimiento::query()
+            ->whereIn('ubicacion_id', array_keys($racks))
+            ->when($varianteId,
+                fn ($q) => $q->where('variante_id', $varianteId),
+                fn ($q) => $q->where('producto_id', $productoId)->whereNull('variante_id'));
+
+        $conSaldo = (clone $movs)->selectRaw('ubicacion_id, SUM(cantidad) as saldo')
+            ->groupBy('ubicacion_id')->havingRaw('SUM(cantidad) > 0')
+            ->orderByDesc('saldo')->orderBy('ubicacion_id')->first();
+        if ($conSaldo) {
+            $id = (int) $conSaldo->ubicacion_id;
+
+            return ['id' => $id, 'codigo' => $racks[$id], 'saldo' => (int) $conSaldo->saldo];
+        }
+        $ultimo = (clone $movs)->orderByDesc('id')->value('ubicacion_id');
+
+        return $ultimo ? ['id' => (int) $ultimo, 'codigo' => $racks[(int) $ultimo], 'saldo' => 0] : null;
+    }
+
+    /**
      * La bodega que sale escogida en una OC de Dropi: la de la regla
      * «dropi.bodega_compras» (11-dic-2026: «una opción que diga Bodega Dropi»)
      * y, si no está configurada, la de e-commerce de compras.
