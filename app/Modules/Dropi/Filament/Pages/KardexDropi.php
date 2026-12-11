@@ -372,7 +372,7 @@ class KardexDropi extends Page
             })(),
             'Traslado' => [$m->cantidad > 0 ? 'Llegó por traslado' : 'Salió por traslado', "Traslado #{$id}", "/app/inventario/traslados/{$id}"],
             'TomaFisica' => ['Ajuste por conteo físico', "Conteo #{$id}", "/app/inventario/conteos/{$id}"],
-            'FacturaVenta' => ['Venta facturada', "Factura #{$id}", "/app/cartera/facturas/{$id}"],
+            'FacturaVenta' => ['Venta facturada', "Factura #{$id}", route('app.facturas.show', $id)],
             \App\Modules\Inventario\Actions\DescontarStockPorDespacho::REFERENCIA_TIPO => ['Despacho de pedido mayorista', "Pedido #{$id}", null],
             'inventario_fisico' => ['Carga de inventario físico', null, null],
             default => [self::porTipo((string) $m->tipo, (int) $m->cantidad), $m->referencia_tipo && $id ? class_basename($m->referencia_tipo) . " #{$id}" : null, null],

@@ -252,7 +252,7 @@ class VentasDirectasDropi extends PaginaTablaDropi
                     ->visible(fn (VentaDirecta $record) => $record->estado === VentaDirecta::PEDIDO && self::puedeFacturar())
                     ->requiresConfirmation()
                     ->modalDescription(fn (VentaDirecta $record) => 'Se emite la factura por $'.number_format((float) $record->total, 0, ',', '.')
-                        .' y la mercancía sale del inventario con su costo. No se puede deshacer aquí: para devolver, nota crédito.')
+                        .' y la mercancía sale del inventario con su costo. Si hay que echarla atrás: «Anular factura».')
                     ->action(function (VentaDirecta $record) use ($avisar) {
                         try {
                             $v = VentasDirectas::facturar($record, auth()->user());
@@ -266,7 +266,7 @@ class VentasDirectasDropi extends PaginaTablaDropi
                     }),
                 Action::make('verFactura')->label('Ver factura')->icon('heroicon-o-arrow-top-right-on-square')->color('gray')
                     ->visible(fn (VentaDirecta $record) => (bool) $record->factura_venta_id)
-                    ->url(fn (VentaDirecta $record) => "/app/cartera/facturas/{$record->factura_venta_id}", shouldOpenInNewTab: true),
+                    ->url(fn (VentaDirecta $record) => VerFacturaDropi::urlDe($record->factura_venta_id), shouldOpenInNewTab: true),
                 Action::make('anular')->label('Anular')->icon('heroicon-o-x-circle')->color('danger')
                     ->visible(fn (VentaDirecta $record) => in_array($record->estado, [VentaDirecta::COTIZACION, VentaDirecta::PEDIDO], true) && self::puedeFacturar())
                     ->requiresConfirmation()
@@ -279,6 +279,27 @@ class VentasDirectasDropi extends PaginaTablaDropi
                             return;
                         }
                         Notification::make()->title("{$record->numero} anulada")->success()->send();
+                    }),
+                Action::make('anularFactura')->label('Anular factura')->icon('heroicon-o-x-circle')->color('danger')
+                    ->visible(fn (VentaDirecta $record) => $record->estado === VentaDirecta::FACTURADA && self::puedeFacturar())
+                    ->modalHeading(fn (VentaDirecta $record) => "Anular la factura de {$record->numero}")
+                    ->modalDescription(fn (VentaDirecta $record) => 'Se hace la nota crédito de la factura '.($record->factura?->numero ?? '')
+                        .', los productos vuelven al inventario con su costo y la venta queda anulada. No se puede deshacer.')
+                    ->schema([
+                        Textarea::make('motivo')->label('Motivo')->required()->minLength(10)->maxLength(400)
+                            ->placeholder('Ej.: se facturó por error / el cliente no se llevó la mercancía'),
+                    ])
+                    ->modalSubmitActionLabel('Anular factura')
+                    ->action(function (VentaDirecta $record, array $data) use ($avisar) {
+                        try {
+                            $nc = VentasDirectas::anularFactura($record, (string) $data['motivo'], auth()->user());
+                        } catch (PasoNoPermitido $e) {
+                            $avisar($e);
+
+                            return;
+                        }
+                        Notification::make()->title("{$record->numero} anulada")
+                            ->body("Nota crédito {$nc->numeroCompleto()} hecha y los productos volvieron al inventario.")->success()->persistent()->send();
                     }),
             ])
             ->emptyStateHeading('Todavía no hay ventas directas')

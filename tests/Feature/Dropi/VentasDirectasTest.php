@@ -81,7 +81,7 @@ it('cotización → pedido → factura: sale del inventario con su costo y con l
         ->and($costo->first()->linea_negocio)->toBe(LineaNegocio::Dropi);
 
     // Facturada no se anula ni se factura de nuevo.
-    expect(fn () => VentasDirectas::anular($v))->toThrow(PasoNoPermitido::class, 'nota crédito')
+    expect(fn () => VentasDirectas::anular($v))->toThrow(PasoNoPermitido::class, 'Anular factura')
         ->and(fn () => VentasDirectas::facturar($v, $this->user))->toThrow(PasoNoPermitido::class);
 });
 
@@ -133,6 +133,16 @@ it('la pantalla se abre con permiso de facturas y el PDF sale', function () {
         ->callTableAction('aceptar', $v)->assertHasNoTableActionErrors()
         ->callTableAction('facturar', $v)->assertHasNoTableActionErrors();
     expect($v->refresh()->estado)->toBe(VentaDirecta::FACTURADA);
+
+    // «Ver factura» abre la factura dentro del panel de Dropi (11-dic-2026: daba 404).
+    $url = \App\Modules\Dropi\Filament\Pages\VerFacturaDropi::urlDe($v->factura_venta_id);
+    Livewire::test(VentasDirectasDropi::class)->assertTableActionHasUrl('verFactura', $url, $v);
+    $this->get($url)->assertOk();
+
+    Livewire::test(VentasDirectasDropi::class)
+        ->callTableAction('anularFactura', $v, ['motivo' => 'Se facturó por error'])->assertHasNoTableActionErrors();
+    expect($v->refresh()->estado)->toBe(VentaDirecta::ANULADA)
+        ->and(vdSaldo($this->producto->id))->toBe(10);
 
     $otra = vdCotizacion([['producto_id' => $this->producto->id, 'cantidad' => 1, 'precio_unit' => 20000]]);
     $this->get(route('dropi.venta-directa.pdf', $otra))->assertOk()->assertHeader('content-type', 'application/pdf');
@@ -215,4 +225,39 @@ it('al escribir en «Producto» o en «Cliente» del formulario sí busca (video
 
     expect($campos['producto_id']->getSearchResults('cubo'))->toHaveKey($this->producto->id)
         ->and($campos['contacto_id']->getSearchResults('jorge'))->toHaveKey($this->cliente->id);
+});
+
+it('anular una venta facturada hace la nota crédito, devuelve la mercancía con su costo y reversa el costo de ventas', function () {
+    $v = VentasDirectas::aceptar(vdCotizacion([['producto_id' => $this->producto->id, 'cantidad' => 2, 'precio_unit' => 20000]]));
+    $v = VentasDirectas::facturar($v, $this->user);
+    expect(vdSaldo($this->producto->id))->toBe(8);
+
+    expect(fn () => VentasDirectas::anularFactura($v, 'corto', $this->user))->toThrow(PasoNoPermitido::class, 'motivo');
+
+    $nc = VentasDirectas::anularFactura($v, 'El cliente no se llevó la mercancía', $this->user);
+    $f = FacturaVenta::findOrFail($v->factura_venta_id);
+
+    expect($v->refresh()->estado)->toBe(VentaDirecta::ANULADA)
+        ->and((int) $nc->factura_id)->toBe($f->id)
+        ->and((float) $nc->valor)->toBe(40000.0)
+        ->and($nc->motivo)->toContain($v->numero)
+        // La mercancía vuelve a la misma bodega y con el mismo costo.
+        ->and(vdSaldo($this->producto->id))->toBe(10);
+
+    $reingreso = InventarioMovimiento::where('referencia_tipo', VentasDirectas::REFERENCIA)
+        ->where('referencia_id', $v->id)->where('cantidad', '>', 0)->sole();
+    expect((int) $reingreso->cantidad)->toBe(2)
+        ->and((float) $reingreso->costo_unit)->toBe(8000.0)
+        ->and((int) $reingreso->ubicacion_id)->toBe($this->bodega->id);
+
+    // El costo de ventas queda en cero: lo que se cargó al facturar se reversa.
+    $costo = MovimientoContable::where('origen_type', VentaDirecta::class)->where('origen_id', $v->id)->get();
+    $cta = (string) setting('contable.cta_dropi_costo_default');
+    expect((float) $costo->where('cuenta_puc', $cta)->sum('debe') - (float) $costo->where('cuenta_puc', $cta)->sum('haber'))->toBe(0.0)
+        ->and(round((float) $costo->sum('debe') - (float) $costo->sum('haber'), 2))->toBe(0.0)
+        // La nota crédito le baja el saldo a la factura.
+        ->and((float) $f->refresh()->saldo)->toBe(0.0);
+
+    // Ya anulada no se anula otra vez.
+    expect(fn () => VentasDirectas::anularFactura($v, 'Otra vez por error', $this->user))->toThrow(PasoNoPermitido::class, 'Sólo se anula una venta facturada');
 });

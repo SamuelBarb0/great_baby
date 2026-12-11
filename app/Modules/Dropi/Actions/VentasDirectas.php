@@ -4,7 +4,10 @@ namespace App\Modules\Dropi\Actions;
 
 use App\Models\User;
 use App\Modules\Cartera\Actions\CrearFacturaManual;
+use App\Modules\Cartera\Actions\SiguienteConsecutivoFactura;
+use App\Modules\Cartera\Models\FacturaVenta;
 use App\Modules\Cartera\Models\MovimientoContable;
+use App\Modules\Cartera\Models\NotaCredito;
 use App\Modules\Contabilidad\Enums\DestinoFiscal;
 use App\Modules\Contabilidad\Enums\LineaNegocio;
 use App\Modules\Dropi\Enums\CategoriaUbicacion;
@@ -35,6 +38,8 @@ use Illuminate\Support\Facades\DB;
  *                cuentas de Dropi. O sale todo o no sale nada: ni factura sin
  *                salida ni salida sin factura.
  *   anular()   — una cotización o un pedido que no se va a facturar.
+ *   anularFactura() — una venta ya facturada: nota crédito, la mercancía de
+ *                vuelta al inventario y el reverso del costo de ventas.
  *
  * No toca el flujo B2B de Great Baby (cartera, rutas, vendedores, comisiones).
  */
@@ -200,11 +205,109 @@ final class VentasDirectas
     public static function anular(VentaDirecta $venta): VentaDirecta
     {
         if (! in_array($venta->estado, [VentaDirecta::COTIZACION, VentaDirecta::PEDIDO], true)) {
-            throw new PasoNoPermitido('Una venta facturada no se anula aquí: se hace la nota crédito de su factura.');
+            throw new PasoNoPermitido('Una venta facturada no se anula aquí: use «Anular factura».');
         }
         $venta->update(['estado' => VentaDirecta::ANULADA]);
 
         return $venta;
+    }
+
+    /**
+     * Anula una venta ya facturada (Lahida, 11-dic-2026: «¿por dónde cancelo
+     * esas facturas?»). Antes la única salida era la nota crédito del ERP, que
+     * baja la plata pero deja la mercancía fuera del inventario y la venta en
+     * «Facturada».
+     *
+     * En UNA transacción, lo contrario de facturar():
+     *   · la nota crédito por lo que le queda a la factura (el observer de la
+     *     NC hace su asiento, le baja el saldo y la manda a SIIGO);
+     *   · las unidades vuelven a la ubicación de la que salieron, con el mismo
+     *     costo;
+     *   · el asiento contrario del costo de ventas;
+     *   · la venta queda «Anulada».
+     */
+    public static function anularFactura(VentaDirecta $venta, string $motivo, User $quien): NotaCredito
+    {
+        $motivo = trim($motivo);
+        if (mb_strlen($motivo) < 10) {
+            throw new PasoNoPermitido('Escriba el motivo de la anulación (al menos 10 letras): va en la nota crédito.');
+        }
+
+        return DB::transaction(function () use ($venta, $motivo, $quien) {
+            $venta = VentaDirecta::whereKey($venta->id)->lockForUpdate()->firstOrFail();
+            if ($venta->estado !== VentaDirecta::FACTURADA || ! $venta->factura_venta_id) {
+                throw new PasoNoPermitido('Sólo se anula una venta facturada: esta está '.mb_strtolower($venta->etiquetaEstado()).'.');
+            }
+            $factura = FacturaVenta::whereKey($venta->factura_venta_id)->lockForUpdate()->firstOrFail();
+
+            // ---- La nota crédito, por lo que no tenga ya otra NC ----
+            $previas = (float) NotaCredito::where('factura_id', $factura->id)->whereNotIn('estado', ['anulada', 'rechazada'])->sum('valor');
+            $valor = round((float) $factura->total - $previas, 2);
+            if ($valor <= 0) {
+                throw new PasoNoPermitido("La factura {$factura->numero} ya tiene notas crédito por todo su valor.");
+            }
+            $prefijo = strtoupper(trim((setting('empresa.prefijo_nc_dian') ?: 'NC').'-'));
+            $rangoNc = (int) setting('empresa.rango_hasta_nc', 0) ?: null;
+            $numeroCompleto = SiguienteConsecutivoFactura::run($prefijo, 4, $rangoNc);
+            $nc = NotaCredito::create([
+                'prefijo' => rtrim($prefijo, '-'),
+                'numero' => (int) preg_replace('/\D/', '', substr($numeroCompleto, strlen($prefijo))),
+                'factura_id' => $factura->id,
+                'motivo' => "Anulación venta directa {$venta->numero}: {$motivo}",
+                'valor' => $valor,
+                'estado' => 'borrador',
+            ]);
+
+            // ---- Las unidades vuelven a donde salieron, con su costo ----
+            $salidas = InventarioMovimiento::query()
+                ->where('referencia_tipo', self::REFERENCIA)->where('referencia_id', $venta->id)
+                ->selectRaw('variante_id, producto_id, ubicacion_id, -SUM(cantidad) as unidades, -SUM(cantidad * COALESCE(costo_unit, 0)) as valor')
+                ->groupBy('variante_id', 'producto_id', 'ubicacion_id')
+                ->havingRaw('SUM(cantidad) < 0')
+                ->get();
+
+            $porProducto = [];
+            foreach ($salidas as $s) {
+                $unidades = (int) $s->unidades;
+                $costo = round((float) $s->valor / $unidades, 2);
+                InventarioMovimiento::create([
+                    'variante_id' => $s->variante_id,
+                    'producto_id' => $s->producto_id,
+                    'ubicacion_id' => $s->ubicacion_id,
+                    'tipo' => 'ingreso',
+                    'cantidad' => $unidades,
+                    'costo_unit' => $costo > 0 ? $costo : null,
+                    'referencia_tipo' => self::REFERENCIA,
+                    'referencia_id' => $venta->id,
+                    'user_id' => $quien->id,
+                    'notas' => "Anulación venta directa {$venta->numero} · {$nc->numeroCompleto()}",
+                ]);
+                if ((float) $s->valor > 0) {
+                    $porProducto[(int) $s->producto_id] = ($porProducto[(int) $s->producto_id] ?? 0) + (float) $s->valor;
+                }
+            }
+
+            // ---- El asiento contrario del costo de ventas ----
+            $lineas = [];
+            $fecha = now('America/Bogota')->toDateString();
+            foreach ($porProducto as $productoId => $valorCosto) {
+                $producto = Producto::find($productoId);
+                $base = ['fecha' => $fecha, 'origen_type' => VentaDirecta::class, 'origen_id' => $venta->id,
+                    'linea_negocio' => LineaNegocio::Dropi, 'user_id' => $quien->id];
+                $ref = $producto?->referencia ?? '';
+                $lineas[] = $base + ['cuenta_puc' => CuentasDropi::inventario($producto), 'debe' => round($valorCosto, 2), 'haber' => 0,
+                    'descripcion' => "Reingreso inventario {$ref} · anulación venta directa {$venta->numero}"];
+                $lineas[] = $base + ['cuenta_puc' => CuentasDropi::costo($producto), 'debe' => 0, 'haber' => round($valorCosto, 2),
+                    'descripcion' => "Reverso costo de venta {$ref} · anulación venta directa {$venta->numero}"];
+            }
+            if ($lineas) {
+                MovimientoContable::registrarAsientoAtomico($lineas);
+            }
+
+            $venta->update(['estado' => VentaDirecta::ANULADA]);
+
+            return $nc;
+        });
     }
 
     /**
