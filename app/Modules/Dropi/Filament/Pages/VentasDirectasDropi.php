@@ -70,9 +70,7 @@ class VentasDirectasDropi extends PaginaTablaDropi
                 Select::make('contacto_id')->label('Cliente')->required()->searchable()->columnSpan(2)
                     // Filament pasa el texto por NOMBRE: tiene que llamarse $search
                     //   (con $s fallaba cada búsqueda, video de bodega del 10-dic).
-                    ->getSearchResultsUsing(fn (string $search) => Contacto::query()
-                        ->where(fn ($q) => $q->where('nombre_completo', 'like', "%{$search}%")->orWhere('razon_social', 'like', "%{$search}%")->orWhere('numero_documento', 'like', "{$search}%"))
-                        ->limit(30)->get()->mapWithKeys(fn ($c) => [$c->id => trim(($c->razon_social ?: $c->nombre_completo).' · '.$c->numero_documento, ' ·')])->all())
+                    ->getSearchResultsUsing(fn (string $search) => self::buscarClientes($search))
                     ->getOptionLabelUsing(fn ($value) => ($c = Contacto::find($value)) ? trim(($c->razon_social ?: $c->nombre_completo).' · '.$c->numero_documento, ' ·') : $value)
                     // Lahida, 3-dic-2026: el cliente se crea aquí mismo, sin ir a
                     //   Terceros. Una ficha por documento: si ya existe, se usa esa.
@@ -313,5 +311,20 @@ class VentasDirectasDropi extends PaginaTablaDropi
             ])
             ->emptyStateHeading('Todavía no hay ventas directas')
             ->emptyStateDescription('Para los clientes que no compran por Dropi: «Nuevo pedido».');
+    }
+
+    /**
+     * Clientes para el campo «Cliente». Solo los activos (Lahida, 11-dic-2026:
+     * facturaban con un «Consumidor Final» de prueba; los que sobran se
+     * desactivan en Terceros y dejan de salir aquí).
+     *
+     * @return array<int, string>
+     */
+    public static function buscarClientes(string $search): array
+    {
+        return Contacto::query()
+            ->where('activo', true)
+            ->where(fn ($q) => $q->where('nombre_completo', 'like', "%{$search}%")->orWhere('razon_social', 'like', "%{$search}%")->orWhere('numero_documento', 'like', "{$search}%"))
+            ->limit(30)->get()->mapWithKeys(fn ($c) => [$c->id => trim(($c->razon_social ?: $c->nombre_completo).' · '.$c->numero_documento, ' ·')])->all();
     }
 }

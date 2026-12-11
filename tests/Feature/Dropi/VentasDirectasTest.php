@@ -411,3 +411,14 @@ it('un pago por más del saldo o con fecha futura no se registra', function () {
         ->toThrow(PasoNoPermitido::class, 'fecha futura')
         ->and($f->pagos()->count())->toBe(0);
 });
+
+it('el campo «Cliente» solo ofrece terceros activos (Lahida, 11-dic: facturaban con un consumidor final de prueba)', function () {
+    $bueno = \App\Models\Contacto::create(['tipo_documento' => 'NIT', 'numero_documento' => '222222222222', 'nombre_completo' => 'CONSUMIDOR FINAL', 'es_cliente' => true, 'activo' => true]);
+    $prueba = \App\Models\Contacto::create(['tipo_documento' => '13', 'numero_documento' => '2222222222221', 'nombre_completo' => 'Consumidor Final 2', 'es_cliente' => true, 'activo' => false]);
+
+    $porNombre = \App\Modules\Dropi\Filament\Pages\VentasDirectasDropi::buscarClientes('consumidor');
+    $porDocumento = \App\Modules\Dropi\Filament\Pages\VentasDirectasDropi::buscarClientes('2222');
+
+    expect($porNombre)->toHaveKey($bueno->id)->not->toHaveKey($prueba->id)
+        ->and($porDocumento)->toHaveKey($bueno->id)->not->toHaveKey($prueba->id);
+});
