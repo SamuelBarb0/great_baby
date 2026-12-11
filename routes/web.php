@@ -1218,6 +1218,8 @@ Route::middleware(['web', 'auth'])->group(function () {
         ->name('cartera.plantilla.contactos');
     Route::get('/cartera/factura/{factura}/pdf', [FacturaPdfController::class, 'pdf'])
         ->name('cartera.factura.pdf');
+    Route::get('/cartera/pago/{pago}/comprobante/{i}', [\App\Http\Controllers\Cartera\PagoComprobanteController::class, 'ver'])
+        ->whereNumber('i')->name('cartera.pago.comprobante');
 
     Route::get('/catalogo/variante/{variante}/qr', [CodigoBarrasController::class, 'qr'])->name('catalogo.variante.qr');
     Route::get('/catalogo/variante/{variante}/barcode', [CodigoBarrasController::class, 'barcode'])->name('catalogo.variante.barcode');

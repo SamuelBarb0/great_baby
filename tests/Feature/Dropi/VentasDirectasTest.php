@@ -332,6 +332,71 @@ it('«Imprimir factura» y «Registrar pago» desde Ventas directas y desde la f
         ->toThrow(Illuminate\Database\Eloquent\ModelNotFoundException::class);
 });
 
+it('el comprobante de la transferencia se sube al registrar el pago o después, y sólo lo abre quien ve la factura', function () {
+    Illuminate\Support\Facades\Storage::fake('local');
+    $this->seed(Database\Seeders\PermisosSeeder::class);
+    $rol = Role::firstOrCreate(['name' => 'Bodega VD', 'guard_name' => 'web']);
+    $rol->syncPermissions(Permisos::permisosDe('facturas'));
+    $this->user->assignRole($rol);
+    $this->actingAs($this->user);
+    Filament::setCurrentPanel('admin');
+
+    $v = VentasDirectas::facturar(VentasDirectas::crearPedido([
+        'contacto_id' => $this->cliente->id, 'destino_fiscal' => DestinoFiscal::Interno->value,
+        'motivo_destino' => 'Venta a empleado, no se declara',
+        'items' => [['producto_id' => $this->producto->id, 'cantidad' => 2, 'precio_unit' => 20000]],
+    ], $this->user), $this->user);
+    $f = FacturaVenta::findOrFail($v->factura_venta_id);
+    $saldo = (float) $f->saldo;
+    $foto = Illuminate\Http\UploadedFile::fake()->image('transferencia.jpg');
+
+    // Al registrar el pago, desde la tabla.
+    Livewire::test(VentasDirectasDropi::class)
+        ->callTableAction('registrarPago', $v, ['monto' => 10000, 'fecha' => now()->toDateString(), 'medio' => 'transferencia', 'referencia' => null, 'comprobante' => $foto])
+        ->assertHasNoTableActionErrors();
+    $p1 = $f->pagos()->firstOrFail();
+    expect($p1->adjuntos)->toHaveCount(1)
+        ->and($p1->adjuntos[0])->toStartWith('comprobantes-pago/');
+    Illuminate\Support\Facades\Storage::disk('local')->assertExists($p1->adjuntos[0]);
+
+    // Un pago sin comprobante y luego se le sube desde la factura.
+    Livewire::test(\App\Modules\Dropi\Filament\Pages\VerFacturaDropi::class, ['factura' => $f->id])
+        ->callAction('registrarPago', ['monto' => $saldo - 10000, 'fecha' => now()->toDateString(), 'medio' => 'efectivo', 'referencia' => null])
+        ->assertHasNoActionErrors();
+    $p2 = $f->pagos()->latest('id')->firstOrFail();
+    expect($p2->adjuntos)->toBeNull();
+    $asientosAntes = MovimientoContable::count();
+
+    Livewire::test(\App\Modules\Dropi\Filament\Pages\VerFacturaDropi::class, ['factura' => $f->id])
+        ->assertSee('Ver comprobante')
+        ->callAction('subirComprobante', ['comprobante' => Illuminate\Http\UploadedFile::fake()->create('soporte.pdf', 50, 'application/pdf')], ['pago' => $p2->id])
+        ->assertHasNoActionErrors();
+    expect($p2->refresh()->adjuntos)->toHaveCount(1)
+        ->and(MovimientoContable::count())->toBe($asientosAntes)  // no rehace el asiento
+        ->and((float) $f->refresh()->saldo)->toBe(0.0);
+
+    // Se abre con sesión; uno que no existe da 404.
+    $this->get(route('cartera.pago.comprobante', ['pago' => $p1->id, 'i' => 0], false))->assertOk()
+        ->assertHeader('content-type', 'image/jpeg');
+    $this->get(route('cartera.pago.comprobante', ['pago' => $p2->id, 'i' => 0], false))->assertOk();
+    $this->get(route('cartera.pago.comprobante', ['pago' => $p1->id, 'i' => 1], false))->assertNotFound();
+
+    // Un archivo que no es foto ni PDF no entra.
+    Livewire::test(\App\Modules\Dropi\Filament\Pages\VerFacturaDropi::class, ['factura' => $f->id])
+        ->callAction('subirComprobante', ['comprobante' => Illuminate\Http\UploadedFile::fake()->create('virus.exe', 10, 'application/x-msdownload')], ['pago' => $p2->id])
+        ->assertHasActionErrors(['comprobante']);
+    expect($p2->refresh()->adjuntos)->toHaveCount(1);
+
+    // Quien no ve facturas de Dropi no lo abre, ni el pago de una factura que no es de Dropi.
+    $extrano = User::factory()->create();
+    $this->actingAs($extrano)->get(route('cartera.pago.comprobante', ['pago' => $p1->id, 'i' => 0], false))->assertForbidden();
+    $this->actingAs($this->user);
+    Illuminate\Support\Facades\DB::table('facturas_venta')->where('id', $f->id)->update(['linea_negocio' => LineaNegocio::GreatBaby->value]);
+    $this->get(route('cartera.pago.comprobante', ['pago' => $p1->id, 'i' => 0], false))->assertForbidden();
+    expect(fn () => VentasDirectas::adjuntarComprobante($p1->id, 'comprobantes-pago/x.jpg'))
+        ->toThrow(Illuminate\Database\Eloquent\ModelNotFoundException::class);
+});
+
 it('un pago por más del saldo o con fecha futura no se registra', function () {
     $v = VentasDirectas::facturar(VentasDirectas::crearPedido([
         'contacto_id' => $this->cliente->id, 'destino_fiscal' => DestinoFiscal::Interno->value,

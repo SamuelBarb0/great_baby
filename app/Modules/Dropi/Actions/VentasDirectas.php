@@ -234,8 +234,11 @@ final class VentasDirectas
      * su observer escribe el recibo de caja, el asiento y baja el saldo. Lo
      * recibido es lo aplicado (sin diferencias que clasificar); un pago por
      * más del saldo se rechaza en vez de dejar la factura sobrepagada.
+     *
+     * $comprobante: ruta en el disco «local» (privado) de la foto o el PDF de
+     * la transferencia; va a `pagos_venta.adjuntos` (lista de rutas).
      */
-    public static function registrarPago(int $facturaId, float $monto, string $fecha, string $medio, ?string $referencia, User $quien): \App\Modules\Cartera\Models\PagoVenta
+    public static function registrarPago(int $facturaId, float $monto, string $fecha, string $medio, ?string $referencia, User $quien, ?string $comprobante = null): \App\Modules\Cartera\Models\PagoVenta
     {
         $monto = round($monto, 2);
         if ($monto <= 0) {
@@ -245,7 +248,7 @@ final class VentasDirectas
             throw new PasoNoPermitido('No se puede registrar un pago con fecha futura.');
         }
 
-        return DB::transaction(function () use ($facturaId, $monto, $fecha, $medio, $referencia, $quien) {
+        return DB::transaction(function () use ($facturaId, $monto, $fecha, $medio, $referencia, $quien, $comprobante) {
             $factura = FacturaVenta::whereKey($facturaId)
                 ->where('linea_negocio', LineaNegocio::Dropi->value)
                 ->lockForUpdate()->firstOrFail();
@@ -271,7 +274,31 @@ final class VentasDirectas
                 'medio_pago' => $medio,
                 'referencia' => filled($referencia) ? trim($referencia) : null,
                 'registrado_por' => $quien->id,
+                'adjuntos' => filled($comprobante) ? [$comprobante] : null,
             ]);
+        });
+    }
+
+    /**
+     * Sube el comprobante a un pago ya registrado de una factura de Dropi
+     * (el que se guardó sin la foto de la transferencia). Se suma a los que
+     * tenga: no reemplaza ninguno. `adjuntos` no es campo contable, así que
+     * el observer no rehace el asiento.
+     */
+    public static function adjuntarComprobante(int $pagoId, string $comprobante): \App\Modules\Cartera\Models\PagoVenta
+    {
+        if (blank($comprobante)) {
+            throw new PasoNoPermitido('Escoja el archivo del comprobante.');
+        }
+
+        return DB::transaction(function () use ($pagoId, $comprobante) {
+            $pago = \App\Modules\Cartera\Models\PagoVenta::whereKey($pagoId)
+                ->whereHas('factura', fn ($q) => $q->where('linea_negocio', LineaNegocio::Dropi->value))
+                ->lockForUpdate()->firstOrFail();
+            $pago->adjuntos = array_values([...($pago->adjuntos ?? []), $comprobante]);
+            $pago->save();
+
+            return $pago;
         });
     }
 

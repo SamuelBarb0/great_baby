@@ -44,8 +44,16 @@
 
     <x-filament::section heading="Pagos">
         @forelse ($f->pagos as $p)
-            <div style="display:flex;justify-content:space-between;font-size:.875rem;padding:.25rem 0;border-top:1px solid rgba(156,163,175,.2);">
-                <span>{{ $p->fecha?->format('Y-m-d') }} · {{ $p->medio_pago === 'wallet_dropi' ? 'Wallet Dropi' : $p->medio_pago }}{{ $p->referencia ? ' · '.$p->referencia : '' }}</span>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:.75rem;font-size:.875rem;padding:.25rem 0;border-top:1px solid rgba(156,163,175,.2);">
+                <span>
+                    {{ $p->fecha?->format('Y-m-d') }} · {{ $p->medio_pago === 'wallet_dropi' ? 'Wallet Dropi' : $p->medio_pago }}{{ $p->referencia ? ' · '.$p->referencia : '' }}
+                    @foreach (($p->adjuntos ?? []) as $i => $ruta)
+                        · <a href="{{ route('cartera.pago.comprobante', ['pago' => $p->id, 'i' => $i], false) }}" target="_blank" style="color:#2563eb;text-decoration:underline;">Ver comprobante{{ count($p->adjuntos) > 1 ? ' '.($i + 1) : '' }}</a>
+                    @endforeach
+                    @if ($p->medio_pago !== 'wallet_dropi')
+                        · {{ ($this->subirComprobanteAction)(['pago' => $p->id]) }}
+                    @endif
+                </span>
                 <strong>{{ $cop($p->monto_aplicado) }}</strong>
             </div>
         @empty

@@ -4,11 +4,13 @@ namespace App\Modules\Dropi\Filament\Pages;
 
 use App\Auth\Permisos;
 use App\Modules\Cartera\Models\FacturaVenta;
+use App\Modules\Cartera\Models\PagoVenta;
 use App\Modules\Contabilidad\Enums\LineaNegocio;
 use App\Modules\Dropi\Actions\VentasDirectas;
 use App\Support\PasoNoPermitido;
 use Filament\Actions\Action;
 use Filament\Forms\Components\DatePicker;
+use Filament\Forms\Components\FileUpload;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
@@ -135,13 +137,14 @@ class VerFacturaDropi extends Page
                         ?: ['transferencia' => 'Transferencia', 'efectivo' => 'Efectivo']),
                 TextInput::make('referencia')->label('Referencia (opcional)')->maxLength(120)
                     ->placeholder('Ej.: número de la transferencia'),
+                self::campoComprobante()->label('Comprobante de la transferencia (opcional)'),
             ])
             ->modalSubmitActionLabel('Registrar pago')
             ->action(function (array $data, ?Model $record = null) use ($factura) {
                 $f = $factura($record);
                 try {
                     VentasDirectas::registrarPago((int) $f?->id, (float) $data['monto'], (string) $data['fecha'],
-                        (string) $data['medio'], $data['referencia'] ?? null, auth()->user());
+                        (string) $data['medio'], $data['referencia'] ?? null, auth()->user(), $data['comprobante'] ?? null);
                 } catch (PasoNoPermitido $e) {
                     Notification::make()->title('No se registró el pago')->body($e->getMessage())->danger()->persistent()->send();
 
@@ -151,5 +154,45 @@ class VerFacturaDropi extends Page
                 Notification::make()->title("Pago registrado en {$f->numero}")
                     ->body('Saldo ahora: $'.number_format((float) $f->saldo, 0, ',', '.').'.')->success()->send();
             });
+    }
+
+    /** Foto o PDF de la transferencia, en el disco privado; se ve con la ruta cartera.pago.comprobante. */
+    public static function campoComprobante(): FileUpload
+    {
+        return FileUpload::make('comprobante')
+            ->disk('local')->directory('comprobantes-pago')->visibility('private')
+            ->acceptedFileTypes(['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'application/pdf'])
+            ->maxSize(10240)
+            ->helperText('Foto o PDF, hasta 10 MB.');
+    }
+
+    /** «Subir comprobante» en cada pago de la sección «Pagos» (el que se registró sin la foto). */
+    public function subirComprobanteAction(): Action
+    {
+        return Action::make('subirComprobante')->label('Subir comprobante')->icon('heroicon-o-paper-clip')
+            ->link()->size('sm')
+            ->visible(fn () => self::puedeRegistrarPago())
+            ->modalHeading('Subir comprobante del pago')
+            ->schema([self::campoComprobante()->label('Comprobante')->required()])
+            ->modalSubmitActionLabel('Guardar comprobante')
+            ->action(function (array $data, array $arguments) {
+                $pagoId = (int) ($arguments['pago'] ?? 0);
+                // Sólo pagos de la factura abierta.
+                abort_unless($this->getFactura()->pagos->contains('id', $pagoId), 404);
+                try {
+                    VentasDirectas::adjuntarComprobante($pagoId, (string) ($data['comprobante'] ?? ''));
+                } catch (PasoNoPermitido $e) {
+                    Notification::make()->title('No se guardó el comprobante')->body($e->getMessage())->danger()->send();
+
+                    return;
+                }
+                Notification::make()->title('Comprobante guardado')->success()->send();
+            });
+    }
+
+    /** ¿Puede este usuario abrir los comprobantes de este pago? Ver PagoComprobanteController. */
+    public static function puedeVerComprobante(PagoVenta $pago): bool
+    {
+        return $pago->factura?->linea_negocio === LineaNegocio::Dropi && static::canAccess();
     }
 }
