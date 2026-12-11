@@ -546,6 +546,7 @@ Route::middleware(['web', 'auth'])->prefix('app')->group(function () {
     Route::post('/dropi/carga-productos/excel', [\App\Http\Controllers\App\DropiCargaProductosController::class, 'previsualizar'])->middleware('throttle:10,1')->name('app.dropi.carga-productos.excel');
     Route::post('/dropi/carga-productos/individual', [\App\Http\Controllers\App\DropiCargaProductosController::class, 'individual'])->middleware('throttle:30,1')->name('app.dropi.carga-productos.individual');
     Route::post('/dropi/carga-productos/individual-crear', [\App\Http\Controllers\App\DropiCargaProductosController::class, 'individualCrear'])->middleware('throttle:30,1')->name('app.dropi.carga-productos.individual-crear');
+    Route::get('/dropi/carga-productos/consignacion/{dropiProducto}', [\App\Http\Controllers\App\DropiCargaProductosController::class, 'consignacion'])->whereNumber('dropiProducto')->name('app.dropi.carga-productos.consignacion');
     Route::get('/dropi/carga-productos/buscar', [\App\Http\Controllers\App\DropiCargaProductosController::class, 'buscar'])->middleware('throttle:60,1')->name('app.dropi.carga-productos.buscar');
     Route::get('/dropi/carga-productos/{carga}', [\App\Http\Controllers\App\DropiCargaProductosController::class, 'show'])->name('app.dropi.carga-productos.show');
     Route::put('/dropi/carga-productos/{carga}', [\App\Http\Controllers\App\DropiCargaProductosController::class, 'guardarCarga'])->name('app.dropi.carga-productos.guardar');

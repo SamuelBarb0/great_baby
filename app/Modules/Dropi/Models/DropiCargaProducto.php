@@ -34,6 +34,7 @@ class DropiCargaProducto extends Model implements AuditableContract
     protected $casts = [
         'defaults_crear' => 'array',
         'ingreso_erp' => 'array',
+        'consignacion' => 'boolean',
         'filas_excel' => 'array',
         'lectura' => 'array',
         'confirmado_at' => 'datetime',

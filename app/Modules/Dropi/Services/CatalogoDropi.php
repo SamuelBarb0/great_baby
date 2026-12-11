@@ -584,6 +584,8 @@ class CatalogoDropi
                     'producto_erp' => $v ? ($v->variante?->producto_id ?? $v->producto_id) : null,
                     // Punto 5 de la reunión del 9-dic: el producto del ERP es por consignación.
                     'consignacion' => (bool) ($v?->variante?->producto?->consignacion ?? $v?->producto?->consignacion ?? false),
+                    // Saldo en consignación (11-dic-2026): la llave del ERP de esta variación.
+                    'llave_erp' => $v ? ($v->variante_id ? 'v:'.$v->variante_id : ($v->producto_id ? 'p:'.$v->producto_id : null)) : null,
                 ];
             }, $p['llaves']);
 
