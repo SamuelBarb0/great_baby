@@ -181,12 +181,16 @@ it('la recepción trae escogido el rack donde ya está el producto, se puede cam
 });
 
 it('la recepción dice la variante de cada línea (tres «CARRO GOKART» no decían qué color era cada una)', function () {
-    $rojo = App\Modules\Dropi\Models\ProductoVariante::create(['producto_id' => $this->producto->id, 'color_codigo' => 'ROJ', 'color_nombre' => 'Rojo', 'codigo_barras' => 'ABE-ROJ']);
-    $azul = App\Modules\Dropi\Models\ProductoVariante::create(['producto_id' => $this->producto->id, 'color_codigo' => 'AZU', 'color_nombre' => 'Azul', 'codigo_barras' => 'ABE-AZU']);
+    // Un producto por variante (el del beforeEach es agregado: no admite variantes).
+    $carro = Producto::sinKardexAutomatico(fn () => Producto::create([
+        'referencia' => 'DR-CAR', 'nombre' => 'Carro gokart', 'activo' => true, 'desglose_stock' => true, 'precio_proveedor' => 18000,
+    ]));
+    $rojo = App\Modules\Dropi\Models\ProductoVariante::create(['producto_id' => $carro->id, 'color_codigo' => 'ROJ', 'color_nombre' => 'Rojo', 'codigo_barras' => 'CAR-ROJ']);
+    $azul = App\Modules\Dropi\Models\ProductoVariante::create(['producto_id' => $carro->id, 'color_codigo' => 'AZU', 'color_nombre' => 'Azul', 'codigo_barras' => 'CAR-AZU']);
 
     $oc = ocDropiPorPantalla(2, 18000);
     $linea = $oc->items->first();
-    $linea->update(['variante_id' => $rojo->id]);
+    $linea->update(['producto_id' => $carro->id, 'descripcion' => 'Carro gokart', 'variante_id' => $rojo->id]);
     $otra = $linea->replicate();
     $otra->variante_id = $azul->id;
     $otra->save();
@@ -196,9 +200,9 @@ it('la recepción dice la variante de cada línea (tres «CARRO GOKART» no dec�
     Livewire::test(VerOrdenCompraDropi::class, ['orden' => $oc->id])->callAction('aprobar');
 
     $nombres = collect(Livewire::test(RegistrarRecepcionDropi::class, ['orden' => $oc->id])->get('data.items'))->pluck('descripcion', 'orden_item_id');
-    expect($nombres[$linea->id])->toBe('Abejita musical · Rojo · ABE-ROJ')
-        ->and($nombres[$otra->id])->toBe('Abejita musical · Azul · ABE-AZU')
-        ->and($nombres[$sinVariante->id])->toBe('Abejita musical');
+    expect($nombres[$linea->id])->toBe('Carro gokart · Rojo · CAR-ROJ')
+        ->and($nombres[$otra->id])->toBe('Carro gokart · Azul · CAR-AZU')
+        ->and($nombres[$sinVariante->id])->toBe('Carro gokart');
 });
 
 it('anular pide motivo y duplicar conserva la línea Dropi', function () {
