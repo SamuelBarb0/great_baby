@@ -303,6 +303,23 @@ class DropiCargaProductosController extends Controller implements HasMiddleware
         return redirect()->route('app.dropi.carga-productos.show', $carga);
     }
 
+    /**
+     * «Subir stock en consignación» desde la tarjeta de «Mis productos en Dropi»
+     * (audio de Ara, 11-dic-2026): la carga de ese producto, en modo «lo que
+     * entra» y marcada de consignación, para escribir cuánto sube de cada color.
+     */
+    public function consignacion(int $dropiProducto): RedirectResponse
+    {
+        $producto = $this->dropi->producto($dropiProducto);
+        $op = ['fila' => 1, 'ref_excel' => $producto['sku'] ?? null, 'nombre_excel' => $producto['name'], 'variaciones_excel' => null, 'cantidad_excel' => null]
+            + $this->planificador->planFila(['fila' => 1, 'ref' => null, 'nombre' => null, 'cantidad' => null, 'variaciones' => null], $producto, (int) config('dropi.web.bodega_id'), 'stock en consignación');
+        $op['motivo'] = 'Escribe cuántas unidades de consignación suben de cada variación.';
+
+        $carga = $this->nuevaCarga('individual', mb_substr('Stock en consignación · '.$producto['name'], 0, 100), 'sumar', null, [$op], ['consignacion' => true]);
+
+        return redirect()->route('app.dropi.carga-productos.show', $carga);
+    }
+
     /** Un producto nuevo de a uno: se llena en la vista previa. */
     public function individualCrear(Request $request): RedirectResponse
     {
@@ -453,6 +470,7 @@ class DropiCargaProductosController extends Controller implements HasMiddleware
                 'bodega' => $carga->bodega_dropi_id,
                 'defaults' => $carga->defaults_crear ?? self::defaultsVacios(),
                 'ingreso_erp' => $carga->ingreso_erp ?? ['activo' => false],
+                'consignacion' => (bool) $carga->consignacion,
                 'carga_inventario' => $carga->cargaInventario ? [
                     'id' => $carga->cargaInventario->id,
                     'numero' => $carga->cargaInventario->numero,
@@ -621,6 +639,7 @@ class DropiCargaProductosController extends Controller implements HasMiddleware
             'defaults.privado' => ['boolean'],
             'defaults.garantia_dias' => ['nullable', 'integer', 'min:10', 'max:365'],
             'defaults.garantia_texto' => ['nullable', 'string', 'max:200'],
+            'consignacion' => ['boolean'],
             'ingreso_erp.activo' => ['boolean'],
             'ingreso_erp.motivo' => ['nullable', Rule::enum(\App\Modules\Inventario\Enums\MotivoCargaInventario::class)],
             'ingreso_erp.observacion' => ['nullable', 'string', 'max:1000'],
@@ -633,9 +652,12 @@ class DropiCargaProductosController extends Controller implements HasMiddleware
         $categoria = collect($this->categorias($carga))->firstWhere('id', (int) ($def['categoria_id'] ?? 0));
 
         $ing = $data['ingreso_erp'] ?? [];
+        // De consignación (11-dic-2026): no está en la bodega, así que no entra al ERP.
+        $consignacion = (bool) ($data['consignacion'] ?? false);
         $carga->forceFill([
+            'consignacion' => $consignacion,
             'ingreso_erp' => [
-                'activo' => (bool) ($ing['activo'] ?? false),
+                'activo' => ! $consignacion && (bool) ($ing['activo'] ?? false),
                 'motivo' => $ing['motivo'] ?? null,
                 'observacion' => isset($ing['observacion']) ? trim($ing['observacion']) : null,
                 'soporte' => isset($ing['soporte']) ? (trim($ing['soporte']) ?: null) : null,
@@ -676,6 +698,9 @@ class DropiCargaProductosController extends Controller implements HasMiddleware
         // Primero la misma mercancía entra al inventario del ERP (CI- con su
         // asiento); si eso falla no se manda nada a Dropi.
         $ingreso = $carga->ingreso_erp ?? [];
+        if ($carga->consignacion && ! empty($ingreso['activo'])) {
+            throw ValidationException::withMessages(['confirmar' => 'Una carga de consignación no entra al inventario del ERP: esas unidades las tiene la distribuidora.']);
+        }
         if (! empty($ingreso['activo']) && empty($ingreso['hecho_at'])) {
             if ($falta = self::faltaEnIngreso($carga)) {
                 throw ValidationException::withMessages(['confirmar' => "Para registrar el ingreso al inventario del ERP falta: {$falta}."]);

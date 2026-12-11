@@ -836,17 +836,54 @@ describe('lo recibido en el ERP llega a Dropi (24-nov-2026)', function () {
             ->and(Carga::where('recepcion_id', $rec->id)->count())->toBe(1);
     });
 
-    it('un producto por consignación no se suma a Dropi al recibir: Ara ya puso ese stock (reunión 9-dic, punto 5)', function () {
+    it('saldo en consignación: lo recibido sale primero de lo que tiene la distribuidora y solo lo propio se suma a Dropi (audio de Ara, 11-dic)', function () {
         $p = vdProducto('VD-CON', 'Celular de juguete');
         $p->forceFill(['dropi_sku' => '100', 'consignacion' => true])->save();
-        $rec = vdRecibir([[$p, null, 10]]);
+        $cs = \App\Modules\Dropi\Services\ConsignacionDropi::class;
+        $cs::fijarSaldo('p:'.$p->id, 200, 'Lo que Ara ya había puesto', auth()->id());
 
+        // Llegan 150 de la distribuidora: todo sale del saldo, Dropi no cambia.
+        $rec = vdRecibir([[$p, null, 150]]);
         app()->call([new \App\Modules\Dropi\Jobs\EnviarStockRecepcionADropiJob($rec->id), 'handle']);
-
         $op = Carga::where('recepcion_id', $rec->id)->firstOrFail()->operaciones->first();
         expect($op->estado)->toBe(Op::OMITIDO)
-            ->and($op->motivo)->toContain('consignación')
-            ->and($this->dropi->stock(100))->toBe(432);
+            ->and($op->motivo)->toContain('150 de consignación')
+            ->and($this->dropi->stock(100))->toBe(432)
+            ->and($cs::saldo('p:'.$p->id))->toBe(50);
+
+        // El job otra vez no descuenta dos veces.
+        app()->call([new \App\Modules\Dropi\Jobs\EnviarStockRecepcionADropiJob($rec->id), 'handle']);
+        expect($cs::saldo('p:'.$p->id))->toBe(50);
+
+        // Llegan 80: 50 son de consignación y 30 son compra propia, que sí suben.
+        $rec2 = vdRecibir([[$p, null, 80]]);
+        app()->call([new \App\Modules\Dropi\Jobs\EnviarStockRecepcionADropiJob($rec2->id), 'handle']);
+        $op2 = Carga::where('recepcion_id', $rec2->id)->firstOrFail()->operaciones->first();
+        expect($op2->estado)->toBe(Op::OK)
+            ->and($op2->motivo)->toContain('50 de consignación')
+            ->and($this->dropi->stock(100))->toBe(432 + 30)
+            ->and($cs::saldo('p:'.$p->id))->toBe(0);
+
+        // Sin saldo, aunque siga marcado por consignación, lo que llega es propio y se suma.
+        $rec3 = vdRecibir([[$p, null, 10]]);
+        app()->call([new \App\Modules\Dropi\Jobs\EnviarStockRecepcionADropiJob($rec3->id), 'handle']);
+        expect($this->dropi->stock(100))->toBe(472);
+    });
+
+    it('el saldo en consignación va por color', function () {
+        $g = vdProducto('VD-GUI', 'Guitarra', ['ROSADO', 'AZUL']);
+        $g->forceFill(['dropi_sku' => '200', 'consignacion' => true])->save();
+        [$rosado, $azul] = [$g->variantes->firstWhere('color_nombre', 'ROSADO'), $g->variantes->firstWhere('color_nombre', 'AZUL')];
+        $cs = \App\Modules\Dropi\Services\ConsignacionDropi::class;
+        $cs::fijarSaldo('v:'.$rosado->id, 5, 'Saldo inicial', auth()->id());
+
+        $rec = vdRecibir([[$g, $rosado, 4], [$g, $azul, 6]]);
+        app()->call([new \App\Modules\Dropi\Jobs\EnviarStockRecepcionADropiJob($rec->id), 'handle']);
+
+        expect($this->dropi->stock(200, 201))->toBe(105)
+            ->and($this->dropi->stock(200, 202))->toBe(105 + 6)
+            ->and($cs::saldo('v:'.$rosado->id))->toBe(1)
+            ->and($cs::saldo('v:'.$azul->id))->toBe(0);
     });
 
     it('con la regla apagada no sube nada', function () {
@@ -1068,4 +1105,52 @@ it('sin ingreso al ERP el stock no se mueve, pero el producto anota su rack', fu
 
     expect($patito->fresh()->posicion_bodega)->toBe('R6-S2-N1')
         ->and(InventarioMovimiento::where('producto_id', $patito->id)->count())->toBe(0);
+});
+
+// ───────────────────────── carga de consignación (11-dic-2026) ─────────────────────────
+
+it('«Subir stock en consignación» arma la carga del producto y lo que sube queda como saldo, sin tocar el inventario del ERP', function () {
+    $this->actingAs(dcGerente());
+    $p = Producto::sinKardexAutomatico(fn () => Producto::create(['referencia' => 'CS-PAT', 'nombre' => 'Patito', 'activo' => true, 'desglose_stock' => false]));
+    $p->forceFill(['dropi_sku' => '100'])->save();
+
+    $this->get('/app/dropi/carga-productos/consignacion/100')->assertRedirect();
+    $carga = Carga::latest('id')->firstOrFail();
+    expect($carga->consignacion)->toBeTrue()->and($carga->modo)->toBe('sumar');
+
+    // De consignación no lleva ingreso al ERP: esas unidades no están en la bodega.
+    $this->put("/app/dropi/carga-productos/{$carga->id}", ['concepto' => 'Stock en consignación', 'modo' => 'sumar', 'consignacion' => true, 'ingreso_erp' => ['activo' => true]])->assertRedirect();
+    expect($carga->fresh()->ingreso_erp['activo'])->toBeFalse()->and($carga->fresh()->consignacion)->toBeTrue();
+
+    // Ara escribe cuánto sube y confirma.
+    $op = $carga->operaciones()->firstOrFail();
+    $detalle = $op->detalle;
+    $detalle['lineas'][0]['cantidad'] = 200;
+    $op->forceFill(['detalle' => $detalle, 'estado' => Op::LISTO])->save();
+    $this->post("/app/dropi/carga-productos/{$carga->id}/confirmar")->assertRedirect();
+    app(EjecutarOperacionDropi::class)->handle($op->refresh());
+
+    expect($op->refresh()->estado)->toBe(Op::OK)
+        ->and($this->dropi->stock(100))->toBe(432 + 200)
+        ->and(\App\Modules\Dropi\Services\ConsignacionDropi::saldo('p:'.$p->id))->toBe(200)
+        ->and($p->fresh()->consignacion)->toBeTrue()
+        ->and(InventarioMovimiento::where('producto_id', $p->id)->exists())->toBeFalse();
+
+    // Ejecutarla otra vez no anota dos veces.
+    app(\App\Modules\Dropi\Services\ConsignacionDropi::class)->anotarCarga($op->refresh());
+    expect(\App\Modules\Dropi\Services\ConsignacionDropi::saldo('p:'.$p->id))->toBe(200);
+
+});
+
+it('la tarjeta separa lo de la bodega de lo que tiene la distribuidora', function () {
+    $p = Producto::sinKardexAutomatico(fn () => Producto::create(['referencia' => 'CS-TAR', 'nombre' => 'Tarjeta', 'activo' => true, 'desglose_stock' => false, 'consignacion' => true]));
+    $bodega = \App\Modules\Dropi\Models\InventarioUbicacion::create(['codigo' => 'CS-B1', 'nombre' => 'Bodega', 'activa' => true, 'categoria' => 'venta']);
+    InventarioMovimiento::create(['producto_id' => $p->id, 'ubicacion_id' => $bodega->id, 'tipo' => 'entrada_compra', 'cantidad' => 6, 'costo_unit' => 1000]);
+    \App\Modules\Dropi\Services\ConsignacionDropi::fijarSaldo('p:'.$p->id, 200, 'Saldo inicial', null);
+
+    $tarjeta = ['nombre' => 'Tarjeta', 'consignacion' => true, 'variaciones' => [['variacion' => null, 'llave_erp' => 'p:'.$p->id]]];
+    expect(\App\Modules\Dropi\Filament\Pages\MisProductosDropi::consignacionDe($tarjeta, \App\Modules\Dropi\Services\ConsignacionDropi::saldos()))
+        ->toBe(['bodega' => 6, 'consignacion' => 200])
+        ->and(\App\Modules\Dropi\Filament\Pages\MisProductosDropi::consignacionDe(['consignacion' => false, 'variaciones' => []], []))->toBeNull()
+        ->and(fn () => \App\Modules\Dropi\Services\ConsignacionDropi::fijarSaldo('p:'.$p->id, -1, 'x', null))->toThrow(\InvalidArgumentException::class);
 });

@@ -116,6 +116,13 @@
                                 <span style="font-weight:700;">{{ $rango($p) }}</span>
                                 <span style="font-size:.8rem;{{ $p['stock'] > 0 ? '' : 'color:#dc2626;font-weight:600;' }}">Stock {{ $p['stock'] }}</span>
                             </div>
+                            {{-- Saldo en consignación (audio de Ara, 11-dic-2026): lo de la bodega y lo de la distribuidora, por separado. --}}
+                            @php $cons = \App\Modules\Dropi\Filament\Pages\MisProductosDropi::consignacionDe($p, $this->saldosConsignacion); @endphp
+                            @if($cons)
+                                <div style="font-size:.78rem;color:#0e7490;" title="En Dropi está la suma: lo de la bodega y lo que tiene la distribuidora">
+                                    🏠 En bodega {{ $cons['bodega'] }} · 🚚 en consignación {{ $cons['consignacion'] }}
+                                </div>
+                            @endif
                             <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.4rem;">
                                 @php
                                     [$tx, $co, $bg] = $chipVinculo[$p['vinculo']];
@@ -144,6 +151,19 @@
                                             style="min-height:36px;font-size:.85rem;font-weight:700;color:#0e7490;border:1px solid rgba(14,116,144,.5);border-radius:.5rem;padding:.3rem .7rem;text-align:center;background:none;cursor:pointer;">
                                         {{ ($p['consignacion'] ?? false) ? '🚚 Quitar «por consignación»' : '🚚 Marcar por consignación' }}
                                     </button>
+                                    {{-- Subir stock en consignación desde el ERP (11-dic-2026): así queda anotado cuánto es de la distribuidora. --}}
+                                    <a href="{{ route('app.dropi.carga-productos.consignacion', (int) $p['id']) }}"
+                                       title="Sube a Dropi unidades que tiene la distribuidora: quedan anotadas como saldo en consignación"
+                                       style="min-height:36px;font-size:.85rem;font-weight:700;color:#0e7490;border:1px solid rgba(14,116,144,.5);border-radius:.5rem;padding:.3rem .7rem;text-align:center;text-decoration:none;">
+                                        ⬆ Subir stock en consignación
+                                    </a>
+                                    @if($p['consignacion'] ?? false)
+                                        <button type="button" wire:click="mountAction('saldoConsignacion', { producto: {{ (int) $p['id'] }} })"
+                                                title="Cuántas unidades tiene la distribuidora hoy (lo que ya estaba en Dropi o para corregirlo)"
+                                                style="min-height:36px;font-size:.85rem;font-weight:700;color:#0e7490;border:1px solid rgba(14,116,144,.5);border-radius:.5rem;padding:.3rem .7rem;text-align:center;background:none;cursor:pointer;">
+                                            ✏ Saldo en consignación
+                                        </button>
+                                    @endif
                                 @endif
                             @endif
                             {{-- La etiqueta lleva el código del ERP vinculado: es lo que reconoce la pistola de empaque. --}}

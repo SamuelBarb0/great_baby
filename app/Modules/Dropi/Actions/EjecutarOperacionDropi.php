@@ -43,7 +43,29 @@ class EjecutarOperacionDropi
             $op->forceFill(['estado' => Op::ERROR, 'error' => mb_substr($e->getMessage(), 0, 2000), 'procesado_at' => now()])->save();
         }
 
+        if ($carga->consignacion) {
+            $this->anotarConsignacion($op->refresh());
+        }
+
         return $op->refresh();
+    }
+
+    /**
+     * Carga «de consignación» (11-dic-2026): lo que se movió en Dropi entra al
+     * saldo en consignación. Aparte del try de arriba: si el libro falla, Dropi
+     * ya cambió y la operación no debe quedar como fallida; se avisa en ella.
+     */
+    private function anotarConsignacion(Op $op): void
+    {
+        try {
+            $sinVinculo = app(\App\Modules\Dropi\Services\ConsignacionDropi::class)->anotarCarga($op);
+            if ($sinVinculo) {
+                $op->forceFill(['motivo' => mb_substr(trim(($op->motivo ? $op->motivo.' ' : '').'No se anotó en consignación (sin vincular con el ERP): '.implode(', ', $sinVinculo).'.'), 0, 500)])->save();
+            }
+        } catch (\Throwable $e) {
+            report($e);
+            $op->forceFill(['error' => mb_substr(trim(($op->error ? $op->error.' ' : '').'No se anotó el saldo en consignación: '.$e->getMessage()), 0, 2000)])->save();
+        }
     }
 
     private function actualizar(Op $op, Carga $carga): void

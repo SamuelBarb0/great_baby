@@ -122,7 +122,7 @@ class MisProductosDropi extends Page
         $e = fn ($s) => e((string) $s);
         $html = '<table style="width:100%;font-size:.85rem;border-collapse:collapse;"><thead><tr style="text-align:left;border-bottom:1px solid rgba(148,163,184,.4);">'
             . '<th style="padding:.3rem;">Producto</th><th style="padding:.3rem;">Color</th><th style="padding:.3rem;text-align:right;">Pedidos</th>'
-            . '<th style="padding:.3rem;text-align:right;">Piden</th><th style="padding:.3rem;text-align:right;">En el ERP</th><th style="padding:.3rem;text-align:right;">Faltan</th></tr></thead><tbody>';
+            . '<th style="padding:.3rem;text-align:right;">Piden</th><th style="padding:.3rem;text-align:right;">En el ERP</th><th style="padding:.3rem;text-align:right;">Faltan</th><th style="padding:.3rem;text-align:right;">En consignación</th></tr></thead><tbody>';
         foreach ($filas as $f) {
             $html .= '<tr style="border-bottom:1px solid rgba(148,163,184,.15);' . ($f['faltan'] > 0 ? 'font-weight:700;' : 'opacity:.7;') . '">'
                 . '<td style="padding:.3rem;">' . $e($f['nombre']) . ' <span style="color:#9ca3af;font-weight:400;">' . $e($f['referencia']) . '</span></td>'
@@ -130,7 +130,8 @@ class MisProductosDropi extends Page
                 . '<td style="padding:.3rem;text-align:right;">' . (int) $f['pedidos'] . '</td>'
                 . '<td style="padding:.3rem;text-align:right;">' . (int) $f['piden'] . '</td>'
                 . '<td style="padding:.3rem;text-align:right;">' . (int) $f['en_erp'] . '</td>'
-                . '<td style="padding:.3rem;text-align:right;">' . (int) $f['faltan'] . '</td></tr>';
+                . '<td style="padding:.3rem;text-align:right;">' . (int) $f['faltan'] . '</td>'
+                . '<td style="padding:.3rem;text-align:right;">' . (int) ($f['en_consignacion'] ?? 0) . '</td></tr>';
         }
 
         return $html . '</tbody></table>';
@@ -164,6 +165,96 @@ class MisProductosDropi extends Page
                 \App\Modules\Dropi\Models\Producto::whereIn('id', $ids)->get()->each->update(['consignacion' => $marcar]);
                 Notification::make()->title(($marcar ? 'Por consignación: ' : 'Ya no es por consignación: ') . $p['nombre'])->success()->send();
             });
+    }
+
+    /**
+     * «Saldo en consignación» de una tarjeta (audio de Ara, 11-dic-2026): cuántas
+     * unidades de cada color tiene la distribuidora. Para lo que Ara ya había
+     * puesto a mano en Dropi antes del libro, o para corregirlo. No toca Dropi.
+     */
+    public function saldoConsignacionAction(): Action
+    {
+        $producto = fn (array $arguments): ?array => collect($this->catalogo['productos'])->firstWhere('id', (int) ($arguments['producto'] ?? 0));
+        $campo = fn (string $llave) => 'saldo_'.str_replace(':', '_', $llave);
+
+        return Action::make('saldoConsignacion')
+            ->visible(fn (): bool => Permisos::puede(auth()->user(), 'dropi_productos'))
+            ->modalHeading(fn (array $arguments) => 'Saldo en consignación · '.($producto($arguments)['nombre'] ?? ''))
+            ->modalDescription('Las unidades que tiene la distribuidora y ya están en Dropi. Escribe cuántas hay hoy de cada una: queda anotado con el motivo y no se cambia nada en Dropi. Cuando llegue su OC, lo recibido sale de aquí.')
+            ->schema(function (array $arguments) use ($producto, $campo) {
+                $campos = [];
+                foreach (self::llavesErp($producto($arguments) ?? ['variaciones' => []]) as $llave => $etiqueta) {
+                    $campos[] = \Filament\Forms\Components\TextInput::make($campo($llave))->label($etiqueta)
+                        ->numeric()->integer()->minValue(0)->required()
+                        ->default(ConsignacionDropi::saldo($llave));
+                }
+                $campos[] = \Filament\Forms\Components\TextInput::make('nota')->label('Motivo')->required()->minLength(5)->maxLength(200)
+                    ->default('Saldo que ya estaba en Dropi');
+
+                return $campos;
+            })
+            ->modalSubmitActionLabel('Guardar saldo')
+            ->action(function (array $arguments, array $data) use ($producto, $campo) {
+                $p = $producto($arguments);
+                abort_unless($p, 404, 'Ese producto ya no está en la lectura de Dropi.');
+                $cambios = 0;
+                foreach (array_keys(self::llavesErp($p)) as $llave) {
+                    $cambios += abs(ConsignacionDropi::fijarSaldo($llave, (int) ($data[$campo($llave)] ?? 0), (string) $data['nota'], auth()->id()));
+                }
+                Notification::make()->title($cambios ? 'Saldo en consignación guardado' : 'El saldo ya estaba así')->success()->send();
+            });
+    }
+
+    /**
+     * Las llaves del ERP de un producto de Dropi, con el nombre para mostrar
+     * (el color de la variación o el nombre del producto).
+     *
+     * @return array<string, string>
+     */
+    public static function llavesErp(array $p): array
+    {
+        // Varias variaciones de Dropi en una misma ficha sin colores (el caracol:
+        //   café y verde en Dropi, uno solo en el ERP) llevan el nombre del producto.
+        $porLlave = [];
+        foreach ($p['variaciones'] as $v) {
+            if (! empty($v['llave_erp'])) {
+                $porLlave[$v['llave_erp']][] = trim((string) ($v['variacion'] ?? ''));
+            }
+        }
+        $llaves = [];
+        foreach ($porLlave as $llave => $nombres) {
+            $llaves[$llave] = (count($nombres) === 1 && $nombres[0] !== '') ? $nombres[0] : (string) ($p['nombre'] ?? 'Producto');
+        }
+
+        return $llaves;
+    }
+
+    /**
+     * Lo de consignación de una tarjeta: unidades en la bodega del ERP y saldo
+     * con la distribuidora. Null si no es por consignación ni tiene saldo.
+     *
+     * @param  array<string, int>  $saldos  ConsignacionDropi::saldos()
+     * @return array{bodega: int, consignacion: int}|null
+     */
+    public static function consignacionDe(array $p, array $saldos): ?array
+    {
+        $llaves = array_keys(self::llavesErp($p));
+        $saldo = array_sum(array_map(fn ($l) => $saldos[$l] ?? 0, $llaves));
+        if (! ($p['consignacion'] ?? false) && $saldo === 0) {
+            return null;
+        }
+        $resolver = app(\App\Modules\Dropi\Actions\ResolverEstadoInicial::class);
+
+        return [
+            'bodega' => array_sum(array_map(fn ($l) => max(0, $resolver->stockDeLlave($l)), $llaves)),
+            'consignacion' => $saldo,
+        ];
+    }
+
+    /** @return array<string, int> */
+    public function getSaldosConsignacionProperty(): array
+    {
+        return ConsignacionDropi::saldos();
     }
 
     /**

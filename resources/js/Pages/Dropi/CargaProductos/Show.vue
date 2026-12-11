@@ -37,13 +37,16 @@ const rehacer = () => {
 watch(() => props.operaciones, rehacer, { immediate: true });
 
 const ingresoDe = (c) => ({ activo: false, motivo: null, observacion: '', soporte: '', tercero_id: null, origen_ubicacion_id: null, ubicacion_id: props.bodegas_erp.find((b) => b.sede)?.id ?? null, ...(c.ingreso_erp || {}) });
-const cargaForm = reactive({ concepto: props.carga.concepto, modo: props.carga.modo, defaults: { ...props.carga.defaults, categoria_id: props.carga.defaults?.categoria?.id ?? null }, ingreso_erp: ingresoDe(props.carga) });
+const cargaForm = reactive({ concepto: props.carga.concepto, modo: props.carga.modo, defaults: { ...props.carga.defaults, categoria_id: props.carga.defaults?.categoria?.id ?? null }, ingreso_erp: ingresoDe(props.carga), consignacion: !!props.carga.consignacion });
 watch(() => props.carga, (c) => {
     cargaForm.concepto = c.concepto;
     cargaForm.modo = c.modo;
     cargaForm.defaults = { ...c.defaults, categoria_id: c.defaults?.categoria?.id ?? null };
     cargaForm.ingreso_erp = ingresoDe(c);
+    cargaForm.consignacion = !!c.consignacion;
 });
+// De consignación (11-dic-2026): esas unidades no están en la bodega, así que no entran al ERP.
+watch(() => cargaForm.consignacion, (si) => { if (si) cargaForm.ingreso_erp.activo = false; });
 
 // ── Filtros ──
 const filtro = ref('todos');
@@ -266,9 +269,22 @@ const errores = computed(() => page.props.errors || {});
                         <label class="text-sm inline-flex items-center gap-2"><input v-model="cargaForm.defaults.privado" type="checkbox"/> Crear como privados (solo los ve Great Baby)</label>
                         <p class="text-xs text-surface-500">Las fotos se suben después en Dropi. Las medidas aplican a todos los productos nuevos de esta carga.</p>
                     </div>
+                    <!-- De consignación (audio de Ara, 11-dic-2026): lo que sube queda anotado como
+                         saldo de la distribuidora; al recibir su OC sale de ahí y no se suma otra vez. -->
+                    <div class="md:col-span-2 rounded-lg border border-cyan-300 dark:border-cyan-800 p-4 space-y-1">
+                        <label class="text-sm font-medium inline-flex items-center gap-2">
+                            <input v-model="cargaForm.consignacion" type="checkbox"/>
+                            🚚 Es stock de consignación (no está en la bodega: lo tiene la distribuidora)
+                        </label>
+                        <p class="text-xs text-surface-500">
+                            Lo que se suba a Dropi queda anotado como saldo en consignación de cada producto y color, y los productos quedan marcados por consignación.
+                            Cuando llegue la OC de la distribuidora, lo recibido sale primero de ese saldo y no se vuelve a sumar a Dropi; lo que llegue de más es compra propia y sí se suma.
+                            No entra al inventario del ERP.
+                        </p>
+                    </div>
                     <!-- Inventario del ERP: la misma mercancía, primero al kardex y al libro.
                          Sólo con Excel: una carga armada desde el ERP ya tiene su stock adentro. -->
-                    <div v-if="carga.filas_excel > 0" class="md:col-span-2 rounded-lg border border-surface-200 dark:border-surface-700 p-4 space-y-3">
+                    <div v-if="carga.filas_excel > 0 && !cargaForm.consignacion" class="md:col-span-2 rounded-lg border border-surface-200 dark:border-surface-700 p-4 space-y-3">
                         <label class="text-sm font-medium inline-flex items-center gap-2">
                             <input v-model="cargaForm.ingreso_erp.activo" type="checkbox"/>
                             Registrar también el ingreso en el inventario del ERP (antes de mandar a Dropi)
@@ -329,7 +345,7 @@ const errores = computed(() => page.props.errors || {});
                         <button type="submit" class="btn btn-secondary">Guardar concepto y datos</button>
                     </div>
                 </form>
-                <p v-else class="text-sm"><strong>Concepto:</strong> {{ carga.concepto }} · <strong>Modo:</strong> {{ carga.modo === 'sumar' ? 'sumar lo que entra' : 'el Excel dice cuánto debe quedar' }}</p>
+                <p v-else class="text-sm"><strong>Concepto:</strong> {{ carga.concepto }} · <strong>Modo:</strong> {{ carga.modo === 'sumar' ? 'sumar lo que entra' : 'el Excel dice cuánto debe quedar' }}<template v-if="carga.consignacion"> · <strong>🚚 De consignación</strong> (se anota como saldo de la distribuidora)</template></p>
                 <p v-if="carga.carga_inventario" class="text-sm rounded bg-emerald-50 dark:bg-emerald-900/20 px-3 py-2">
                     Inventario del ERP: <span class="font-mono">{{ carga.carga_inventario.numero }}</span>
                     · {{ carga.carga_inventario.total_unidades }} unidades · asiento por {{ new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(carga.carga_inventario.total_valor) }}
