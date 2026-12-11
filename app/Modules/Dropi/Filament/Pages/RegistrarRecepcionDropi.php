@@ -60,7 +60,7 @@ class RegistrarRecepcionDropi extends Page implements HasForms
 
     public function getOrden(): OrdenCompra
     {
-        return ComprasDropi::orden((int) $this->orden)->load(['items', 'proveedor:id,nombre_completo,razon_social']);
+        return ComprasDropi::orden((int) $this->orden)->load(['items.variante', 'proveedor:id,nombre_completo,razon_social']);
     }
 
     public function mount(): void
@@ -78,7 +78,11 @@ class RegistrarRecepcionDropi extends Page implements HasForms
 
                     return [
                         'orden_item_id' => $i->id,
-                        'descripcion' => $i->descripcion,
+                        // Con su variante (11-dic-2026): tres líneas «CARRO GOKART
+                        //   ELECTRICO» no decían qué color era cada una.
+                        'descripcion' => $i->variante
+                            ? $i->descripcion . ' · ' . NuevaOrdenCompraDropi::nombreVariante($i->variante)
+                            : $i->descripcion,
                         'pendiente' => max(0, (float) $i->cantidad - (float) $i->cantidad_recibida),
                         'cantidad_recibida' => max(0, (float) $i->cantidad - (float) $i->cantidad_recibida),
                         'clasificacion' => 'apto',
