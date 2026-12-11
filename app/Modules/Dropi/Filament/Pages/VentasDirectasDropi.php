@@ -267,6 +267,10 @@ class VentasDirectasDropi extends PaginaTablaDropi
                 Action::make('verFactura')->label('Ver factura')->icon('heroicon-o-arrow-top-right-on-square')->color('gray')
                     ->visible(fn (VentaDirecta $record) => (bool) $record->factura_venta_id)
                     ->url(fn (VentaDirecta $record) => VerFacturaDropi::urlDe($record->factura_venta_id), shouldOpenInNewTab: true),
+                // Audio de la señora Lahida, 11-dic-2026: imprimir la factura para
+                //   el cliente y registrar el pago sin salir de Ventas directas.
+                VerFacturaDropi::accionImprimir(fn (?\Illuminate\Database\Eloquent\Model $record) => $record?->factura_venta_id),
+                VerFacturaDropi::accionRegistrarPago(fn (?\Illuminate\Database\Eloquent\Model $record) => $record?->factura_venta_id),
                 Action::make('anular')->label('Anular')->icon('heroicon-o-x-circle')->color('danger')
                     ->visible(fn (VentaDirecta $record) => in_array($record->estado, [VentaDirecta::COTIZACION, VentaDirecta::PEDIDO], true) && self::puedeFacturar())
                     ->requiresConfirmation()

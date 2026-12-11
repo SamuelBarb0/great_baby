@@ -226,6 +226,55 @@ final class VentasDirectas
      *   · el asiento contrario del costo de ventas;
      *   · la venta queda «Anulada».
      */
+    /**
+     * El pago de una factura de Dropi desde el panel de Dropi (audio de la
+     * señora Lahida, 11-dic-2026: «ya me lo pagaron y aparece con saldo»).
+     *
+     * Hace lo mismo que «Registrar pago» de /app/pagos: crea el PagoVenta y
+     * su observer escribe el recibo de caja, el asiento y baja el saldo. Lo
+     * recibido es lo aplicado (sin diferencias que clasificar); un pago por
+     * más del saldo se rechaza en vez de dejar la factura sobrepagada.
+     */
+    public static function registrarPago(int $facturaId, float $monto, string $fecha, string $medio, ?string $referencia, User $quien): \App\Modules\Cartera\Models\PagoVenta
+    {
+        $monto = round($monto, 2);
+        if ($monto <= 0) {
+            throw new PasoNoPermitido('El monto del pago tiene que ser mayor que cero.');
+        }
+        if ($fecha > now()->toDateString()) {
+            throw new PasoNoPermitido('No se puede registrar un pago con fecha futura.');
+        }
+
+        return DB::transaction(function () use ($facturaId, $monto, $fecha, $medio, $referencia, $quien) {
+            $factura = FacturaVenta::whereKey($facturaId)
+                ->where('linea_negocio', LineaNegocio::Dropi->value)
+                ->lockForUpdate()->firstOrFail();
+            if ($factura->estado === \App\Modules\Cartera\Enums\EstadoFactura::Anulada) {
+                throw new PasoNoPermitido('Esa factura está anulada: no se le pueden aplicar pagos.');
+            }
+            $saldo = (float) $factura->saldo;
+            if ($saldo <= 0.01) {
+                throw new PasoNoPermitido("La factura {$factura->numero} ya está pagada.");
+            }
+            if ($monto > $saldo + 0.01) {
+                throw new PasoNoPermitido('El pago es de $'.number_format($monto, 0, ',', '.').' y la factura debe $'
+                    .number_format($saldo, 0, ',', '.').': baje el monto.');
+            }
+
+            return \App\Modules\Cartera\Models\PagoVenta::create([
+                'factura_id' => $factura->id,
+                'contacto_id' => $factura->contacto_id,
+                'fecha' => $fecha,
+                'monto_recibido' => $monto,
+                'monto_aplicado' => $monto,
+                'diferencia' => 0,
+                'medio_pago' => $medio,
+                'referencia' => filled($referencia) ? trim($referencia) : null,
+                'registrado_por' => $quien->id,
+            ]);
+        });
+    }
+
     public static function anularFactura(VentaDirecta $venta, string $motivo, User $quien): NotaCredito
     {
         $motivo = trim($motivo);

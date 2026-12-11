@@ -29,6 +29,9 @@ class FacturaPdfController extends Controller
                 $u->esContable()
                 || ($u->hasRole('Vendedor') && $factura->vendedor_id === $u->id)
                 || $u->hasRole('ServicioCliente')
+                // «Imprimir factura» del panel de Dropi (11-dic-2026): sólo
+                //   facturas de la línea Dropi y para quien puede verlas allá.
+                || \App\Modules\Dropi\Filament\Pages\VerFacturaDropi::puedeImprimir($factura)
             ),
             403,
         );

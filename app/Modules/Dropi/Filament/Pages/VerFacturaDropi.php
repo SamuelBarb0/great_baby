@@ -5,7 +5,14 @@ namespace App\Modules\Dropi\Filament\Pages;
 use App\Auth\Permisos;
 use App\Modules\Cartera\Models\FacturaVenta;
 use App\Modules\Contabilidad\Enums\LineaNegocio;
+use App\Modules\Dropi\Actions\VentasDirectas;
+use App\Support\PasoNoPermitido;
 use Filament\Actions\Action;
+use Filament\Forms\Components\DatePicker;
+use Filament\Forms\Components\Select;
+use Filament\Forms\Components\TextInput;
+use Filament\Notifications\Notification;
+use Illuminate\Database\Eloquent\Model;
 use Filament\Pages\Page;
 use Livewire\Attributes\Url;
 
@@ -14,8 +21,13 @@ use Livewire\Attributes\Url;
  *
  * El libro, los pagos recibidos, la wallet y el cruce de pedidos abrían la
  * factura en el ERP (/app/facturas/{id}) y la clienta terminaba en el ERP
- * principal. Es de consulta: datos, líneas, pagos y el PDF de SIIGO.
+ * principal. Muestra datos, líneas, pagos y el PDF de SIIGO.
  * Sólo abre facturas de la línea Dropi.
+ *
+ * 11-dic-2026 (audio de la señora Lahida): «Imprimir factura» con el PDF del
+ * ERP —el de SIIGO sólo existe cuando la factura llegó a SIIGO— y «Registrar
+ * pago» para la factura que ya pagaron y sigue con saldo. Ventas directas usa
+ * las mismas dos acciones.
  */
 class VerFacturaDropi extends Page
 {
@@ -66,9 +78,78 @@ class VerFacturaDropi extends Page
         $f = $this->getFactura();
 
         return [
+            self::accionImprimir(fn () => $f->id),
+            self::accionRegistrarPago(fn () => $f->id),
             Action::make('pdf')->label('PDF de SIIGO')->icon('heroicon-o-document-arrow-down')->color('gray')
                 ->visible(fn () => (bool) $f->siigo_id)
                 ->url(route('app.facturas.siigo.pdf', $f->id, false), shouldOpenInNewTab: true),
         ];
+    }
+
+    /** Quién registra pagos desde Dropi: quien factura las ventas directas o quien tiene «pagos». */
+    public static function puedeRegistrarPago(): bool
+    {
+        $u = auth()->user();
+
+        return $u !== null && (Permisos::puedeAccion($u, 'facturas', 'crear') || Permisos::puede($u, 'pagos'));
+    }
+
+    /** ¿Puede este usuario bajar el PDF del ERP de esta factura desde Dropi? Ver FacturaPdfController. */
+    public static function puedeImprimir(FacturaVenta $f): bool
+    {
+        return $f->linea_negocio === LineaNegocio::Dropi && static::canAccess();
+    }
+
+    /** «Imprimir factura»: el PDF del ERP en otra pestaña. $facturaId(?Model $record): ?int. */
+    public static function accionImprimir(\Closure $facturaId, string $nombre = 'imprimir'): Action
+    {
+        return Action::make($nombre)->label('Imprimir factura')->icon('heroicon-o-printer')->color('gray')
+            ->visible(fn (?Model $record = null) => (bool) $facturaId($record))
+            ->url(fn (?Model $record = null) => ($id = $facturaId($record)) ? route('cartera.factura.pdf', $id, false) : null, shouldOpenInNewTab: true);
+    }
+
+    /**
+     * «Registrar pago»: monto (por defecto el saldo), fecha, medio y referencia.
+     * $facturaId(?Model $record): ?int — en una tabla recibe la fila; arriba de la página, null.
+     */
+    public static function accionRegistrarPago(\Closure $facturaId, string $nombre = 'registrarPago'): Action
+    {
+        $factura = fn (?Model $record) => ($id = $facturaId($record)) ? FacturaVenta::find($id) : null;
+
+        return Action::make($nombre)->label('Registrar pago')->icon('heroicon-o-banknotes')->color('success')
+            ->visible(function (?Model $record = null) use ($factura) {
+                $f = $factura($record);
+
+                return $f !== null && (float) $f->saldo > 0.01 && self::puedeRegistrarPago()
+                    && $f->estado !== \App\Modules\Cartera\Enums\EstadoFactura::Anulada;
+            })
+            ->modalHeading(fn (?Model $record = null) => 'Registrar pago · factura '.($factura($record)?->numero ?? ''))
+            ->modalDescription(fn (?Model $record = null) => 'Debe $'.number_format((float) ($factura($record)?->saldo ?? 0), 0, ',', '.')
+                .'. El pago baja el saldo y queda su recibo de caja con el asiento.')
+            ->fillForm(fn (?Model $record = null) => ['monto' => (float) ($factura($record)?->saldo ?? 0), 'fecha' => now()->toDateString(), 'medio' => 'transferencia'])
+            ->schema([
+                TextInput::make('monto')->label('Monto pagado')->numeric()->prefix('$')->required()->minValue(1),
+                DatePicker::make('fecha')->label('Fecha del pago')->required()->maxDate(now())->native(false),
+                Select::make('medio')->label('Medio de pago')->required()
+                    ->options(fn () => \App\Modules\Cartera\Models\MetodoPago::where('activo', true)->orderBy('orden')->orderBy('nombre')->pluck('nombre', 'codigo')->all()
+                        ?: ['transferencia' => 'Transferencia', 'efectivo' => 'Efectivo']),
+                TextInput::make('referencia')->label('Referencia (opcional)')->maxLength(120)
+                    ->placeholder('Ej.: número de la transferencia'),
+            ])
+            ->modalSubmitActionLabel('Registrar pago')
+            ->action(function (array $data, ?Model $record = null) use ($factura) {
+                $f = $factura($record);
+                try {
+                    VentasDirectas::registrarPago((int) $f?->id, (float) $data['monto'], (string) $data['fecha'],
+                        (string) $data['medio'], $data['referencia'] ?? null, auth()->user());
+                } catch (PasoNoPermitido $e) {
+                    Notification::make()->title('No se registró el pago')->body($e->getMessage())->danger()->persistent()->send();
+
+                    return;
+                }
+                $f->refresh();
+                Notification::make()->title("Pago registrado en {$f->numero}")
+                    ->body('Saldo ahora: $'.number_format((float) $f->saldo, 0, ',', '.').'.')->success()->send();
+            });
     }
 }
