@@ -704,6 +704,7 @@ class ComprasGestionController extends Controller implements HasMiddleware
                 'fecha_recepcion' => $rc->fecha_recepcion?->format('Y-m-d H:i'),
                 'remision_proveedor' => $rc->remision_proveedor,
                 'factura_proveedor' => $rc->factura_proveedor,
+                'factura_interna' => $rc->factura_interna,
                 'transportista' => $rc->transportista,
                 'observaciones' => $rc->observaciones,
                 'total_recibido' => (float) $rc->total_recibido,
