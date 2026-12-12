@@ -221,6 +221,36 @@ it('los racks salen en orden de número y uno nuevo se crea desde la recepción,
     expect((int) InventarioMovimiento::where('ubicacion_id', $nuevo->id)->sum('cantidad'))->toBe(5);
 });
 
+it('cada recepción lleva su factura interna FC continua, aparte de la del proveedor, y sin factura del proveedor no entra a cuentas por pagar', function () {
+    $oc = ocDropiPorPantalla(10, 18000);
+    Livewire::test(VerOrdenCompraDropi::class, ['orden' => $oc->id])->callAction('aprobar');
+    $itemId = $oc->items->first()->id;
+    $recibir = fn (int $cant, ?string $factura) => Livewire::test(RegistrarRecepcionDropi::class, ['orden' => $oc->id])
+        ->fillForm(['factura_proveedor' => $factura, 'items' => [['orden_item_id' => $itemId, 'cantidad_recibida' => $cant, 'clasificacion' => 'apto']]])
+        ->call('confirmar')->assertHasNoFormErrors();
+
+    $recibir(4, null);
+    $recibir(6, 'FE-7788');
+    [$sinFactura, $conFactura] = App\Modules\Compras\Models\RecepcionCompra::where('orden_id', $oc->id)->orderBy('id')->get()->all();
+
+    // Consecutivas y sin año; la del proveedor se guarda aparte.
+    $n = (int) substr($sinFactura->factura_interna, 3);
+    expect($sinFactura->factura_interna)->toMatch('/^FC-\d{6}$/')
+        ->and($conFactura->factura_interna)->toBe(sprintf('FC-%06d', $n + 1))
+        ->and($sinFactura->factura_proveedor)->toBeNull()
+        ->and($conFactura->factura_proveedor)->toBe('FE-7788');
+
+    // Cuentas por pagar sigue contando sólo la que trae factura del proveedor.
+    $cxp = app(App\Modules\Compras\Services\CuentasPorPagar::class)->pendientes()->pluck('recepcion_id');
+    expect($cxp)->toContain($conFactura->id)->not->toContain($sinFactura->id);
+
+    // Se ve en la orden y en la lista de recepciones.
+    Livewire::test(VerOrdenCompraDropi::class, ['orden' => $oc->id])
+        ->assertSee($sinFactura->factura_interna)->assertSee($conFactura->factura_interna);
+    Livewire::test(App\Modules\Dropi\Filament\Pages\RecepcionesDropi::class)
+        ->searchTable($conFactura->factura_interna)->assertCanSeeTableRecords([$conFactura])->assertCanNotSeeTableRecords([$sinFactura]);
+});
+
 it('la recepción dice la variante de cada línea (tres «CARRO GOKART» no decían qué color era cada una)', function () {
     // Un producto por variante (el del beforeEach es agregado: no admite variantes).
     $carro = Producto::sinKardexAutomatico(fn () => Producto::create([

@@ -54,6 +54,12 @@ class RecepcionCompra extends Model implements AuditableContract
          *
          * Si alguien ya los puso a mano, se respetan.
          */
+        // Toda recepción nace con su FC, venga de donde venga (Dropi, /app o
+        // «Preparar recepción»).
+        static::creating(function (RecepcionCompra $rc) {
+            $rc->factura_interna ??= static::siguienteFacturaInterna();
+        });
+
         static::creating(function (RecepcionCompra $rc) {
             if ($rc->linea_negocio !== null && $rc->destino_fiscal !== null) {
                 return;
@@ -144,6 +150,17 @@ class RecepcionCompra extends Model implements AuditableContract
     /**
      * Re-audit M2 PATRÓN C + I · consecutivo atómico en TZ Colombia.
      */
+    /**
+     * El número interno de factura de compra: FC-000001, FC-000002… continuo,
+     * sin año ni reinicio (11-dic-2026). Lo lleva el contador con candado de
+     * `facturas_consecutivos`, así dos recepciones a la vez no repiten número.
+     * La migración 2026_12_11_210000 numeró las que ya había.
+     */
+    public static function siguienteFacturaInterna(): string
+    {
+        return \App\Modules\Cartera\Actions\SiguienteConsecutivoFactura::run('FC-', 6, null);
+    }
+
     public static function siguienteNumero(): string
     {
         $year = now('America/Bogota')->year;

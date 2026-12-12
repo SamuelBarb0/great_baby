@@ -73,8 +73,9 @@
             <div style="margin-top:8px;font-weight:700;font-size:12pt;">
                 {{ $factura->es_electronica ? 'FACTURA ELECTRÓNICA DE VENTA' : 'FACTURA DE VENTA' }}
             </div>
-            <div style="font-family:monospace;">
-                {{ $factura->numero_siigo ?: $factura->numero }}
+            {{-- El número grande y negro: en gris y pequeño no se veía (11-dic-2026). --}}
+            <div style="font-family:monospace;font-weight:700;font-size:14pt;color:#111;margin-top:2px;">
+                No. {{ $factura->numero_siigo ?: $factura->numero }}
                 @if($factura->numero_siigo)
                     <span style="color:#6b7280;font-size:8pt;">(interno {{ $factura->numero }})</span>
                 @endif

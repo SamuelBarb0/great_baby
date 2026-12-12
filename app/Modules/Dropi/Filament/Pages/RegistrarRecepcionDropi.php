@@ -102,7 +102,7 @@ class RegistrarRecepcionDropi extends Page implements HasForms
         return $schema->components([
             Section::make('Documentos del proveedor')->schema([
                 TextInput::make('factura_proveedor')->label('Factura del proveedor')->maxLength(100)
-                    ->helperText('Sin factura la deuda no aparece en Cuentas por pagar.'),
+                    ->helperText('El número de la factura que entregó el proveedor. Si no entregó, déjela vacía: la compra igual lleva su número interno FC. Sin factura la deuda no aparece en Cuentas por pagar.'),
                 TextInput::make('remision_proveedor')->label('Remisión')->maxLength(100),
                 TextInput::make('transportista')->maxLength(100),
                 Textarea::make('observaciones')->maxLength(1000)->columnSpanFull(),

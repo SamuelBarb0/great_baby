@@ -71,7 +71,8 @@
             <div style="display:flex;flex-wrap:wrap;gap:1rem;justify-content:space-between;{{ $celda }}font-size:.85rem;">
                 <strong>{{ $rc->numero }}</strong>
                 <span>{{ $rc->fecha_recepcion?->format('Y-m-d') }}</span>
-                <span>Factura: {{ $rc->factura_proveedor ?: '—' }}</span>
+                <span>Factura interna: <strong>{{ $rc->factura_interna ?: '—' }}</strong></span>
+                <span>Factura proveedor: {{ $rc->factura_proveedor ?: '—' }}</span>
                 <span>{{ ucfirst((string) $rc->estado) }}</span>
                 <span>{{ $cop($rc->total_recibido) }}</span>
             </div>

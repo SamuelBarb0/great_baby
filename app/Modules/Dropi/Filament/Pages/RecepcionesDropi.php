@@ -45,6 +45,7 @@ class RecepcionesDropi extends PaginaTablaDropi
                 TextColumn::make('orden.numero')->label('Orden'),
                 TextColumn::make('orden.proveedor.nombre_completo')->label('Proveedor'),
                 TextColumn::make('fecha_recepcion')->label('Fecha')->date('Y-m-d')->sortable(),
+                TextColumn::make('factura_interna')->label('Factura interna')->searchable()->placeholder('—'),
                 TextColumn::make('factura_proveedor')->label('Factura proveedor')->searchable()->placeholder('—'),
                 TextColumn::make('total_recibido')->label('Total')->money('COP')->alignEnd()->sortable(),
                 TextColumn::make('estado')->badge()->formatStateUsing(fn ($state) => ucfirst((string) $state)),
