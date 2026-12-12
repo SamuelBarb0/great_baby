@@ -212,6 +212,10 @@ it('al escribir en «Producto» o en «Cliente» del formulario sí busca (video
     $campos = [];
     $recorrer = function (array $componentes) use (&$recorrer, &$campos) {
         foreach ($componentes as $c) {
+            // Un botón dentro del formulario («Agregar otro cobro») no es un campo.
+            if (! $c instanceof \Filament\Schemas\Components\Component) {
+                continue;
+            }
             if ($c instanceof \Filament\Forms\Components\Select) {
                 $campos[$c->getName()] = $c;
             }
@@ -421,4 +425,74 @@ it('el campo «Cliente» solo ofrece terceros activos (Lahida, 11-dic: facturaba
 
     expect($porNombre)->toHaveKey($bueno->id)->not->toHaveKey($prueba->id)
         ->and($porDocumento)->toHaveKey($bueno->id)->not->toHaveKey($prueba->id);
+});
+
+/** DOMICILIO: el servicio de «Agregar domicilio» (sin control de stock). */
+function vdDomicilio(): Producto
+{
+    $p = Producto::create(['referencia' => VentasDirectas::REF_DOMICILIO, 'nombre' => 'DOMICILIO', 'activo' => true, 'desglose_stock' => false]);
+    $p->forceFill(['stock_control' => false])->save();
+
+    return $p->refresh();
+}
+
+it('el domicilio (audio del 11-dic) va en la factura y no toca el inventario; el concepto es opcional', function () {
+    $dom = vdDomicilio();
+    $v = VentasDirectas::aceptar(vdCotizacion([
+        ['producto_id' => $this->producto->id, 'cantidad' => 2, 'precio_unit' => 20000],
+        ['producto_id' => $dom->id, 'descripcion' => 'Domicilio Cra 27', 'cantidad' => 1, 'precio_unit' => 8000],
+        ['producto_id' => $dom->id, 'descripcion' => '', 'cantidad' => 1, 'precio_unit' => 3000],
+    ]));
+    expect((float) $v->total)->toBe(51000.0);
+
+    $v = VentasDirectas::facturar($v, $this->user);
+    $f = FacturaVenta::with('items')->findOrFail($v->factura_venta_id);
+
+    expect((float) $f->total)->toBe(51000.0)
+        // Con concepto sale el concepto; sin concepto, el nombre del servicio.
+        ->and($f->items->pluck('descripcion')->all())->toContain('Domicilio Cra 27', 'DOMICILIO')
+        // Sólo el producto sale del inventario; el domicilio no tiene kardex.
+        ->and(vdSaldo($this->producto->id))->toBe(8)
+        ->and(InventarioMovimiento::where('producto_id', $dom->id)->exists())->toBeFalse();
+
+    // El costo de ventas es sólo el del producto (2 × 8.000).
+    $costo = MovimientoContable::where('origen_type', VentaDirecta::class)->where('origen_id', $v->id)->get();
+    expect((float) $costo->sum('debe'))->toBe(16000.0);
+
+    // Anular: la nota crédito es por todo y sólo vuelve el producto.
+    $nc = VentasDirectas::anularFactura($v, 'El cliente no recibió el pedido', $this->user);
+    expect((float) $nc->valor)->toBe(51000.0)
+        ->and(vdSaldo($this->producto->id))->toBe(10)
+        ->and(InventarioMovimiento::where('producto_id', $dom->id)->exists())->toBeFalse();
+});
+
+it('una venta de sólo domicilio se factura aunque no haya nada en bodega', function () {
+    $dom = vdDomicilio();
+    $v = VentasDirectas::aceptar(vdCotizacion([['producto_id' => $dom->id, 'cantidad' => 2, 'precio_unit' => 15000]]));
+    $v = VentasDirectas::facturar($v, $this->user);
+
+    expect($v->estado)->toBe(VentaDirecta::FACTURADA)
+        ->and((float) FacturaVenta::findOrFail($v->factura_venta_id)->total)->toBe(30000.0)
+        ->and(InventarioMovimiento::where('referencia_tipo', VentasDirectas::REFERENCIA)->where('referencia_id', $v->id)->exists())->toBeFalse();
+});
+
+it('el domicilio necesita su valor', function () {
+    $dom = vdDomicilio();
+
+    expect(fn () => vdCotizacion([['producto_id' => $dom->id, 'descripcion' => 'Domicilio Cra 27', 'cantidad' => 1, 'precio_unit' => 0]]))
+        ->toThrow(PasoNoPermitido::class, 'Escriba el valor de «Domicilio Cra 27»')
+        ->and(fn () => vdCotizacion([['producto_id' => $dom->id, 'cantidad' => 1, 'precio_unit' => 0]]))
+        ->toThrow(PasoNoPermitido::class, 'Escriba el valor de «DOMICILIO»');
+});
+
+it('el botón «Agregar domicilio» depende de que exista DOMICILIO activo, y sólo los servicios se saltan el inventario', function () {
+    expect(VentasDirectas::domicilio())->toBeNull();
+
+    $dom = vdDomicilio();
+    expect(VentasDirectas::domicilio()?->id)->toBe($dom->id)
+        ->and(VentasDirectas::sinInventario($dom))->toBeTrue()
+        ->and(VentasDirectas::sinInventario($this->producto->refresh()))->toBeFalse();
+
+    $dom->update(['activo' => false]);
+    expect(VentasDirectas::domicilio())->toBeNull();
 });

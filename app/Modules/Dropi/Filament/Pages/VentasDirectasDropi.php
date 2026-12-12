@@ -20,6 +20,7 @@ use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
+use Filament\Schemas\Components\Actions;
 use Filament\Schemas\Components\Grid;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\Utilities\Set;
@@ -139,10 +140,26 @@ class VentasDirectasDropi extends PaginaTablaDropi
                                 $set('precio_unit', (float) $v->precio_dropi);
                             }
                         }),
+                    // Un servicio (domicilio): si se escribe algo aquí, es lo que sale en la factura.
+                    TextInput::make('descripcion')->label('Concepto (opcional)')->placeholder('Ej.: Domicilio Cra 27')->maxLength(255)->columnSpan(3)
+                        ->visible(fn (Get $get) => VentasDirectas::sinInventario(Producto::find($get('producto_id')))),
                     TextInput::make('cantidad')->numeric()->required()->minValue(1)->default(1)->columnSpan(1),
                     TextInput::make('precio_unit')->label('Precio (con IVA)')->numeric()->required()->minValue(1)->prefix('$')->columnSpan(2),
                     TextInput::make('descuento_pct')->label('Desc. %')->numeric()->minValue(0)->maxValue(100)->default(0)->columnSpan(1),
                 ]),
+            // Audio del 11-dic-2026: el domicilio que cobran tiene que ir en la
+            // factura para que cuadre con la consignación.
+            Actions::make([
+                Action::make('agregarDomicilio')->label('Agregar domicilio')->icon('heroicon-o-truck')->color('gray')->link()
+                    ->action(function (Get $get, Set $set) {
+                        $items = array_filter((array) $get('items'), fn ($i) => ! empty($i['producto_id']));
+                        $items[(string) \Illuminate\Support\Str::uuid()] = [
+                            'producto_id' => VentasDirectas::domicilio()?->id,
+                            'variante_id' => null, 'descripcion' => '', 'cantidad' => 1, 'precio_unit' => null, 'descuento_pct' => 0,
+                        ];
+                        $set('items', $items);
+                    }),
+            ])->visible(fn () => VentasDirectas::domicilio() !== null),
             Grid::make(3)->schema([
                 Select::make('destino_fiscal')->label('¿Va a SIIGO?')->required()->live()
                     ->options(collect(DestinoFiscal::cases())->mapWithKeys(fn ($d) => [$d->value => $d->label()])->all())
@@ -223,7 +240,7 @@ class VentasDirectasDropi extends PaginaTablaDropi
                         'valida_hasta' => $record->valida_hasta?->toDateString(), 'observaciones' => $record->observaciones,
                         'destino_fiscal' => $record->destino_fiscal?->value, 'motivo_destino' => $record->motivo_destino,
                         'items' => $record->items->map(fn ($it) => [
-                            'producto_id' => $it->producto_id, 'variante_id' => $it->variante_id, 'cantidad' => (float) $it->cantidad,
+                            'producto_id' => $it->producto_id, 'variante_id' => $it->variante_id, 'descripcion' => $it->descripcion, 'cantidad' => (float) $it->cantidad,
                             'precio_unit' => (float) $it->precio_unit, 'descuento_pct' => (float) $it->descuento_pct,
                         ])->all(),
                     ])

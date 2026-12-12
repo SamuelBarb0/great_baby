@@ -38,6 +38,13 @@ use Illuminate\Support\Facades\DB;
  *                cuentas de Dropi. O sale todo o no sale nada: ni factura sin
  *                salida ni salida sin factura.
  *   anular()   — una cotización o un pedido que no se va a facturar.
+ *
+ * Domicilio y otros servicios (audio del 11-dic-2026: «a veces cobran el
+ * domicilio» y la factura tiene que dar lo mismo que la consignación). Un
+ * producto SIN control de stock (servicio) se factura como cualquier línea pero
+ * no pide inventario ni sale del kardex ni carga costo de ventas. «Agregar
+ * domicilio» agrega el servicio DOMICILIO; el concepto («Domicilio Cra 27») es
+ * opcional y, si se escribe, es el que sale en la factura.
  *   anularFactura() — una venta ya facturada: nota crédito, la mercancía de
  *                vuelta al inventario y el reverso del costo de ventas.
  *
@@ -46,6 +53,20 @@ use Illuminate\Support\Facades\DB;
 final class VentasDirectas
 {
     public const REFERENCIA = 'dropi_venta_directa';
+
+    /** El servicio de «Agregar domicilio» (Samuel, 11-dic-2026: «Solo DOMICILIO»). */
+    public const REF_DOMICILIO = 'DOMICILIO';
+
+    public static function domicilio(): ?Producto
+    {
+        return Producto::where('referencia', self::REF_DOMICILIO)->where('activo', true)->first();
+    }
+
+    /** Un servicio (domicilio, empaque…): se factura sin tocar el inventario. */
+    public static function sinInventario(?Producto $p): bool
+    {
+        return $p !== null && $p->stock_control === false;
+    }
 
     /**
      * @param  array{contacto_id:int, fecha?:?string, valida_hasta?:?string, observaciones?:?string,
@@ -73,7 +94,9 @@ final class VentasDirectas
                 throw new PasoNoPermitido("La variante escogida no es de {$p->referencia}.");
             }
             if ((float) ($i['precio_unit'] ?? 0) <= 0) {
-                throw new PasoNoPermitido("{$p->referencia} no tiene precio.");
+                throw new PasoNoPermitido(self::sinInventario($p)
+                    ? 'Escriba el valor de «'.(trim((string) ($i['descripcion'] ?? '')) ?: $p->nombre).'».'
+                    : "{$p->referencia} no tiene precio.");
             }
         }
         $destino = DestinoFiscal::tryFrom((string) ($datos['destino_fiscal'] ?? '')) ?? DestinoFiscal::porDefecto();
@@ -408,14 +431,18 @@ final class VentasDirectas
             $venta->load('items.producto.impuesto', 'items.variante');
 
             // ---- De dónde sale cada sujeto y si alcanza ----
+            // Los servicios (domicilio) no salen de ninguna bodega.
             $porSujeto = [];
             foreach ($venta->items as $it) {
+                if (self::sinInventario($it->producto)) {
+                    continue;
+                }
                 $clave = CostoPromedio::clave($it->variante_id, $it->variante_id ? null : $it->producto_id);
                 $porSujeto[$clave] ??= ['variante_id' => $it->variante_id, 'producto_id' => $it->variante_id ? null : $it->producto_id, 'cantidad' => 0, 'item' => $it];
                 $porSujeto[$clave]['cantidad'] += (int) ceil((float) $it->cantidad);
             }
             $sujetos = array_map(fn ($s) => ['variante_id' => $s['variante_id'], 'producto_id' => $s['producto_id']], array_values($porSujeto));
-            $bodegas = BodegaDeSalida::resolver($sujetos, null, [CategoriaUbicacion::Venta->value]);
+            $bodegas = $sujetos ? BodegaDeSalida::resolver($sujetos, null, [CategoriaUbicacion::Venta->value]) : [];
 
             $faltan = [];
             foreach ($porSujeto as $clave => $s) {
