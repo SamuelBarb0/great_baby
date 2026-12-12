@@ -180,6 +180,47 @@ it('la recepción trae escogido el rack donde ya está el producto, se puede cam
         ->and($oc->fresh()->estado)->toBe(EstadoOrdenCompra::Recibida);
 });
 
+it('los racks salen en orden de número y uno nuevo se crea desde la recepción, sin duplicarse, para cualquier producto', function () {
+    $ComprasDropi = App\Modules\Dropi\Filament\Support\ComprasDropi::class;
+    foreach (['R10-S1-N1-D', 'R2-S4-N1-D', 'Z-LOCAL', 'R1-S1-N1-D', 'R6.5-S1-N1', 'R6-S1-N1-D'] as $c) {
+        InventarioUbicacion::create(['codigo' => $c, 'nombre' => $c, 'categoria' => CategoriaUbicacion::Venta, 'activa' => true, 'bodega_id' => $this->bodega->id]);
+    }
+
+    // 1) Orden de número: el R2 ya no queda después del R10.
+    expect(array_values($ComprasDropi::racksDe($this->bodega->id)))
+        ->toBe(['R1-S1-N1-D', 'R2-S4-N1-D', 'R6-S1-N1-D', 'R6.5-S1-N1', 'R10-S1-N1-D', 'Z-LOCAL']);
+
+    // 2) Un rack nuevo queda en la bodega, con nombre armado, vendible y con quién lo creó.
+    $nuevo = $ComprasDropi::crearRack($this->bodega->id, ' r16-s1-n2-i ', $this->aracely, 'OC-2026-000099');
+    expect($nuevo->codigo)->toBe('R16-S1-N2-I')
+        ->and($nuevo->nombre)->toBe('Rack 16 · Sección 1 · Nivel 2 · Izquierda')
+        ->and($nuevo->bodega_id)->toBe($this->bodega->id)
+        ->and($nuevo->disponible_para_venta)->toBeTrue()
+        ->and($nuevo->notas)->toContain('OC-2026-000099')->toContain($this->aracely->name)
+        ->and($ComprasDropi::racksDe($this->bodega->id))->toHaveKey($nuevo->id);
+
+    // 3) Otro código sin la forma de siempre se guarda con el código como nombre.
+    expect($ComprasDropi::crearRack($this->bodega->id, 'Z-MESA', $this->aracely)->nombre)->toBe('Z-MESA');
+
+    // 4) Escribirlo otra vez no lo duplica, y uno desactivado se vuelve a activar.
+    $nuevo->forceFill(['activa' => false])->save();
+    expect($ComprasDropi::crearRack($this->bodega->id, 'R16-S1-N2-I', $this->aracely)->id)->toBe($nuevo->id)
+        ->and($nuevo->fresh()->activa)->toBeTrue()
+        ->and(InventarioUbicacion::where('codigo', 'R16-S1-N2-I')->count())->toBe(1);
+
+    // 5) El código de otra ubicación o vacío no se acepta.
+    expect(fn () => $ComprasDropi::crearRack($this->bodega->id, $this->bodega->codigo, $this->aracely))->toThrow(DomainException::class, 'ya es de otra ubicación')
+        ->and(fn () => $ComprasDropi::crearRack($this->bodega->id, '   ', $this->aracely))->toThrow(DomainException::class, 'Escriba el código');
+
+    // 6) La mercancía entra al rack nuevo al recibir.
+    $oc = ocDropiPorPantalla(5, 18000);
+    Livewire::test(VerOrdenCompraDropi::class, ['orden' => $oc->id])->callAction('aprobar');
+    Livewire::test(RegistrarRecepcionDropi::class, ['orden' => $oc->id])
+        ->fillForm(['items' => [['orden_item_id' => $oc->items->first()->id, 'cantidad_recibida' => 5, 'clasificacion' => 'apto', 'ubicacion_id' => $nuevo->id]]])
+        ->call('confirmar')->assertHasNoFormErrors();
+    expect((int) InventarioMovimiento::where('ubicacion_id', $nuevo->id)->sum('cantidad'))->toBe(5);
+});
+
 it('la recepción dice la variante de cada línea (tres «CARRO GOKART» no decían qué color era cada una)', function () {
     // Un producto por variante (el del beforeEach es agregado: no admite variantes).
     $carro = Producto::sinKardexAutomatico(fn () => Producto::create([

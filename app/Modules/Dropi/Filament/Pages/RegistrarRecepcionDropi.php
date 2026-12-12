@@ -6,6 +6,7 @@ use App\Modules\Compras\Actions\RegistrarRecepcion;
 use App\Modules\Compras\Enums\EstadoOrdenCompra;
 use App\Modules\Compras\Models\OrdenCompra;
 use App\Modules\Dropi\Filament\Support\ComprasDropi;
+use Filament\Actions\Action;
 use Filament\Forms\Components\Hidden;
 use Filament\Forms\Components\Repeater;
 use Filament\Forms\Components\Select;
@@ -120,6 +121,30 @@ class RegistrarRecepcionDropi extends Page implements HasForms
                             ->options(fn () => ($b = (int) $this->getOrden()->bodega_id) ? ComprasDropi::racksDe($b) : [])
                             ->searchable()->placeholder('Bodega en general')
                             ->helperText(fn (Get $get) => $get('rack_hoy'))
+                            // 11-dic-2026: el rack que no está en la lista se crea aquí,
+                            //   queda en la bodega de la orden y sirve para cualquier producto.
+                            ->createOptionForm([
+                                TextInput::make('codigo')->label('Código del rack')
+                                    ->placeholder('R16-S1-N1-D')->required()->maxLength(40)
+                                    ->helperText('Queda guardado en la bodega de la orden y sale en la lista para todos los productos.')
+                                    ->rule(fn () => function (string $attribute, $value, \Closure $fail) {
+                                        $codigo = ComprasDropi::codigoRack((string) $value);
+                                        $otra = \App\Modules\Dropi\Models\InventarioUbicacion::query()
+                                            ->where('codigo', $codigo)
+                                            ->where(fn ($q) => $q->whereNull('bodega_id')
+                                                ->orWhere('bodega_id', '!=', (int) $this->getOrden()->bodega_id))
+                                            ->value('nombre');
+                                        if ($otra !== null) {
+                                            $fail("El código {$codigo} ya es de otra ubicación ({$otra}).");
+                                        }
+                                    }),
+                            ])
+                            ->createOptionModalHeading('Rack nuevo')
+                            ->createOptionAction(fn (Action $action) => $action->modalSubmitActionLabel('Crear rack')->modalCancelActionLabel('Cancelar')
+                                ->visible(fn () => (int) $this->getOrden()->bodega_id > 0))
+                            ->createOptionUsing(fn (array $data) => ComprasDropi::crearRack(
+                                (int) $this->getOrden()->bodega_id, (string) $data['codigo'], auth()->user(), $this->getOrden()->numero,
+                            )->id)
                             // Lo que no llega apto va a la zona no vendible, no a un rack.
                             ->visible(fn (Get $get) => $get('clasificacion') === 'apto')
                             ->columnSpan(2),

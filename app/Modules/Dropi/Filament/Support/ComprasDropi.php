@@ -91,13 +91,106 @@ final class ComprasDropi
      * Los racks (posiciones) de una bodega, para «Rack» en la recepción
      * (11-dic-2026: «la ubicación de los racks cuando reciben»).
      *
+     * Van en orden de número (R1, R2 … R10), no de texto: ordenados como texto
+     * el R10 quedaba entre el R1 y el R2, y en la bodega buscaban el rack 2 y
+     * la lista «saltaba al rack 10» (video de bodega, 11-dic-2026).
+     *
      * @return array<int, string> id => código
      */
     public static function racksDe(int $bodegaId): array
     {
-        return InventarioUbicacion::query()
+        $racks = InventarioUbicacion::query()
             ->where('bodega_id', $bodegaId)->where('activa', true)
-            ->orderBy('codigo')->pluck('codigo', 'id')->all();
+            ->pluck('codigo', 'id')->all();
+        uasort($racks, 'strnatcasecmp');
+
+        return $racks;
+    }
+
+    /**
+     * El código de un rack nuevo como se guarda: sin espacios y en mayúsculas,
+     * como los del levantamiento (R2-S4-N1-D).
+     */
+    public static function codigoRack(string $codigo): string
+    {
+        return mb_strtoupper(preg_replace('/\s+/', '', $codigo));
+    }
+
+    /**
+     * Crea un rack dentro de una bodega desde la recepción (11-dic-2026: «que
+     * el rack que escriban ahí se guarde en la base de datos por si otros
+     * productos lo necesitan»). Si ese código ya es un rack de esa bodega, lo
+     * devuelve en vez de duplicarlo. Toma la categoría de la bodega, así que
+     * queda vendible como los demás racks.
+     *
+     * @throws \DomainException si el código está vacío, si la bodega no es una
+     *                          bodega activa o si el código ya es de otra ubicación
+     */
+    public static function crearRack(int $bodegaId, string $codigo, User $quien, ?string $origen = null): InventarioUbicacion
+    {
+        $codigo = self::codigoRack($codigo);
+        if ($codigo === '') {
+            throw new \DomainException('Escriba el código del rack.');
+        }
+        if (mb_strlen($codigo) > 40) {
+            throw new \DomainException('El código del rack tiene máximo 40 caracteres.');
+        }
+        $bodega = InventarioUbicacion::query()->whereKey($bodegaId)
+            ->whereNull('bodega_id')->where('activa', true)->first();
+        if (! $bodega) {
+            throw new \DomainException('La orden no tiene una bodega activa donde crear el rack.');
+        }
+
+        return \Illuminate\Support\Facades\DB::transaction(function () use ($bodega, $codigo, $quien, $origen) {
+            $existente = InventarioUbicacion::query()->where('codigo', $codigo)->lockForUpdate()->first();
+            if ($existente) {
+                if ((int) $existente->bodega_id !== (int) $bodega->id) {
+                    throw new \DomainException("El código {$codigo} ya es de otra ubicación ({$existente->nombre}).");
+                }
+                if (! $existente->activa) {
+                    $existente->forceFill(['activa' => true])->save();
+                }
+
+                return $existente;
+            }
+
+            $partes = self::partesRack($codigo);
+
+            return InventarioUbicacion::create([
+                'bodega_id' => $bodega->id,
+                'codigo' => $codigo,
+                'nombre' => $partes['nombre'] ?? $codigo,
+                'pasillo' => $partes['pasillo'] ?? null,
+                'estante' => $partes['estante'] ?? null,
+                'nivel' => $partes['nivel'] ?? null,
+                'categoria' => $bodega->categoria,
+                'activa' => true,
+                'notas' => trim('Creado en la recepción'.($origen ? " de {$origen}" : '')
+                    ." por {$quien->name}, ".now()->format('d-m-Y H:i').'.'),
+            ]);
+        });
+    }
+
+    /**
+     * Pasillo, estante, nivel y nombre de un código con la forma del
+     * levantamiento: R2-S4-N1-D → «Rack 2 · Sección 4 · Nivel 1 · Derecha».
+     * Vacío si el código tiene otra forma (Z-PARQUEADERO).
+     *
+     * @return array{pasillo?: string, estante?: string, nivel?: string, nombre?: string}
+     */
+    private static function partesRack(string $codigo): array
+    {
+        if (! preg_match('/^R(\d+(?:\.\d+)?)-S(\d+)-N(\d+)(?:-([DI]))?$/', $codigo, $m)) {
+            return [];
+        }
+        $lado = ['D' => 'Derecha', 'I' => 'Izquierda'][$m[4] ?? ''] ?? null;
+
+        return [
+            'pasillo' => $m[1],
+            'estante' => $m[2],
+            'nivel' => $m[3].(isset($m[4]) && $m[4] !== '' ? '-'.$m[4] : ''),
+            'nombre' => "Rack {$m[1]} · Sección {$m[2]} · Nivel {$m[3]}".($lado ? " · {$lado}" : ''),
+        ];
     }
 
     /**
