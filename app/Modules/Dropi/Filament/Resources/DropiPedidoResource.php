@@ -240,7 +240,7 @@ class DropiPedidoResource extends Resource
             //   arriba revueltos con los nuevos (prod, 25-nov-2026).
             ->defaultSort(fn (Builder $query) => self::porFecha($query, 'desc'))
             // Aracely revisa cientos de pedidos de una vez (reunión del 24-nov-2026).
-            ->paginated([10, 25, 50, 100, 250, 500])
+            ->paginated([10, 25, 50, 100, 250, 500, 600])
             // Tabla en vivo, cada 5 s sin recargar la página (conserva filtros,
             //   búsqueda y paginación): sólo lee la base del ERP, no a Dropi, y lo
             //   que el ERP cambia en Dropi se ve de una vez (25-nov-2026). Livewire

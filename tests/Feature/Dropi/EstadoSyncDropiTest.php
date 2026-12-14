@@ -96,3 +96,17 @@ it('«Actualizar ahora» corre el sync, avisa y deja el botón al día', functio
         ->assertNotified('Pedidos al día')
         ->assertSee('Sincronizado hace');
 });
+
+it('la tabla de pedidos deja ver 600 por página (el tope era 500)', function () {
+    entrarAlPanel();
+    foreach (range(1, 610) as $n) {
+        \App\Modules\Dropi\Models\DropiPedido::create([
+            'guia' => "G{$n}", 'dropi_orden_id' => (string) (900000 + $n), 'transportadora' => 'INTERRAPIDISIMO',
+            'cliente_nombre' => "Cliente {$n}", 'monto_esperado_proveedor' => 1000, 'dropi_creado_at' => now()->subMinutes($n),
+        ]);
+    }
+
+    $tabla = Livewire::test(ListDropiPedidos::class)->set('activeTab', 'todos')->set('tableRecordsPerPage', 600);
+    expect($tabla->instance()->getTable()->getPaginationPageOptions())->toContain(600)
+        ->and($tabla->instance()->getTableRecords())->toHaveCount(600);
+});
