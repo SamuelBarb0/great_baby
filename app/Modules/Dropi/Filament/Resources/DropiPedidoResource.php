@@ -240,14 +240,19 @@ class DropiPedidoResource extends Resource
             //   arriba revueltos con los nuevos (prod, 25-nov-2026).
             ->defaultSort(fn (Builder $query) => self::porFecha($query, 'desc'))
             // Aracely revisa cientos de pedidos de una vez (reunión del 24-nov-2026).
-            ->paginated([10, 25, 50, 100, 250, 500, 600])
+            ->paginated([10, 25, 50, 100, 250, 500, 1000])
             // Tabla en vivo, cada 5 s sin recargar la página (conserva filtros,
             //   búsqueda y paginación): sólo lee la base del ERP, no a Dropi, y lo
             //   que el ERP cambia en Dropi se ve de una vez (25-nov-2026). Livewire
             //   pausa el sondeo si la pestaña no se ve.
             //   Con más de 100 filas, cada 30 s: 500 filas pesan ~15 MB y tardan
             //   varios segundos en pintarse, y cada 5 s se apilaban (25-nov-2026).
-            ->poll(fn ($livewire) => (int) $livewire->getTableRecordsPerPage() > 100 ? '30s' : '5s')
+            //   Con más de 500 (la opción de 1000, 14-dic-2026), cada 60 s.
+            ->poll(fn ($livewire) => match (true) {
+                (int) $livewire->getTableRecordsPerPage() > 500 => '60s',
+                (int) $livewire->getTableRecordsPerPage() > 100 => '30s',
+                default => '5s',
+            })
             ->modifyQueryUsing(fn (Builder $query) => $query->with('huella'))
             ->filters([
                 // Los filtros con que Aracely arma el corte en Dropi (reunión del 24-nov-2026).
