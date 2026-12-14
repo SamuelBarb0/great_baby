@@ -16,6 +16,7 @@ use Filament\Actions\Action;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
 use Illuminate\Support\HtmlString;
+use Livewire\Attributes\Url;
 
 /**
  * «Mis productos en Dropi»: el catálogo propio tal como está en Dropi (precios,
@@ -42,6 +43,7 @@ class MisProductosDropi extends Page
 
     protected string $view = 'dropi.pages.mis-productos-dropi';
 
+    #[Url]
     public string $buscar = '';
 
     /** todos | con_stock | sin_stock | ocultos | consignacion | variables | sin_vincular */

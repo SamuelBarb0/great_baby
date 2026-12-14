@@ -197,6 +197,12 @@ class NuevaOrdenCompraDropi extends Page implements HasForms
         return $productoId && ProductoVariante::where('producto_id', $productoId)->exists();
     }
 
+    /** ¿Su inventario va por color? Entonces sin color no se puede comprar. */
+    private static function llevaColor(mixed $productoId): bool
+    {
+        return self::tieneVariantes($productoId) && (bool) Producto::whereKey($productoId)->value('desglose_stock');
+    }
+
     public function form(Schema $schema): Schema
     {
         return $schema->components([
@@ -302,9 +308,18 @@ class NuevaOrdenCompraDropi extends Page implements HasForms
                                     ->mapWithKeys(fn (ProductoVariante $v) => [$v->id => self::nombreVariante($v)])->all()
                                 : [])
                             ->visible(fn (Get $get) => self::tieneVariantes($get('producto_id')))
-                            // Del Excel, un producto con variantes no entra sin la suya.
-                            ->required(fn (Get $get) => $this->desdeExcel() && blank($get('color_nuevo')))
-                            ->validationMessages(['required' => 'Escoja cuál variante llega.'])
+                            // Del Excel, un producto con variantes no entra sin la suya; a mano, tampoco el
+                            //   que lleva el inventario por color (14-dic-2026: lo comprado sin color quedaba
+                            //   en el ERP sin poderse vender, y había que repartirlo después).
+                            ->required(fn (Get $get) => $this->desdeExcel() ? blank($get('color_nuevo')) : self::llevaColor($get('producto_id')))
+                            ->validationMessages(['required' => 'Escoja cuál variante llega. Si llegan varias, ponga una línea por cada una.'])
+                            // El color que todavía no existe se crea aquí mismo, sin salir de la orden.
+                            ->createOptionForm(fn (Get $get) => self::llevaColor($get('producto_id'))
+                                ? [TextInput::make('color')->label('Color que llega')->required()->maxLength(60)]
+                                : null)
+                            ->createOptionModalHeading('Agregar un color al producto')
+                            ->createOptionUsing(fn (array $data, Get $get) => ImportadorOrdenesCompraDropi::varianteDelColor(
+                                Producto::findOrFail($get('producto_id')), trim($data['color']))?->id)
                             ->live()
                             ->afterStateUpdated(fn ($state, Set $set) => $state ? $set('aviso', null) : null)
                             ->columnSpan(2),

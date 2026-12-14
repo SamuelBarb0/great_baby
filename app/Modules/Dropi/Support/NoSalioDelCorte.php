@@ -118,6 +118,26 @@ class NoSalioDelCorte
     }
 
     /**
+     * El mismo motivo, para un solo pedido y con o sin corte («¿Por qué no
+     * sale?», 14-dic-2026): las dos pantallas dicen lo mismo del mismo pedido.
+     *
+     * @return array{motivo: string, tono: string, accion: ?string, dropi_dice: ?string}
+     */
+    public function delPedido(DropiPedido $p): array
+    {
+        $p->loadMissing(['items', 'huella']);
+        $rechazo = $p->tieneGuiaReal() ? null : ($this->rechazosDeDropi(array_filter([$p->corte_id]), [$p->id])[$p->id] ?? null);
+        [$motivo, $tono, $accion] = $this->motivo(
+            $p,
+            RecoleccionDelCorte::empacandoAhora(),
+            \App\Modules\Dropi\Actions\AnularGuiaEnErp::anulados([$p->id])[$p->id] ?? null,
+            $rechazo,
+        );
+
+        return ['motivo' => $motivo, 'tono' => $tono, 'accion' => $accion, 'dropi_dice' => $rechazo];
+    }
+
+    /**
      * El producto de una línea para filtrar: la variante del ERP (el color), el
      * producto agregado o, sin vínculo, el SKU de Dropi.
      */

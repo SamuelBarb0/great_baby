@@ -250,6 +250,80 @@ class CatalogoDropi
     }
 
     /**
+     * Alguien pidió la ficha de un producto viejo que está en cero: desde ya
+     * cuenta como los recién creados, que son los que llegan a «Crear en el ERP»
+     * (14-dic-2026, «¿Por qué no sale?»). False si Dropi no lo mostró en la última
+     * lectura completa: está archivado o ya no existe.
+     */
+    public function pedirFicha(int $dropiId): bool
+    {
+        $datos = $this->leerIndice();
+        $e = $datos['productos'][$dropiId] ?? null;
+        if (! is_array($e['ficha']['llaves'] ?? null) || ! self::siguePublicado($e, $datos['completo_at'] ?? null)) {
+            return false;
+        }
+        if (empty($e['nuevo'])) {
+            $datos['productos'][$dropiId]['nuevo'] = true;
+            Storage::disk('local')->put(self::INDICE, json_encode($datos, JSON_UNESCAPED_UNICODE));
+        }
+
+        return true;
+    }
+
+    /** ¿Dropi lo mostró en la última lectura completa o después? Lo archivado deja de salir. */
+    public static function siguePublicado(array $entrada, ?string $completoAt): bool
+    {
+        return ! $completoAt || (isset($entrada['visto_at'])
+            && \Illuminate\Support\Carbon::parse($entrada['visto_at'])->gte(\Illuminate\Support\Carbon::parse($completoAt)));
+    }
+
+    /**
+     * Lo que Dropi tiene con ese texto en el nombre, la referencia o el id, esté
+     * o no en cero. Si la referencia o el id son exactos, sólo esos.
+     *
+     * @return list<array{id: int, nombre: string, sku: ?string, llaves: list<string>, en_cero: bool, stock: array<string, int>, privado: bool, publicado: bool, variaciones: array<string, ?string>}>
+     */
+    public function buscar(string $texto): array
+    {
+        $t = mb_strtolower(trim($texto));
+        if (mb_strlen($t) < 2) {
+            return [];
+        }
+        $datos = $this->leerIndice();
+        $foto = collect($this->foto()['productos'] ?? [])->keyBy('id');
+        $todos = collect($datos['productos'] ?? [])->map(fn ($e) => [
+            'id' => (int) $e['id'], 'nombre' => (string) $e['nombre'], 'sku' => $e['sku'] ?? null,
+            'llaves' => $e['ficha']['llaves'] ?? array_map(fn ($ll) => ['llave' => $ll], $e['llaves'] ?? []),
+            'privado' => (bool) ($e['ficha']['privado'] ?? false),
+            'publicado' => self::siguePublicado($e, $datos['completo_at'] ?? null),
+            'en_foto' => false,
+        ])->keyBy('id')->replace($foto->map(fn ($p) => [
+            'id' => (int) $p['id'], 'nombre' => (string) $p['nombre'], 'sku' => $p['sku'] ?? null,
+            'llaves' => $p['llaves'], 'privado' => (bool) ($p['privado'] ?? false), 'publicado' => true, 'en_foto' => true,
+        ]));
+
+        $exactos = $todos->filter(fn ($p) => mb_strtolower(trim((string) $p['sku'])) === $t || (string) $p['id'] === $t);
+        $coinciden = $exactos->isNotEmpty() ? $exactos
+            : (mb_strlen($t) < 3 ? collect() : $todos->filter(fn ($p) => str_contains(mb_strtolower($p['nombre'] . ' ' . $p['sku']), $t)));
+
+        return $coinciden->map(function (array $p) {
+            $stock = [];
+            $variaciones = [];
+            foreach ($p['llaves'] as $ll) {
+                // Fuera de la foto es porque nuestra bodega lo tiene en cero.
+                $stock[$ll['llave']] = $p['en_foto'] ? (int) ($ll['stock'] ?? 0) : 0;
+                $variaciones[$ll['llave']] = $ll['variacion'] ?? null;
+            }
+
+            return [
+                'id' => $p['id'], 'nombre' => $p['nombre'], 'sku' => $p['sku'], 'llaves' => array_keys($stock),
+                'en_cero' => array_sum($stock) <= 0, 'stock' => $stock, 'privado' => $p['privado'],
+                'publicado' => $p['publicado'], 'variaciones' => $variaciones,
+            ];
+        })->values()->all();
+    }
+
+    /**
      * Lo del índice que no salió en la foto, con stock 0 en cada llave: la foto
      * va filtrada por nuestra bodega y Dropi así deja fuera lo que está en cero.
      *
