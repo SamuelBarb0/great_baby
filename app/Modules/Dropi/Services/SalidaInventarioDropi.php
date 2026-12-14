@@ -244,6 +244,89 @@ class SalidaInventarioDropi
     }
 
     /**
+     * Descuenta lo que le faltó a un pedido que salió con unidades de menos
+     * (14-dic-2026: un renglón repetido de Dropi quedaba en uno). Sale de la misma
+     * bodega y al mismo costo que lo que ya salió. Un pedido que no ha salido no
+     * se toca —lo descuenta su empaque— y correrlo dos veces no descuenta doble.
+     *
+     * Debe llamarse dentro de una transacción.
+     *
+     * @return int unidades descontadas
+     */
+    public function descontarFaltante(DropiPedido $pedido, ?int $userId, string $motivo): int
+    {
+        DropiPedido::whereKey($pedido->id)->lockForUpdate()->first(['id']);
+        if (self::unidadesFuera($pedido->id) <= 0) {
+            return 0;
+        }
+
+        $fuera = [];
+        foreach (self::netoPorSujeto($pedido->id) as $r) {
+            $clave = CostoPromedio::clave($r->variante_id, $r->producto_id);
+            $fuera[$clave] = ($fuera[$clave] ?? 0) + $r->unidades;
+        }
+        $costos = self::costosDeSalida($pedido->id);
+        $bodegas = self::bodegasDeSalida($pedido->id);
+
+        $pedido->load(['items.variante.producto', 'items.producto']);
+        $porSujeto = [];
+        foreach ($pedido->items as $item) {
+            if ((! $item->variante_id && ! $item->producto_id) || (int) $item->cantidad <= 0) continue;
+            $clave = CostoPromedio::clave($item->variante_id, $item->producto_id);
+            $porSujeto[$clave] ??= ['item' => $item, 'cantidad' => 0];
+            $porSujeto[$clave]['cantidad'] += $item->unidadesErp();
+        }
+
+        $unidades = 0;
+        $asiento = [];
+        foreach ($porSujeto as $clave => $s) {
+            $falta = $s['cantidad'] - ($fuera[$clave] ?? 0);
+            // Lo que nunca salió (sin existencias en su momento) no es un renglón repetido.
+            if ($falta <= 0 || ! isset($bodegas[$clave])) continue;
+
+            $item = $s['item'];
+            $sede = (int) (InventarioUbicacion::whereKey($bodegas[$clave])->value('bodega_id') ?: $bodegas[$clave]);
+            $saldo = $this->saldoBloqueado($item, $sede);
+            if ($saldo < $falta) {
+                throw new InvalidArgumentException(
+                    "No hay saldo para descontar lo que faltó: {$this->referencia($item)} necesita {$falta}, hay ".max($saldo, 0).'.'
+                );
+            }
+
+            foreach ($this->repartirEgreso($item, $sede, $falta) as $ubi => $cuanto) {
+                InventarioMovimiento::create([
+                    'variante_id' => $item->variante_id,
+                    'producto_id' => $item->producto_id,
+                    'ubicacion_id' => $ubi,
+                    'tipo' => 'egreso',
+                    'cantidad' => -$cuanto,
+                    'costo_unit' => $costos[$clave] ?? 0.0,
+                    'referencia_tipo' => self::EGRESO,
+                    'referencia_id' => $pedido->id,
+                    'user_id' => $userId,
+                    'notas' => "Lo que faltó descontar de la guía {$pedido->guia} ({$motivo})"
+                        .($item->variante_id === null ? ' · AGREGADO' : ''),
+                ]);
+            }
+            $unidades += $falta;
+
+            if (($costos[$clave] ?? 0) > 0) {
+                $asiento[] = [
+                    'producto' => $item->variante?->producto ?? $item->producto,
+                    'sku' => $item->sku_dropi,
+                    'valor' => round($costos[$clave] * $falta, 2),
+                ];
+            }
+        }
+
+        if ($unidades > 0) {
+            $this->asentar($pedido, $asiento, $userId, reverso: false, nota: ' · lo que faltó');
+        }
+
+        return $unidades;
+    }
+
+    /**
      * Devuelve al kardex lo que el pedido tiene fuera —a la misma bodega y con
      * el mismo costo con que salió— y reversa el costo causado. Para rework
      * (Empacado → Alistando) y para cancelaciones de un pedido ya empacado: la

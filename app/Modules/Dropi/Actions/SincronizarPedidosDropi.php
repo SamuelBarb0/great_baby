@@ -3,6 +3,7 @@
 namespace App\Modules\Dropi\Actions;
 
 use App\Modules\Dropi\Clients\DropiClientInterface;
+use App\Modules\Dropi\DTOs\ItemDropiDTO;
 use App\Modules\Dropi\DTOs\PedidoDropiDTO;
 use App\Modules\Dropi\Enums\EstadoCorte;
 use App\Modules\Dropi\Enums\EstadoPedidoDropi;
@@ -204,6 +205,7 @@ class SincronizarPedidosDropi
                 return 'rechazado';
             }
         }
+        $items = self::sumarRepetidos($dto->items);
 
         // M1 · cliente_nombre es NOT NULL en BD; si el payload trae null, usar
         // sentinel para no reventar el sync completo del lote.
@@ -245,7 +247,7 @@ class SincronizarPedidosDropi
         //   Fix: mapear `$dto->estadoDropi` (raw string) a EstadoPedidoDropi
         //   como fuente de verdad para existentes. Sólo cae a `porSku()` en
         //   creación cuando el DTO no trae estado interpretable.
-        $itemsPlano = array_map(fn ($it) => ['sku' => $it->skuDropi, 'cantidad' => $it->cantidad], $dto->items);
+        $itemsPlano = array_map(fn ($it) => ['sku' => $it->skuDropi, 'cantidad' => $it->cantidad], $items);
         $estadoDesdeDropi = self::mapearEstadoDropi($dto->estadoDropi);
         // Un «pendiente» de Dropi no hace retroceder lo que la bodega ya movió
         //   (alistando, empacado, pendiente_inventario…).
@@ -351,7 +353,7 @@ class SincronizarPedidosDropi
                 }
             }
 
-            $cambioItems = $this->sincronizarItems($existente, $dto);
+            $cambioItems = $this->sincronizarItems($existente, $items);
 
             // La guía se anuló en Dropi: el pedido sale de la estación (ver AnularGuiaEnErp).
             $cambioGuia = $guiaAnulada && AnularGuiaEnErp::aplicar($existente, 'sync');
@@ -366,7 +368,7 @@ class SincronizarPedidosDropi
         $pedido->estado = $estadoInicial;
         $pedido->save();
 
-        $this->sincronizarItems($pedido, $dto);
+        $this->sincronizarItems($pedido, $items);
 
         DropiEstadoBitacora::create([
             'pedido_id' => $pedido->id,
@@ -410,11 +412,47 @@ class SincronizarPedidosDropi
         };
     }
 
-    protected function sincronizarItems(DropiPedido $pedido, PedidoDropiDTO $dto): bool
+    /**
+     * Dropi manda a veces el mismo producto y color en dos renglones (14-dic-2026,
+     * guía 240068394739: dos volantes, 1 + 1). La línea del pedido se busca por su
+     * SKU, así que el segundo renglón pisaba al primero y salía una unidad de
+     * menos. Se suman; con precios distintos, queda el promedio.
+     *
+     * @param  ItemDropiDTO[]  $items
+     * @return list<ItemDropiDTO>
+     */
+    public static function sumarRepetidos(array $items): array
+    {
+        $porSku = [];
+        foreach ($items as $it) {
+            $previo = $porSku[$it->skuDropi] ?? null;
+            if (! $previo) {
+                $porSku[$it->skuDropi] = $it;
+
+                continue;
+            }
+            $cantidad = $previo->cantidad + $it->cantidad;
+            $porSku[$it->skuDropi] = new ItemDropiDTO(
+                skuDropi: $it->skuDropi,
+                cantidad: $cantidad,
+                precioProveedorUnit: round(
+                    ($previo->precioProveedorUnit * $previo->cantidad + $it->precioProveedorUnit * $it->cantidad) / $cantidad,
+                    2,
+                ),
+                productoNombre: $previo->productoNombre ?? $it->productoNombre,
+                variacion: $previo->variacion ?? $it->variacion,
+            );
+        }
+
+        return array_values($porSku);
+    }
+
+    /** @param  list<ItemDropiDTO>  $items  ya sin renglones repetidos */
+    protected function sincronizarItems(DropiPedido $pedido, array $items): bool
     {
         $cambio = false;
 
-        foreach ($dto->items as $item) {
+        foreach ($items as $item) {
             // Combos (5-dic-2026): la línea se guarda como la manda Dropi y se
             //   parte en sus piezas mientras el pedido no se aliste.
             $receta = DropiComboPieza::recetaDe($item->skuDropi);
