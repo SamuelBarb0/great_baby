@@ -288,3 +288,70 @@ it('«Vincular productos» trae el interruptor (en «Más»), el masivo y el bot
 
     expect($html)->toContain('Crear solos los nuevos: No')->toContain('Crear en el ERP');
 });
+
+// ── 14-dic-2026 · lo recién creado en Dropi nace en cero y la foto no lo trae (GB-019, BICI-001) ──
+
+/** Dropi como es: con `warehouse_id` sólo lo que tiene stock; sin él, todo. */
+function cpnDropiConFiltro(array $enCero): void
+{
+    Http::swap(new \Illuminate\Http\Client\Factory);
+    Http::fake(function (HttpRequest $r) use ($enCero) {
+        $test = test();
+        $test->peticiones = [...$test->peticiones, $r->data()];
+
+        return Http::response(['isSuccess' => true, 'count' => 0,
+            'objects' => isset($r->data()['warehouse_id']) ? $test->catalogoDropi : array_merge($enCero, $test->catalogoDropi)]);
+    });
+}
+
+function cpnEnCero(array $p): array
+{
+    $p['warehouse_product'] = [];
+    $p['variations'] = array_map(fn ($v) => ['warehouse_product_variation' => []] + $v, $p['variations']);
+
+    return $p;
+}
+
+it('crea solo el producto recién creado en Dropi aunque esté en cero, con sus colores', function () {
+    App\Support\Reglas::set('dropi.crear_productos_nuevos', '1');
+    $this->peticiones = [];
+    $viejo = cpnEnCero(cpnSimple(20, 'VIEJO-20', 'Viejo en cero'));
+    $bici = cpnEnCero(cpnVariable(90, 'GB-019', 'BICICLETA DE PEDALES', [[901, 'Rojo'], [902, 'Azul']]));
+    $combo = cpnEnCero(cpnSimple(91, 'AND-1 + 25-2', 'Asiento entrenador + panti'));
+
+    // El viejo ya estaba cuando se leyó el catálogo completo; los otros dos son de después.
+    cpnDropiConFiltro([$viejo]);
+    app(CatalogoDropi::class)->actualizarIndiceCompleto();
+    cpnDropiConFiltro([$combo, $bici, $viejo]);
+    $this->peticiones = [];
+
+    $r = app(CrearProductosNuevosDropi::class)->handle();
+
+    $ficha = Producto::where('referencia', 'GB-019')->firstOrFail();
+    expect($ficha->dropi_sku)->toBe('90')
+        ->and($ficha->variantes()->orderBy('dropi_variacion_id')->pluck('color_nombre')->all())->toBe(['Rojo', 'Azul'])
+        ->and(DropiVinculoProducto::whereIn('sku_dropi', ['DV-901', 'DV-902'])->count())->toBe(2)
+        ->and($ficha->stockEn())->toEqual(0)
+        // Lo viejo en cero no llena el catálogo, y el combo lo arma una persona.
+        ->and(Producto::whereIn('dropi_sku', ['20', '91'])->exists())->toBeFalse()
+        ->and(collect($r['creados'])->pluck('referencia')->all())->toContain('GB-019')
+        // Una sola página de más, sin el filtro de bodega.
+        ->and(collect($this->peticiones)->filter(fn ($p) => ! isset($p['warehouse_id'])))->toHaveCount(1);
+
+    // La siguiente corrida no lo repite, y el combo sí se puede crear a mano.
+    expect(collect(app(CrearProductosNuevosDropi::class)->handle()['creados']))->toBeEmpty()
+        ->and(app(CrearProductosNuevosDropi::class)->crearUno(91)['nombre'])->toBe('Asiento entrenador + panti');
+});
+
+it('si falla la lectura de lo más reciente, lo demás se crea igual', function () {
+    App\Support\Reglas::set('dropi.crear_productos_nuevos', '1');
+    Http::swap(new \Illuminate\Http\Client\Factory);
+    Http::fake(fn (HttpRequest $r) => isset($r->data()['warehouse_id'])
+        ? Http::response(['isSuccess' => true, 'objects' => $this->catalogoDropi, 'count' => 0])
+        : Http::response(['message' => 'Error interno'], 500));
+
+    $r = app(CrearProductosNuevosDropi::class)->handle();
+
+    expect(Producto::where('referencia', 'QUIETO-1')->exists())->toBeTrue()
+        ->and(implode(' ', $r['errores']))->toContain('No se pudo leer lo más reciente de Dropi');
+});

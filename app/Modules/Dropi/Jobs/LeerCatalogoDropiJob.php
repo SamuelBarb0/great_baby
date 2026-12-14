@@ -34,6 +34,12 @@ class LeerCatalogoDropiJob implements ShouldQueue, ShouldBeUnique
 
         try {
             $r = $catalogo->actualizar();
+            // Lo recién creado en Dropi, aunque esté en cero. Si falla, la lectura ya quedó.
+            try {
+                $catalogo->leerRecientes();
+            } catch (\Throwable $e) {
+                Log::warning('dropi.catalogo.recientes', ['msg' => $e->getMessage()]);
+            }
             Cache::put(self::ESTADO, ['estado' => 'listo', 'productos' => $r['productos']], 3600);
         } catch (\Throwable $e) {
             Log::warning('dropi.catalogo.fallo', ['msg' => $e->getMessage()]);

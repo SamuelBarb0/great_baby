@@ -163,6 +163,31 @@ class CatalogoDropi
     }
 
     /**
+     * Lo último creado en Dropi: UNA página sin filtro de bodega (salen primero
+     * los ids más nuevos), sumada al índice. La foto no trae lo que está en cero,
+     * y un producto recién creado nace así: GB-019 y BICI-001 no llegaban al ERP,
+     * y sin ficha no se les podía hacer la compra (14-dic-2026).
+     *
+     * @return int productos propios en la página
+     */
+    public function leerRecientes(): int
+    {
+        if (! $this->cliente instanceof DropiApiClient) {
+            throw new \RuntimeException('Leer Dropi necesita la API oficial: ponga DROPI_DRIVER=api y DROPI_API_KEY en el .env.');
+        }
+        $dueno = config('dropi.api.proveedor_id');
+
+        // Va justo después de la lectura por bodega: el mismo ritmo entre páginas.
+        Sleep::for(self::PAUSA_ENTRE_PAGINAS_S)->seconds();
+        $productos = collect($this->pagina(0, 40, null))
+            ->filter(fn ($p) => ! $dueno || (int) ($p['user']['id'] ?? 0) === (int) $dueno)
+            ->map(fn ($p) => self::resumir($p))->values()->all();
+        $this->sumarAlIndice($productos);
+
+        return count($productos);
+    }
+
+    /**
      * El índice de búsqueda: [id => {id, nombre, sku, llaves: [llave…]}]. Vacío si
      * no existe o no se puede leer: la búsqueda sigue con la foto, como antes.
      *
@@ -191,6 +216,9 @@ class CatalogoDropi
      * actualiza, el que no vino se queda. Con `$completo` (la lectura sin filtro
      * de bodega) queda anotado cuándo se vio el catálogo entero.
      *
+     * `nuevo` marca lo que apareció en Dropi después de una lectura completa: lo
+     * que ya existía entonces (cientos de productos viejos en cero) no lo es.
+     *
      * @param  list<array>  $productos
      * @return int productos en el índice
      */
@@ -207,6 +235,9 @@ class CatalogoDropi
                 'llaves' => array_values(array_column($p['llaves'] ?? [], 'llave')),
                 'ficha' => $p,
                 'visto_at' => $ahora,
+                'nuevo' => isset($indice[(int) $p['id']])
+                    ? (bool) ($indice[(int) $p['id']]['nuevo'] ?? false)
+                    : isset($datos['completo_at']),
             ];
         }
         Storage::disk('local')->put(self::INDICE, json_encode([
@@ -228,9 +259,10 @@ class CatalogoDropi
      * y así no vuelve a aparecer aunque el índice lo guarde para buscar.
      *
      * @param  array<int, array>  $enFoto  productos de la foto
+     * @param  bool  $soloNuevos  sólo lo creado en Dropi después de una lectura completa
      * @return list<array> como los deja `resumir()`
      */
-    private function sinStockDelIndice(array $enFoto): array
+    private function sinStockDelIndice(array $enFoto, bool $soloNuevos = false): array
     {
         $datos = $this->leerIndice();
         $desde = isset($datos['completo_at']) ? \Illuminate\Support\Carbon::parse($datos['completo_at']) : null;
@@ -242,6 +274,9 @@ class CatalogoDropi
             if (! is_array($ficha) || ! is_array($ficha['llaves'] ?? null) || isset($yaEstan[(int) $id])) {
                 continue;
             }
+            if ($soloNuevos && empty($e['nuevo'])) {
+                continue;
+            }
             if ($desde && (! isset($e['visto_at']) || \Illuminate\Support\Carbon::parse($e['visto_at'])->lt($desde))) {
                 continue;
             }
@@ -250,6 +285,28 @@ class CatalogoDropi
         }
 
         return $faltan;
+    }
+
+    /**
+     * Lo creado hace poco en Dropi que todavía está en cero: no sale en la foto,
+     * pero sí tiene que poder crearse en el ERP. Si el índice falla, nada.
+     *
+     * @return list<array> como los deja `resumir()`
+     */
+    public function nuevosSinStock(): array
+    {
+        $foto = $this->foto();
+        if (! $foto) {
+            return [];
+        }
+
+        try {
+            return $this->sinStockDelIndice($foto['productos'], soloNuevos: true);
+        } catch (\Throwable $e) {
+            report($e);
+
+            return [];
+        }
     }
 
     /**
@@ -341,7 +398,7 @@ class CatalogoDropi
         // (grupo «fuera del catálogo»): es lo que hacía «Productos sin vincular»,
         // que se quitó, y no puede depender de que alguien haya leído Dropi antes.
         $foto = $this->foto();
-        $productos = $foto['productos'] ?? [];
+        $productos = array_merge($foto['productos'] ?? [], $this->nuevosSinStock());
 
         // SKUs que Dropi repite en varios productos: por SKU no se puede decidir.
         $conteoSku = [];

@@ -48,6 +48,14 @@ use Lorisleiva\Actions\Concerns\AsAction;
  * en «Vincular con el ERP» se puede hacer a mano: uno por uno (`crearUno`) o
  * todos los «nuevo» de una vez (`handle(todos: true)`). Lo que se parece a algo
  * del ERP («revisar») nunca se crea solo.
+ *
+ * ── 14-dic-2026 · también los que nacen en cero ──
+ *
+ * La foto sólo trae lo que tiene stock, así que un producto recién creado en
+ * Dropi no llegaba: sin stock no había ficha, y sin ficha no había compra que
+ * metiera el stock. Con «todos» se leen además los más recientes sin ese filtro
+ * (`CatalogoDropi::leerRecientes()`). Un combo en cero no se crea solo: se arma
+ * con sus piezas.
  */
 class CrearProductosNuevosDropi
 {
@@ -78,6 +86,13 @@ class CrearProductosNuevosDropi
                 $out['releido'] = true;
             } catch (\Throwable $e) {
                 $out['errores'][] = 'No se pudo releer Dropi: ' . $e->getMessage();
+            }
+            if ($todos) {
+                try {
+                    $this->catalogo->leerRecientes();
+                } catch (\Throwable $e) {
+                    $out['errores'][] = 'No se pudo leer lo más reciente de Dropi: ' . $e->getMessage();
+                }
             }
         }
 
@@ -120,7 +135,7 @@ class CrearProductosNuevosDropi
      */
     public function crearUno(int $dropiId): array
     {
-        $grupo = collect($this->porCrear(true))->firstWhere('dropi_id', $dropiId);
+        $grupo = collect($this->porCrear(true, combosEnCero: true))->firstWhere('dropi_id', $dropiId);
         if (! $grupo) {
             throw new \DomainException('Este producto ya no está «nuevo»: ya se vinculó o se parece a uno del ERP. Vincúlalo a mano.');
         }
@@ -143,13 +158,17 @@ class CrearProductosNuevosDropi
      * Las llaves «nuevo» con pedidos esperando, agrupadas por producto de Dropi:
      * un producto con variaciones da UNA ficha con todas sus llaves.
      *
+     * Lo recién creado en Dropi que está en cero también entra, menos los combos
+     * (`$combosEnCero`): esos los crea o los arma una persona.
+     *
      * `variaciones` trae, por llave, la variación de Dropi: vacía en un SIMPLE.
      *
      * @return list<array{dropi_id: int, referencia: string, nombre: string, descripcion: ?string, llaves: list<string>, variaciones: array<string, array{id: int, nombre: ?string}>}>
      */
-    public function porCrear(bool $todos = false): array
+    public function porCrear(bool $todos = false, bool $combosEnCero = false): array
     {
         $foto = collect($this->catalogo->foto()['productos'] ?? [])->keyBy('id');
+        $enCero = collect($this->catalogo->nuevosSinStock())->keyBy('id');
 
         return collect($this->catalogo->previsualizar()['filas'])
             ->filter(fn ($f) => $f['dropi_id'])
@@ -160,8 +179,9 @@ class CrearProductosNuevosDropi
             // tiene algo en el ERP: no se crea otra ficha, lo decide una persona.
             ->filter(fn ($filas) => $filas->every(fn ($f) => $f['estado'] === 'nuevo')
                 && ($todos || $filas->contains(fn ($f) => $f['pedidos_esperando'] > 0)))
-            ->map(function ($filas, $id) use ($foto) {
-                $p = $foto->get((int) $id) ?? [];
+            ->filter(fn ($filas, $id) => $combosEnCero || ! $enCero->has((int) $id) || ! self::pareceCombo($enCero->get((int) $id)))
+            ->map(function ($filas, $id) use ($foto, $enCero) {
+                $p = $foto->get((int) $id) ?? $enCero->get((int) $id) ?? [];
                 $llaves = $filas->pluck('llave')->values()->all();
 
                 return [
@@ -179,6 +199,12 @@ class CrearProductosNuevosDropi
             })
             ->values()
             ->all();
+    }
+
+    /** «Asiento entrenador + panti», «COMBO pollito…»: por el nombre o el SKU de Dropi. */
+    private static function pareceCombo(array $p): bool
+    {
+        return (bool) preg_match('/\+|\bcombos?\b/iu', $p['nombre'] . ' ' . ($p['sku'] ?? ''));
     }
 
     /** @param array{dropi_id: int, referencia: string, nombre: string, descripcion: ?string, llaves: list<string>, variaciones: array<string, array{id: int, nombre: ?string}>} $g */
