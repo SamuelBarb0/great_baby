@@ -363,7 +363,11 @@ class SincronizarDropiWeb
         DB::table('dropi_web_huellas')->whereIn('dropi_orden_id', $lista->keys())->update(['visto_at' => now()]);
         self::guardarGuiaDescargada($lista->all());
 
-        return $lista->filter(fn ($o, $id) => ($guardadas[$id] ?? null) !== self::huella($o))->values()->all();
+        // Primero lo que el ERP nunca ha visto: detrás de cientos de guías recién
+        //   generadas (que ya tiene) un pedido nuevo no alcanzaba su turno.
+        return $lista->filter(fn ($o, $id) => ($guardadas[$id] ?? null) !== self::huella($o))
+            ->sortBy(fn ($o, $id) => isset($guardadas[$id]) ? 1 : 0)
+            ->values()->all();
     }
 
     /**

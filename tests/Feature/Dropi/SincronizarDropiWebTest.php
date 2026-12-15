@@ -249,3 +249,16 @@ it('«pendientes» pide lo que está por empacar sin el límite de 3 días y tra
         ->and(DropiPedido::where('dropi_orden_id', '98987493')->exists())->toBeTrue();
     Http::assertSent(fn ($q) => ($q['status'] ?? null) === 'PENDIENTE,GUIA_GENERADA' && $q['from'] === now()->subDays(30)->format('Y-m-d'));
 });
+
+it('lo que el ERP nunca ha visto se trae antes que lo que sólo espera repaso', function () {
+    $viejo = detalleDropi(['id' => 90719600]);
+    fakeDropi([90719600 => $viejo]);
+    app(SincronizarDropiWeb::class)->handle('pendientes');
+    DB::table('dropi_web_huellas')->where('dropi_orden_id', 90719600)->update(['huella' => '']);
+
+    fakeDropi([90719600 => $viejo, 90719500 => detalleDropi(['id' => 90719500, 'name' => 'Luz'])]);
+    $r = app(SincronizarDropiWeb::class)->handle('pendientes', 3, 20, 1);
+
+    expect($r['nuevos'])->toBe(1)
+        ->and(DropiPedido::where('dropi_orden_id', '90719500')->exists())->toBeTrue();
+});
