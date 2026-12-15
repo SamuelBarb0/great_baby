@@ -2,6 +2,7 @@
 
 namespace App\Modules\Contabilidad\Actions;
 
+use App\Models\Contacto;
 use App\Modules\Cartera\Models\MovimientoContable;
 use App\Modules\Contabilidad\Enums\DestinoFiscal;
 use App\Modules\Gerencia\Models\GastoOperativo;
@@ -62,8 +63,8 @@ class RegistrarAsientoGasto
             $texto = $this->textoDe($gasto);
 
             return MovimientoContable::registrarAsientoAtomico([
-                $this->linea($gasto, $this->cuentaDeGasto($gasto), $monto, 0, $texto, $destino),
-                $this->linea($gasto, $this->cuentaPorPagar($gasto), 0, $monto, $texto, $destino),
+                $this->linea($gasto, $this->cuentaDeGasto($gasto), $monto, 0, $texto, $destino, $gasto->terceroProveedor),
+                $this->linea($gasto, $this->cuentaPorPagar($gasto), 0, $monto, $texto, $destino, $gasto->tercero()),
             ]);
         });
     }
@@ -95,8 +96,8 @@ class RegistrarAsientoGasto
             $fecha = $gasto->pagado_el ?? $gasto->fecha;
 
             return MovimientoContable::registrarAsientoAtomico([
-                ['fecha' => $fecha] + $this->linea($gasto, $this->cuentaPorPagar($gasto), $monto, 0, $texto, $destino),
-                ['fecha' => $fecha] + $this->linea($gasto, $this->cuentaDeCaja($gasto), 0, $monto, $texto, $destino),
+                ['fecha' => $fecha] + $this->linea($gasto, $this->cuentaPorPagar($gasto), $monto, 0, $texto, $destino, $gasto->tercero()),
+                ['fecha' => $fecha] + $this->linea($gasto, $this->cuentaDeCaja($gasto), 0, $monto, $texto, $destino, $gasto->tercero()),
             ]);
         });
     }
@@ -183,7 +184,7 @@ class RegistrarAsientoGasto
 
     /** @return array<string,mixed> */
     private function linea(
-        GastoOperativo $gasto, string $cuenta, float $debe, float $haber, string $texto, DestinoFiscal $destino
+        GastoOperativo $gasto, string $cuenta, float $debe, float $haber, string $texto, DestinoFiscal $destino, ?Contacto $tercero
     ): array {
         if (trim($cuenta) === '') {
             throw new RuntimeException(
@@ -195,6 +196,8 @@ class RegistrarAsientoGasto
         return [
             'fecha' => $gasto->fecha,
             'cuenta_puc' => $cuenta,
+            // Con quién es: el gasto, con quien vendió; la deuda y su pago, con a quien se le debe.
+            'tercero_type' => $tercero ? Contacto::class : null, 'tercero_id' => $tercero?->id,
             'debe' => $debe, 'haber' => $haber,
             'origen_type' => GastoOperativo::class, 'origen_id' => $gasto->id,
             'descripcion' => $texto,

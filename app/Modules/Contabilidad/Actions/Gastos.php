@@ -2,6 +2,7 @@
 
 namespace App\Modules\Contabilidad\Actions;
 
+use App\Models\Contacto;
 use App\Models\User;
 use App\Modules\Contabilidad\Enums\DestinoFiscal;
 use App\Modules\Contabilidad\Enums\LineaNegocio;
@@ -32,8 +33,10 @@ final class Gastos
     /**
      * @param array{fecha:string, categoria:string, descripcion:string, monto:float, proveedor?:?string,
      *     factura_ref?:?string, metodo_pago:string, tipo:string, notas?:?string,
-     *     cuenta_por_pagar?:?string, acreedor?:?string, adjuntos?:?array, declara?:?bool, motivo_destino?:?string} $data
+     *     proveedor_id?:?int, acreedor_id?:?int, cuenta_por_pagar?:?string, acreedor?:?string, adjuntos?:?array, declara?:?bool, motivo_destino?:?string} $data
      *     `acreedor`: quién lo pagó por nosotros, o sea a quién se le debe.
+     *     `proveedor_id`, `acreedor_id`: sus fichas de Terceros; si vienen, el
+     *     nombre sale de la ficha.
      *     `declara`: lo que respondió quien lo registra; sin respuesta se
      *     deduce de si trae factura.
      */
@@ -59,6 +62,7 @@ final class Gastos
         }
 
         $data['acreedor'] = self::nombreDeAcreedor($data['acreedor'] ?? null);
+        $data = [...$data, ...self::nombresDeTerceros($data['proveedor_id'] ?? null, $data['acreedor_id'] ?? null)];
 
         return GastoOperativo::create([
             ...$data,
@@ -84,6 +88,24 @@ final class Gastos
         }
 
         return self::acreedores()->first(fn (string $a) => Str::lower($a) === Str::lower($nombre)) ?? $nombre;
+    }
+
+    /**
+     * Las fichas escogidas, con su nombre en los textos que leen /app y el libro.
+     *
+     * @return array<string,int|string>
+     */
+    private static function nombresDeTerceros(?int $proveedorId, ?int $acreedorId): array
+    {
+        $datos = [];
+        foreach (['proveedor' => $proveedorId, 'acreedor' => $acreedorId] as $campo => $id) {
+            if ($id) {
+                $datos["{$campo}_id"] = $id;
+                $datos[$campo] = Str::limit(Contacto::withTrashed()->findOrFail($id)->nombreDisplay(), 190);
+            }
+        }
+
+        return $datos;
     }
 
     /** Los que ya se han usado, con Great Baby siempre de primero. */
@@ -193,7 +215,8 @@ final class Gastos
      * el asiento en vez de parchearlo, para que el libro no siga mostrando la
      * cuenta vieja hasta el cierre.
      */
-    public static function reclasificar(GastoOperativo $g, ?string $cuenta, DestinoFiscal $destino, ?string $motivo, ?LineaNegocio $linea = null, ?string $cuentaPorPagar = null): GastoOperativo
+    public static function reclasificar(GastoOperativo $g, ?string $cuenta, DestinoFiscal $destino, ?string $motivo, ?LineaNegocio $linea = null, ?string $cuentaPorPagar = null,
+        ?int $proveedorId = null, ?int $acreedorId = null): GastoOperativo
     {
         $motivo = trim((string) $motivo);
 
@@ -209,6 +232,7 @@ final class Gastos
             'destino_fiscal' => $destino,
             'motivo_destino' => $destino === DestinoFiscal::Siigo ? null : $motivo,
             'linea_negocio' => $linea ?? $g->linea_negocio,
+            ...self::nombresDeTerceros($proveedorId, $acreedorId),
         ]);
 
         app(RegistrarAsientoGasto::class)->rehacer($g->fresh());

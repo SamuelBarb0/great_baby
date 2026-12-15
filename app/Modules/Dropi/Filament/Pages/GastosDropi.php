@@ -2,6 +2,7 @@
 
 namespace App\Modules\Dropi\Filament\Pages;
 
+use App\Models\Contacto;
 use App\Models\User;
 use App\Modules\Contabilidad\Actions\Gastos;
 use App\Modules\Contabilidad\Enums\DestinoFiscal;
@@ -9,6 +10,7 @@ use App\Modules\Contabilidad\Enums\LineaNegocio;
 use App\Modules\Contabilidad\Models\Caja;
 use App\Modules\Contabilidad\Models\PlanCuenta;
 use App\Modules\Contabilidad\Support\CatalogoGastos;
+use App\Modules\Dropi\Actions\RegistrarTerceroDropi;
 use App\Modules\Dropi\Filament\Support\PaginaTablaDropi;
 use App\Modules\Gerencia\Models\GastoOperativo;
 use BackedEnum;
@@ -19,6 +21,7 @@ use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
+use Filament\Schemas\Components\Grid;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Tables\Columns\Summarizers\Sum;
 use Filament\Tables\Columns\TextColumn;
@@ -34,7 +37,8 @@ use Illuminate\Validation\ValidationException;
  * (Contabilidad\Actions\Gastos); todo lo que nace acá es de Dropi.
  *
  * Lo que paga Great Baby (u otro) por Dropi queda como deuda con él, con su
- * voucher y diciendo si se declara (audios del 15-dic-2026).
+ * voucher y diciendo si se declara (audios del 15-dic-2026). Cada gasto lleva su
+ * tercero con identificación, y la deuda queda en el libro con él.
  */
 class GastosDropi extends PaginaTablaDropi
 {
@@ -72,18 +76,25 @@ class GastosDropi extends PaginaTablaDropi
         return $g->linea_negocio === LineaNegocio::Dropi && static::canAccess();
     }
 
-    /** Lo aprobado sin pagar: cuánto se le debe a cada quien que pagó por Dropi, y el resto. */
+    /** Cuántas deudas se muestran con nombre arriba; las demás se suman en una. */
+    private const DEUDAS_ARRIBA = 6;
+
+    /** Lo aprobado sin pagar: cuánto se le debe a cada tercero, de mayor a menor. */
     public function resumen(): array
     {
         $deudas = static::ejesDropi()->aplicar(GastoOperativo::query()->where('estado', 'aprobado'))
-            ->selectRaw('acreedor, SUM(monto) as total')->groupBy('acreedor')->orderByDesc('total')->toBase()->get();
+            ->with(['terceroProveedor', 'terceroAcreedor'])->get(['id', 'monto', 'proveedor_id', 'acreedor_id', 'acreedor'])
+            // Por ficha y no por nombre: dos terceros se pueden llamar igual.
+            ->groupBy(fn (GastoOperativo $g) => ($t = $g->tercero()) ? self::nombreDeTercero($t) : (string) $g->acreedor)
+            ->map(fn ($gastos) => (float) $gastos->sum('monto'))->sortDesc();
+        $conNombre = $deudas->except([''])->take(self::DEUDAS_ARRIBA);
         $porAprobar = (float) static::ejesDropi()->aplicar(GastoOperativo::query()->where('estado', 'pendiente'))->sum('monto');
         $cop = fn (float $v) => '$ '.number_format($v, 0, ',', '.');
 
         return [
             ['label' => 'Por aprobar', 'valor' => $cop($porAprobar)],
-            ...$deudas->whereNotNull('acreedor')->map(fn ($d) => ['label' => "Se le debe a {$d->acreedor}", 'valor' => $cop((float) $d->total)])->values()->all(),
-            ['label' => 'Otros gastos por pagar', 'valor' => $cop((float) $deudas->whereNull('acreedor')->sum('total'))],
+            ...$conNombre->map(fn ($total, $nombre) => ['label' => "Se le debe a {$nombre}", 'valor' => $cop($total)])->values()->all(),
+            ['label' => 'Otros gastos por pagar', 'valor' => $cop($deudas->sum() - $conNombre->sum())],
         ];
     }
 
@@ -136,6 +147,40 @@ class GastosDropi extends PaginaTablaDropi
             ->helperText('Donde queda lo que se debe hasta que se pague. Si no está seguro, pregúntele a contabilidad.');
     }
 
+    /** «Nombre · documento»: así se reconoce a quién es, aunque haya dos con el mismo nombre. */
+    private static function nombreDeTercero(Contacto $c): string
+    {
+        return trim($c->nombreDisplay().' · '.$c->numero_documento, ' ·');
+    }
+
+    /** Un tercero por nombre o documento, que se puede crear ahí mismo (una ficha por documento). */
+    private static function campoTercero(string $campo, string $label): Select
+    {
+        return Select::make($campo)->label($label)->searchable()
+            ->getSearchResultsUsing(fn (string $search) => VentasDirectasDropi::buscarClientes($search))
+            ->getOptionLabelUsing(fn ($value) => ($c = Contacto::withTrashed()->find($value)) ? self::nombreDeTercero($c) : $value)
+            ->createOptionForm([
+                TextInput::make('nombre')->label('Nombre o razón social')->required()->maxLength(180),
+                Grid::make(2)->schema([
+                    Select::make('tipo_documento')->label('Tipo de documento')->required()->default('CC')
+                        ->options(['CC' => 'CC', 'NIT' => 'NIT', 'CE' => 'CE', 'PP' => 'Pasaporte']),
+                    TextInput::make('numero_documento')->label('Número de documento')->required()->maxLength(30),
+                    TextInput::make('telefono')->label('Teléfono')->tel()->maxLength(30),
+                    TextInput::make('email')->label('Correo')->email()->maxLength(120),
+                ]),
+            ])
+            ->createOptionModalHeading('Tercero nuevo')
+            ->createOptionAction(fn (Action $action) => $action->modalSubmitActionLabel('Crear tercero')->modalCancelActionLabel('Cancelar'))
+            ->createOptionUsing(fn (array $data) => RegistrarTerceroDropi::run($data + ['es_proveedor' => true])['contacto']->id)
+            ->helperText('Búsquelo por nombre, cédula o NIT. ¿No aparece? Créelo con el «+».');
+    }
+
+    /** Quien pagó el último gasto que pagó otro: casi siempre es el mismo. */
+    private static function acreedorSugerido(): ?int
+    {
+        return static::ejesDropi()->aplicar(GastoOperativo::query()->whereNotNull('acreedor_id'))->latest('id')->value('acreedor_id');
+    }
+
     private static function enEfectivo(GastoOperativo $g, Get $get): bool
     {
         return ($get('metodo_pago') ?? $g->metodo_pago) === 'efectivo';
@@ -152,7 +197,7 @@ class GastosDropi extends PaginaTablaDropi
                         ->options(fn () => collect(CatalogoGastos::todos())->map(fn ($t) => $t['etiqueta'])->all()),
                     TextInput::make('descripcion')->label('Descripción')->required()->maxLength(200),
                     TextInput::make('monto')->numeric()->required()->minValue(0.01)->prefix('$'),
-                    TextInput::make('proveedor')->label('A quién se le compró')->maxLength(200),
+                    self::campoTercero('proveedor_id', 'A quién se le compró')->required(),
                     Select::make('declara')->label('¿Se declara ante la DIAN?')->required()->live()
                         ->options(['si' => 'Sí, hay factura para declarar', 'no' => 'No, queda interno']),
                     TextInput::make('factura_ref')->maxLength(100)
@@ -163,8 +208,8 @@ class GastosDropi extends PaginaTablaDropi
                         ->visible(fn (Get $get) => $get('declara') === 'no')->required(),
                     Select::make('metodo_pago')->label('Cómo se paga')->required()->live()->default('transferencia')
                         ->options([self::POR_PAGAR => 'Lo pagó Great Baby u otro (se le queda debiendo)'] + self::METODOS),
-                    TextInput::make('acreedor')->label('¿Quién lo pagó? A él se le queda debiendo')->maxLength(100)
-                        ->default('Great Baby')->datalist(fn () => Gastos::acreedores()->all())
+                    self::campoTercero('acreedor_id', '¿Quién lo pagó? A él se le queda debiendo')
+                        ->default(fn () => self::acreedorSugerido())
                         ->visible(fn (Get $get) => $get('metodo_pago') === self::POR_PAGAR)->required(),
                     self::campoCuentaPorPagar()->required()->default(fn () => self::cuentaPorPagarSugerida()),
                     self::campoSoportes('Voucher, recibo o factura (opcional)'),
@@ -178,13 +223,13 @@ class GastosDropi extends PaginaTablaDropi
                         'declara' => $data['declara'] === 'si',
                         // Con qué se le devuelve a quien lo pagó se dice al pagarle.
                         'metodo_pago' => $debe ? 'transferencia' : $data['metodo_pago'],
-                        'acreedor' => $debe ? $data['acreedor'] : null,
+                        'acreedor_id' => $debe ? (int) $data['acreedor_id'] : null,
                         'adjuntos' => array_values($data['soportes'] ?? []) ?: null,
                     ], auth()->user(), LineaNegocio::Dropi);
                     Notification::make()->title("Solicitud {$g->numero} creada")
                         ->body($g->acreedor
                             ? "Al aprobarlo queda como deuda con {$g->acreedor}."
-                            : 'Queda pendiente de aprobación.')->success()->send();
+                            : "Al aprobarlo queda como deuda con {$g->proveedor}.")->success()->send();
                 }),
             ...parent::getHeaderActions(),
         ];
@@ -193,15 +238,17 @@ class GastosDropi extends PaginaTablaDropi
     public function table(Table $table): Table
     {
         return $table
-            ->query(fn () => static::ejesDropi()->aplicar(GastoOperativo::query()->with('solicita:id,name')))
+            ->query(fn () => static::ejesDropi()->aplicar(GastoOperativo::query()->with(['solicita:id,name', 'terceroProveedor', 'terceroAcreedor'])))
             ->columns([
                 TextColumn::make('numero')->label('Gasto')->searchable()->sortable(),
                 TextColumn::make('fecha')->date('Y-m-d')->sortable(),
                 TextColumn::make('categoria')->label('Tipo')->searchable()
                     ->formatStateUsing(fn ($state) => CatalogoGastos::todos()[$state]['etiqueta'] ?? $state),
                 TextColumn::make('descripcion')->label('Descripción')->searchable()->wrap(),
-                TextColumn::make('proveedor')->placeholder('—')->toggleable(),
-                TextColumn::make('acreedor')->label('Lo pagó')->placeholder('—')->searchable()->toggleable(),
+                TextColumn::make('proveedor')->label('A quién se le compró')->placeholder('—')->searchable()->toggleable()
+                    ->description(fn (GastoOperativo $record) => $record->terceroProveedor?->numero_documento),
+                TextColumn::make('acreedor')->label('Lo pagó')->placeholder('—')->searchable()->toggleable()
+                    ->description(fn (GastoOperativo $record) => $record->terceroAcreedor?->numero_documento),
                 TextColumn::make('destino_fiscal')->label('¿Se declara?')->badge()->toggleable()
                     ->formatStateUsing(fn ($state) => $state === DestinoFiscal::Siigo ? 'Sí' : 'No')
                     ->color(fn ($state) => $state === DestinoFiscal::Siigo ? 'success' : 'gray')
@@ -243,7 +290,8 @@ class GastosDropi extends PaginaTablaDropi
                 Action::make('pagar')->label('Pagar')->icon('heroicon-o-banknotes')->color('primary')
                     ->visible(fn (GastoOperativo $record) => $record->estado === 'aprobado' && (bool) auth()->user()?->esContable())
                     ->modalHeading(fn (GastoOperativo $record) => $record->acreedor
-                        ? "Pagarle a {$record->acreedor} el gasto {$record->numero}" : "Pagar el gasto {$record->numero}")
+                        ? "Pagarle a {$record->acreedor} el gasto {$record->numero}"
+                        : ($record->proveedor ? "Pagarle a {$record->proveedor} el gasto {$record->numero}" : "Pagar el gasto {$record->numero}"))
                     ->modalDescription(fn (GastoOperativo $record) => '$'.number_format((float) $record->monto, 0, ',', '.')
                         .' · '.$record->descripcion.'. Cancela la deuda en el libro.')
                     ->schema(fn (GastoOperativo $record) => [
@@ -286,10 +334,15 @@ class GastosDropi extends PaginaTablaDropi
                     ->fillForm(fn (GastoOperativo $record) => [
                         'cuenta_puc' => $record->cuenta_puc,
                         'cuenta_por_pagar' => $record->cuenta_por_pagar,
+                        'proveedor_id' => $record->proveedor_id,
+                        'acreedor_id' => $record->acreedor_id,
                         'destino' => ($record->destino_fiscal ?? DestinoFiscal::Siigo)->value,
                         'motivo' => $record->motivo_destino,
                     ])
-                    ->schema([
+                    ->schema(fn (GastoOperativo $record) => [
+                        self::campoTercero('proveedor_id', 'A quién se le compró')->required(filled($record->proveedor_id)),
+                        self::campoTercero('acreedor_id', '¿Quién lo pagó? A él se le debe')
+                            ->visible(filled($record->acreedor))->required(filled($record->acreedor_id)),
                         Select::make('cuenta_puc')->label('Cuenta del gasto')->searchable()
                             ->getSearchResultsUsing(fn (string $search) => PlanCuenta::query()
                                 ->where('permite_movimiento', true)->where('activa', true)
@@ -308,7 +361,9 @@ class GastosDropi extends PaginaTablaDropi
                         try {
                             // La línea no cambia: desde este panel el gasto sigue siendo de Dropi.
                             Gastos::reclasificar($record, $data['cuenta_puc'] ?? null, DestinoFiscal::from($data['destino']), $data['motivo'] ?? null,
-                                cuentaPorPagar: $data['cuenta_por_pagar'] ?? null);
+                                cuentaPorPagar: $data['cuenta_por_pagar'] ?? null,
+                                proveedorId: filled($data['proveedor_id'] ?? null) ? (int) $data['proveedor_id'] : null,
+                                acreedorId: filled($data['acreedor_id'] ?? null) ? (int) $data['acreedor_id'] : null);
                         } catch (ValidationException $e) {
                             Notification::make()->title(collect($e->errors())->flatten()->first())->danger()->send();
 

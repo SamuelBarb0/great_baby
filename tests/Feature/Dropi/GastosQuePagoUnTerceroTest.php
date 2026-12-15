@@ -10,6 +10,7 @@
  */
 
 use App\Auth\Permisos;
+use App\Models\Contacto;
 use App\Models\User;
 use App\Modules\Cartera\Models\MovimientoContable;
 use App\Modules\Contabilidad\Actions\Gastos;
@@ -56,13 +57,19 @@ beforeEach(function () {
     }
 });
 
+function terceroDeGasto(string $documento, string $nombre): int
+{
+    return Contacto::firstOrCreate(['numero_documento' => $documento], ['nombre_completo' => $nombre, 'tipo_documento' => 'CC',
+        'es_proveedor' => true, 'activo' => true, 'en_dropi' => true, 'en_erp' => true])->id;
+}
+
 /** El caso del video: domicilio de bolsas, $7.000, lo pagó Great Baby. */
 function domicilioDelVideo(array $extra = []): array
 {
     return array_merge([
         'fecha' => now('America/Bogota')->subDays(3)->toDateString(), 'categoria' => 'envios', 'descripcion' => 'domicilios bolsas',
-        'monto' => 7_000, 'proveedor' => 'Domiciliario', 'declara' => 'no', 'factura_ref' => '629',
-        'motivo_destino' => 'Recibo sin factura', 'metodo_pago' => 'por_pagar', 'acreedor' => 'great baby ', 'tipo' => 'gasto',
+        'monto' => 7_000, 'proveedor_id' => terceroDeGasto('1010', 'Domiciliario'), 'declara' => 'no', 'factura_ref' => '629',
+        'motivo_destino' => 'Recibo sin factura', 'metodo_pago' => 'por_pagar', 'acreedor_id' => terceroDeGasto('900', 'Great Baby'), 'tipo' => 'gasto',
     ], $extra);
 }
 
@@ -93,13 +100,13 @@ it('lo que pagó Great Baby queda como deuda con él y al pagarle queda en cero'
         ->and($g->motivo_destino)->toBe('Recibo sin factura');
 
     // Sin aprobar todavía no es deuda.
-    expect(collect(Livewire::test(GastosDropi::class)->instance()->resumen())->pluck('label'))->not->toContain('Se le debe a Great Baby');
+    expect(collect(Livewire::test(GastosDropi::class)->instance()->resumen())->pluck('label'))->not->toContain('Se le debe a Great Baby · 900');
 
     Livewire::test(GastosDropi::class)->callTableAction('aprobar', $g)->assertHasNoTableActionErrors();
     expect(saldoPorPagar())->toBe(7_000.0)
-        ->and(collect(Livewire::test(GastosDropi::class)->instance()->resumen())->firstWhere('label', 'Se le debe a Great Baby')['valor'])->toBe('$ 7.000')
+        ->and(collect(Livewire::test(GastosDropi::class)->instance()->resumen())->firstWhere('label', 'Se le debe a Great Baby · 900')['valor'])->toBe('$ 7.000')
         ->and(MovimientoContable::where('origen_id', $g->id)->first()->descripcion)->toContain('lo pagó Great Baby');
-    Livewire::test(GastosDropi::class)->assertSee('Se le debe a Great Baby');
+    Livewire::test(GastosDropi::class)->assertSee('Se le debe a Great Baby · 900');
 
     // Sin decir el banco no deja: el de por defecto es el de Great Baby.
     Livewire::test(GastosDropi::class)->callTableAction('pagar', $g, ['metodo_pago' => 'transferencia'])
@@ -165,14 +172,16 @@ it('declararlo exige la factura y no declararlo exige el motivo', function () {
     $intento(['declara' => null])->assertHasActionErrors(['declara']);
     $intento(['declara' => 'si', 'factura_ref' => null])->assertHasActionErrors(['factura_ref']);
     $intento(['declara' => 'no', 'motivo_destino' => null])->assertHasActionErrors(['motivo_destino']);
-    $intento(['acreedor' => null])->assertHasActionErrors(['acreedor']);
+    $intento(['acreedor_id' => null])->assertHasActionErrors(['acreedor_id']);
+    $intento(['proveedor_id' => null])->assertHasActionErrors(['proveedor_id']);
     expect(GastoOperativo::count())->toBe(0);
 
     $g = registrarGasto(domicilioDelVideo(['declara' => 'si', 'factura_ref' => 'FE-1', 'metodo_pago' => 'efectivo']));
     expect($g->destino_fiscal)->toBe(DestinoFiscal::Siigo)
         ->and($g->motivo_destino)->toBeNull()
-        // No lo pagó otro: no se le debe a nadie en particular.
-        ->and($g->acreedor)->toBeNull();
+        // No lo pagó otro: se le debe a quien lo vendió.
+        ->and($g->acreedor)->toBeNull()
+        ->and($g->tercero()->numero_documento)->toBe('1010');
 });
 
 it('el voucher se sube al registrar, al pagar o después, y no reemplaza los anteriores', function () {
@@ -231,7 +240,7 @@ it('el flujo de caja lo cuenta el día que salió la plata', function () {
 
 it('un texto largo cabe en el libro', function () {
     $this->actingAs($this->aracely);
-    $g = registrarGasto(domicilioDelVideo(['descripcion' => str_repeat('a', 200), 'acreedor' => str_repeat('b', 100)]));
+    $g = registrarGasto(domicilioDelVideo(['descripcion' => str_repeat('a', 200), 'acreedor_id' => terceroDeGasto('901', str_repeat('b', 180))]));
     Gastos::aprobar($g, $this->aracely);
     Gastos::pagar($g->fresh(), $this->aracely, null, 'transferencia', '11200599', now()->toDateString());
     expect(MovimientoContable::where('origen_id', $g->id)->count())->toBe(4);
@@ -267,4 +276,60 @@ it('si la escogieron mal, «Reclasificar» pasa la deuda a la otra cuenta', func
     expect(saldoPorPagar('23359501'))->toBe(0.0)
         ->and(saldoPorPagar('23809501'))->toBe(7_000.0)
         ->and($g->fresh()->motivo_destino)->toBe('Recibo sin factura');
+});
+
+/** Lo que se le debe a un tercero en la cuenta, según el libro. */
+function deudaCon(int $terceroId, string $cuenta = '23359501'): float
+{
+    $q = MovimientoContable::where('cuenta_puc', $cuenta)->where('tercero_type', Contacto::class)->where('tercero_id', $terceroId);
+
+    return round((float) (clone $q)->sum('haber') - (float) (clone $q)->sum('debe'), 2);
+}
+
+it('varias deudas en la misma cuenta: cada una con su tercero, y pagar una no toca las demás', function () {
+    $this->actingAs($this->aracely);
+    $papeleria = terceroDeGasto('800', 'Papelería Bogotá');
+    $senor = terceroDeGasto('123', 'Juan Pérez');
+    // Otra persona que se llama igual: son dos deudas, no una.
+    $tocayo = terceroDeGasto('456', 'Juan Pérez');
+
+    $gastos = [];
+    foreach ([[$papeleria, 10_000], [$senor, 20_000], [$tocayo, 30_000], [$papeleria, 5_000]] as [$quien, $monto]) {
+        $gastos[] = $g = registrarGasto(domicilioDelVideo(['metodo_pago' => 'transferencia', 'proveedor_id' => $quien, 'monto' => $monto]));
+        Gastos::aprobar($g, $this->aracely);
+    }
+    expect([deudaCon($papeleria), deudaCon($senor), deudaCon($tocayo), saldoPorPagar()])->toBe([15_000.0, 20_000.0, 30_000.0, 65_000.0]);
+
+    $arriba = fn () => collect(Livewire::test(GastosDropi::class)->instance()->resumen())->pluck('valor', 'label')->all();
+    expect($arriba())->toMatchArray(['Se le debe a Papelería Bogotá · 800' => '$ 15.000', 'Se le debe a Juan Pérez · 123' => '$ 20.000',
+        'Se le debe a Juan Pérez · 456' => '$ 30.000', 'Otros gastos por pagar' => '$ 0']);
+
+    Livewire::test(GastosDropi::class)->callTableAction('pagar', $gastos[1], ['cuenta_banco' => '11200599',
+        'fecha_pago' => now('America/Bogota')->toDateString()])->assertHasNoTableActionErrors();
+    expect([deudaCon($papeleria), deudaCon($senor), deudaCon($tocayo)])->toBe([15_000.0, 0.0, 30_000.0])
+        ->and($arriba())->not->toHaveKey('Se le debe a Juan Pérez · 123')
+        ->and(MovimientoContable::whereNull('tercero_id')->count())->toBe(0);
+});
+
+it('si lo pagó otro, el gasto es con quien vendió y la deuda con quien lo pagó', function () {
+    $this->actingAs($this->aracely);
+    $g = registrarGasto(domicilioDelVideo());
+    Gastos::aprobar($g, $this->aracely);
+
+    expect(deudaCon($g->acreedor_id))->toBe(7_000.0)->and(deudaCon($g->proveedor_id))->toBe(0.0)
+        ->and(MovimientoContable::where('origen_id', $g->id)->where('debe', '>', 0)->value('tercero_id'))->toBe($g->proveedor_id);
+    // La próxima vez ya sale quien pagó.
+    Livewire::test(GastosDropi::class)->mountAction('nuevo')->assertActionDataSet(['acreedor_id' => $g->acreedor_id, 'proveedor_id' => null]);
+});
+
+it('un gasto escrito a mano se queda en «Otros» hasta que «Reclasificar» le pone el tercero', function () {
+    $this->actingAs($this->aracely);
+    $g = Gastos::crear(['fecha' => now()->toDateString(), 'categoria' => 'envios', 'descripcion' => 'papelería', 'monto' => 9_000,
+        'proveedor' => 'La señora tal CC 77', 'metodo_pago' => 'transferencia', 'tipo' => 'gasto', 'cuenta_por_pagar' => '23359501'], $this->aracely, LineaNegocio::Dropi);
+    Gastos::aprobar($g, $this->aracely);
+    expect(collect(Livewire::test(GastosDropi::class)->instance()->resumen())->firstWhere('label', 'Otros gastos por pagar')['valor'])->toBe('$ 9.000');
+
+    $senora = terceroDeGasto('77', 'La Señora Tal');
+    Livewire::test(GastosDropi::class)->callTableAction('reclasificar', $g, ['proveedor_id' => $senora])->assertHasNoTableActionErrors();
+    expect(deudaCon($senora))->toBe(9_000.0)->and(saldoPorPagar())->toBe(9_000.0)->and($g->fresh()->proveedor)->toBe('La Señora Tal');
 });

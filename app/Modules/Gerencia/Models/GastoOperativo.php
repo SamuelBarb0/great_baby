@@ -2,6 +2,7 @@
 
 namespace App\Modules\Gerencia\Models;
 
+use App\Models\Contacto;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -27,6 +28,8 @@ class GastoOperativo extends Model
         'acreedor', 'cuenta_banco', 'pagado_el',
         // En qué cuenta queda la deuda hasta que se paga; vacía = la de la regla.
         'cuenta_por_pagar',
+        // Las fichas de Terceros de a quién se le compró y de quién lo pagó.
+        'proveedor_id', 'acreedor_id',
     ];
     protected $casts = [
         'fecha' => 'date',
@@ -39,4 +42,13 @@ class GastoOperativo extends Model
     ];
     public function solicita(): BelongsTo { return $this->belongsTo(User::class, 'solicita_id'); }
     public function aprueba(): BelongsTo { return $this->belongsTo(User::class, 'aprueba_id'); }
+    // Con las eliminadas: una deuda no pierde su tercero porque borren la ficha.
+    public function terceroProveedor(): BelongsTo { return $this->belongsTo(Contacto::class, 'proveedor_id')->withTrashed(); }
+    public function terceroAcreedor(): BelongsTo { return $this->belongsTo(Contacto::class, 'acreedor_id')->withTrashed(); }
+
+    /** La ficha de a quién se le debe: quien lo pagó por nosotros o, si nadie, quien lo vendió. */
+    public function tercero(): ?Contacto
+    {
+        return filled($this->acreedor) ? $this->terceroAcreedor : $this->terceroProveedor;
+    }
 }
