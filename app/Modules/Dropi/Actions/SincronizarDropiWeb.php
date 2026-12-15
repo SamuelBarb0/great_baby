@@ -361,6 +361,7 @@ class SincronizarDropiWeb
             ->pluck('huella', 'dropi_orden_id');
 
         DB::table('dropi_web_huellas')->whereIn('dropi_orden_id', $lista->keys())->update(['visto_at' => now()]);
+        self::guardarEstatus($lista->all());
         self::guardarGuiaDescargada($lista->all());
 
         // Primero lo que el ERP nunca ha visto: detrás de cientos de guías recién
@@ -393,6 +394,24 @@ class SincronizarDropiWeb
                     DropiPedido::whereKey($p->id)->update(['sticker_path' => $ruta]);
                 }
             });
+    }
+
+    /**
+     * El estatus viene en la lista: se guarda de una vez, sin esperar el turno
+     * del detalle (15-dic-2026: 31 paquetes que ya iban en camino seguían como
+     * «Guía generada»). La huella no se toca: el pedido se trae completo igual.
+     */
+    public static function guardarEstatus(array $lista): void
+    {
+        collect($lista)->filter(fn ($o) => isset($o['id']) && filled($o['status'] ?? null))
+            ->groupBy(fn ($o) => mb_substr((string) $o['status'], 0, 60))
+            ->each(fn ($ordenes, $estatus) => DB::table('dropi_web_huellas')
+                ->whereIn('dropi_orden_id', $ordenes->pluck('id'))
+                ->where('estatus_dropi', '<>', $estatus)
+                // Huella vacía = el ERP acaba de cambiarlo allá (generó la guía):
+                //   una lista pedida un momento antes no lo devuelve a PENDIENTE.
+                ->when($estatus === 'PENDIENTE', fn ($q) => $q->where('huella', '<>', ''))
+                ->update(['estatus_dropi' => $estatus]));
     }
 
     /**

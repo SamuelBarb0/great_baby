@@ -262,3 +262,17 @@ it('lo que el ERP nunca ha visto se trae antes que lo que sólo espera repaso', 
     expect($r['nuevos'])->toBe(1)
         ->and(DropiPedido::where('dropi_orden_id', '90719500')->exists())->toBeTrue();
 });
+
+it('el estatus se guarda al leer la lista, sin esperar el detalle, y no deshace la guía recién generada', function () {
+    fakeDropi([90719700 => detalleDropi(['id' => 90719700]), 90719701 => detalleDropi(['id' => 90719701])]);
+    app(SincronizarDropiWeb::class)->handle('recientes');
+    $estatus = fn (int $id) => DB::table('dropi_web_huellas')->where('dropi_orden_id', $id)->value('estatus_dropi');
+
+    // 701: el ERP acaba de generar su guía; la lista todavía la trae PENDIENTE.
+    DB::table('dropi_web_huellas')->where('dropi_orden_id', 90719701)->update(['estatus_dropi' => 'GUIA_GENERADA', 'huella' => '']);
+    fakeDropi([90719700 => detalleDropi(['id' => 90719700, 'status' => 'EN REPARTO']), 90719701 => detalleDropi(['id' => 90719701])]);
+    app(SincronizarDropiWeb::class)->handle('recientes', 3, 20, 0);
+
+    expect($estatus(90719700))->toBe('EN REPARTO')->and($estatus(90719701))->toBe('GUIA_GENERADA')
+        ->and(DropiPedido::where('dropi_orden_id', '90719700')->value('estado'))->not->toBe(EstadoPedidoDropi::Despachado);
+});
