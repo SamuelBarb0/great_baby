@@ -15,12 +15,15 @@ use App\Modules\Contabilidad\Enums\DestinoFiscal;
 use App\Modules\Contabilidad\Enums\LineaNegocio;
 use App\Modules\Dropi\Actions\VentasDirectas;
 use App\Modules\Dropi\Filament\Pages\VentasDirectasDropi;
+use App\Modules\Dropi\Models\DropiVinculoProducto;
 use App\Modules\Dropi\Models\InventarioMovimiento;
 use App\Modules\Dropi\Models\InventarioUbicacion;
 use App\Modules\Dropi\Models\Producto;
 use App\Modules\Dropi\Models\ProductoVariante;
 use App\Modules\Dropi\Models\VentaDirecta;
+use App\Modules\Dropi\Services\CatalogoDropi;
 use App\Support\PasoNoPermitido;
+use Filament\Actions\Testing\TestAction;
 use Filament\Facades\Filament;
 use Livewire\Livewire;
 use Spatie\Permission\Models\Role;
@@ -495,4 +498,112 @@ it('el botón «Agregar domicilio» depende de que exista DOMICILIO activo, y s�
 
     $dom->update(['activo' => false]);
     expect(VentasDirectas::domicilio())->toBeNull();
+});
+
+/**
+ * La abeja del video de bodega (15-dic-2026): una sola ficha en el ERP, sin
+ * variantes, y en Dropi Negro y Rojo. Con una presentación de 2 cajas, que no es color.
+ */
+function vdAbeja(): Producto
+{
+    Illuminate\Support\Facades\Storage::fake('local');
+    $p = Producto::create(['referencia' => '5907B', 'nombre' => 'ABEJA BAILARINA', 'activo' => true, 'desglose_stock' => false]);
+    $p->forceFill(['precio_dropi' => 28000])->save();
+    InventarioMovimiento::create(['producto_id' => $p->id, 'ubicacion_id' => test()->bodega->id, 'tipo' => 'entrada_compra', 'cantidad' => 10, 'costo_unit' => 9000]);
+    $variacion = fn (int $id, string $nombre) => ['id' => $id, 'sale_price' => 28000, 'suggested_price' => 65000,
+        'attribute_values' => [['value' => $nombre]], 'warehouse_product_variation' => [['stock' => 5]]];
+    Illuminate\Support\Facades\Storage::disk('local')->put(CatalogoDropi::FOTO, json_encode([
+        'leido_at' => now()->toIso8601String(),
+        'productos' => [CatalogoDropi::resumir([
+            'id' => 2253194, 'name' => 'Abejita chiquitica', 'type' => 'VARIABLE', 'sku' => '5907B', 'categories' => [],
+            'warehouse_product' => [], 'gallery' => [],
+            'variations' => [$variacion(2351084, 'Negro'), $variacion(2351083, 'Rojo'), $variacion(2351085, 'X 2 CAJAS')],
+        ])],
+    ]));
+    foreach ([2351084, 2351083, 2351085] as $id) {
+        DropiVinculoProducto::create(['sku_dropi' => "DV-{$id}", 'producto_id' => $p->id]);
+    }
+
+    return $p;
+}
+
+it('un producto sin variantes en el ERP ofrece los colores que tiene en Dropi; los demás no', function () {
+    $abeja = vdAbeja();
+    $conVariantes = Producto::create(['referencia' => 'COCHE-VD', 'nombre' => 'Coche', 'activo' => true, 'desglose_stock' => true]);
+
+    expect(VentasDirectas::variacionesDropi($abeja))->toBe(['Negro', 'Rojo']) // sin «X 2 CAJAS»
+        ->and(VentasDirectas::variacionesDropi($this->producto))->toBe([])
+        ->and(VentasDirectas::variacionesDropi($conVariantes))->toBe([])
+        ->and(VentasDirectas::variacionesDropi(null))->toBe([]);
+});
+
+it('la pistola abre otro renglón cuando el color del anterior ya está escogido', function () {
+    $abeja = vdAbeja();
+
+    // Dos lecturas sin escoger: un renglón con 2 y el aviso.
+    $r = VentasDirectas::agregarPorCodigo([], '5907b');
+    $r = VentasDirectas::agregarPorCodigo($r['items'], '5907b');
+    expect($r['items'])->toHaveCount(1)->and($r['mensaje'])->toContain('ahora 2')->toContain('escoja el color');
+
+    $k = array_key_first($r['items']);
+    $r['items'][$k]['variacion'] = 'Negro';
+    $r = VentasDirectas::agregarPorCodigo($r['items'], '5907b');
+    $items = array_values($r['items']);
+    expect($items)->toHaveCount(2)
+        ->and((float) $items[0]['cantidad'])->toBe(2.0)->and($items[0]['variacion'])->toBe('Negro')
+        ->and((float) $items[1]['cantidad'])->toBe(1.0)->and($items[1]['variacion'])->toBeNull()
+        ->and($items[1]['producto_id'])->toBe($abeja->id);
+
+    // Lo que no tiene colores suma como siempre, sin aviso.
+    $r = VentasDirectas::agregarPorCodigo(VentasDirectas::agregarPorCodigo([], 'CUBO-1')['items'], 'CUBO-1');
+    expect($r['items'])->toHaveCount(1)->and($r['mensaje'])->not->toContain('color');
+});
+
+it('el color escogido sale en la factura y el inventario descuenta del total del producto', function () {
+    $abeja = vdAbeja();
+    $fila = fn (?string $color) => ['producto_id' => $abeja->id, 'variacion' => $color, 'cantidad' => 1, 'precio_unit' => 28000];
+
+    expect(fn () => vdCotizacion([$fila('Negro'), $fila(null)]))->toThrow(PasoNoPermitido::class, 'Escoja el color');
+
+    $v = VentasDirectas::facturar(VentasDirectas::aceptar(vdCotizacion([$fila('Negro'), $fila('Rojo'), $fila(VentasDirectas::SIN_ESPECIFICAR)])), $this->user);
+
+    expect($v->items()->pluck('variacion')->all())->toBe(['Negro', 'Rojo', VentasDirectas::SIN_ESPECIFICAR])
+        ->and(FacturaVenta::find($v->factura_venta_id)->items()->pluck('descripcion')->all())
+        ->toBe(['ABEJA BAILARINA · Negro', 'ABEJA BAILARINA · Rojo', 'ABEJA BAILARINA'])
+        ->and(vdSaldo($abeja->id))->toBe(7)
+        // Una sola salida por las tres, con su costo, como antes.
+        ->and((float) MovimientoContable::where('origen_type', VentaDirecta::class)->where('origen_id', $v->id)->sum('debe'))->toBe(27000.0);
+});
+
+it('en la pantalla: se escanea, se escoge el color, se guarda y al corregir sigue ahí', function () {
+    $abeja = vdAbeja();
+    $this->seed(Database\Seeders\PermisosSeeder::class);
+    $rol = Role::firstOrCreate(['name' => 'Contador', 'guard_name' => 'web']);
+    $rol->syncPermissions(collect(Permisos::MATRIZ)->filter(fn ($roles) => in_array('Contador', $roles, true))
+        ->keys()->flatMap(fn ($s) => Permisos::permisosDe($s))->all());
+    $this->user->assignRole($rol);
+    $this->actingAs($this->user);
+    Filament::setCurrentPanel('admin');
+
+    $p = Livewire::test(VentasDirectasDropi::class)->mountAction('nueva')
+        ->fillForm(['contacto_id' => $this->cliente->id, 'destino_fiscal' => DestinoFiscal::Interno->value, 'motivo_destino' => 'Prueba interna'])
+        ->fillForm(['escanear' => '5907B']);
+    $k = array_key_first($p->get('mountedActions.0.data.items'));
+    // Sin color no guarda.
+    $p->callMountedAction()->assertHasFormErrors(["items.{$k}.variacion"]);
+    expect(VentaDirecta::count())->toBe(0);
+
+    $p->fillForm(["items.{$k}.variacion" => 'Rojo'])->callMountedAction()->assertHasNoFormErrors();
+    $v = VentaDirecta::firstOrFail();
+    expect($v->items->first()->descripcion)->toBe('ABEJA BAILARINA · Rojo');
+
+    // Corregir: aunque Dropi ya no lo tenga en la lista, el color del pedido se conserva.
+    Illuminate\Support\Facades\Storage::disk('local')->delete(CatalogoDropi::FOTO);
+    Illuminate\Support\Once::flush();
+    $c = Livewire::test(VentasDirectasDropi::class)->mountAction(TestAction::make('editar')->table($v));
+    $k = array_key_first($c->get('mountedActions.0.data.items'));
+    expect($c->get("mountedActions.0.data.items.{$k}.variacion"))->toBe('Rojo');
+    $c->fillForm(["items.{$k}.cantidad" => 3])->callMountedAction()->assertHasNoFormErrors();
+    $it = $v->refresh()->items->first();
+    expect($it->descripcion)->toBe('ABEJA BAILARINA · Rojo')->and((float) $it->cantidad)->toBe(3.0);
 });

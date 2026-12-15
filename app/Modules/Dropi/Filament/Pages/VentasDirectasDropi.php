@@ -100,7 +100,7 @@ class VentasDirectasDropi extends PaginaTablaDropi
                 ->placeholder('Escanee con la pistola y se agrega abajo')
                 ->prefixIcon('heroicon-o-qr-code')
                 // `autofocus()` no alcanza dentro del modal (el modal enfoca otra cosa al abrir).
-                ->extraInputAttributes(['autocomplete' => 'off', 'x-init' => 'let n = 0; const f = () => { if ($el.offsetParent && document.activeElement !== $el) $el.focus(); if (document.activeElement !== $el && ++n < 20) setTimeout(f, 100) }; setTimeout(f, 100)', 'x-on:keydown.enter.prevent' => '$el.blur(); setTimeout(() => $el.focus(), 450)'])
+                ->extraInputAttributes(['autocomplete' => 'off', 'data-pistola' => '', 'x-init' => 'let n = 0; const f = () => { if ($el.offsetParent && document.activeElement !== $el) $el.focus(); if (document.activeElement !== $el && ++n < 20) setTimeout(f, 100) }; setTimeout(f, 100)', 'x-on:keydown.enter.prevent' => '$el.blur(); setTimeout(() => $el.focus(), 450)'])
                 ->live(onBlur: true)
                 ->helperText(fn (Get $get) => $get('escaneo_msg') ?: 'O agregue los productos a mano con «Agregar producto».')
                 ->afterStateUpdated(function (?string $state, Get $get, Set $set) {
@@ -125,6 +125,7 @@ class VentasDirectasDropi extends PaginaTablaDropi
                         ->afterStateUpdated(function (Set $set, $state) {
                             $p = $state ? Producto::find($state) : null;
                             $set('variante_id', null);
+                            $set('variacion', null);
                             $set('precio_unit', $p?->precio_dropi ? (float) $p->precio_dropi : null);
                         }),
                     Select::make('variante_id')->label('Variante')->columnSpan(3)
@@ -140,6 +141,21 @@ class VentasDirectasDropi extends PaginaTablaDropi
                                 $set('precio_unit', (float) $v->precio_dropi);
                             }
                         }),
+                    // El ERP lo maneja sin variantes pero en Dropi tiene colores (la
+                    //   abeja, 15-dic-2026): se escoge aquí y sale en la factura.
+                    Select::make('variacion')->label('Color o diseño')->columnSpan(3)
+                        ->options(function (Get $get) {
+                            $lista = VentasDirectas::variacionesDropi(Producto::find($get('producto_id')));
+                            // El que ya tenía el pedido sigue saliendo aunque Dropi lo haya quitado.
+                            $lista = array_values(array_unique(array_filter([...$lista, VentasDirectas::SIN_ESPECIFICAR, $get('variacion')])));
+
+                            return array_combine($lista, $lista);
+                        })
+                        ->visible(fn (Get $get) => filled($get('variacion')) || VentasDirectas::variacionesDropi(Producto::find($get('producto_id'))) !== [])
+                        // Escogido el color, el cursor vuelve a la pistola: si no, la
+                        //   lectura siguiente caería en esta lista.
+                        ->extraInputAttributes(['x-on:change' => "setTimeout(() => document.querySelector('[data-pistola]')?.focus(), 450)"])
+                        ->required()->live(),
                     // Un servicio (domicilio): si se escribe algo aquí, es lo que sale en la factura.
                     TextInput::make('descripcion')->label('Concepto (opcional)')->placeholder('Ej.: Domicilio Cra 27')->maxLength(255)->columnSpan(3)
                         ->visible(fn (Get $get) => VentasDirectas::sinInventario(Producto::find($get('producto_id')))),
@@ -240,7 +256,7 @@ class VentasDirectasDropi extends PaginaTablaDropi
                         'valida_hasta' => $record->valida_hasta?->toDateString(), 'observaciones' => $record->observaciones,
                         'destino_fiscal' => $record->destino_fiscal?->value, 'motivo_destino' => $record->motivo_destino,
                         'items' => $record->items->map(fn ($it) => [
-                            'producto_id' => $it->producto_id, 'variante_id' => $it->variante_id, 'descripcion' => $it->descripcion, 'cantidad' => (float) $it->cantidad,
+                            'producto_id' => $it->producto_id, 'variante_id' => $it->variante_id, 'variacion' => $it->variacion, 'descripcion' => $it->descripcion, 'cantidad' => (float) $it->cantidad,
                             'precio_unit' => (float) $it->precio_unit, 'descuento_pct' => (float) $it->descuento_pct,
                         ])->all(),
                     ])

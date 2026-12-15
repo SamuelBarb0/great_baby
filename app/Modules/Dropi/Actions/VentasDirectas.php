@@ -16,6 +16,7 @@ use App\Modules\Dropi\Models\InventarioUbicacion;
 use App\Modules\Dropi\Models\Producto;
 use App\Modules\Dropi\Models\ProductoVariante;
 use App\Modules\Dropi\Models\VentaDirecta;
+use App\Modules\Dropi\Services\CatalogoDropi;
 use App\Modules\Dropi\Support\CuentasDropi;
 use App\Modules\Inventario\Support\BodegaDeSalida;
 use App\Modules\Inventario\Support\CostoPromedio;
@@ -62,6 +63,26 @@ final class VentasDirectas
         return Producto::where('referencia', self::REF_DOMICILIO)->where('activo', true)->first();
     }
 
+    /** Lo que se escoge cuando el color no está en la lista: no sale en la factura. */
+    public const SIN_ESPECIFICAR = 'Otro / sin especificar';
+
+    /**
+     * Los colores que tiene en Dropi un producto que el ERP maneja sin variantes
+     * (video de bodega, 15-dic-2026: la pistola suma las dos abejas en un renglón
+     * y no deja decir cuál es la negra). Vacío si no tiene o si va por variantes.
+     * Se lee del catálogo una vez por petición: el formulario lo pide por renglón.
+     *
+     * @return list<string>
+     */
+    public static function variacionesDropi(?Producto $p): array
+    {
+        if (! $p || $p->desglose_stock) {
+            return [];
+        }
+
+        return once(fn () => app(CatalogoDropi::class)->variacionesPorProducto())[$p->id] ?? [];
+    }
+
     /** Un servicio (domicilio, empaque…): se factura sin tocar el inventario. */
     public static function sinInventario(?Producto $p): bool
     {
@@ -71,7 +92,7 @@ final class VentasDirectas
     /**
      * @param  array{contacto_id:int, fecha?:?string, valida_hasta?:?string, observaciones?:?string,
      *     destino_fiscal?:?string, motivo_destino?:?string,
-     *     items: list<array{producto_id:int, variante_id?:?int, descripcion?:?string, cantidad:float, precio_unit:float, descuento_pct?:?float}>}  $datos
+     *     items: list<array{producto_id:int, variante_id?:?int, variacion?:?string, descripcion?:?string, cantidad:float, precio_unit:float, descuento_pct?:?float}>}  $datos
      */
     public static function guardar(array $datos, User $quien, ?VentaDirecta $venta = null): VentaDirecta
     {
@@ -92,6 +113,9 @@ final class VentasDirectas
             }
             if (! empty($i['variante_id']) && (int) ProductoVariante::whereKey((int) $i['variante_id'])->value('producto_id') !== $p->id) {
                 throw new PasoNoPermitido("La variante escogida no es de {$p->referencia}.");
+            }
+            if (trim((string) ($i['variacion'] ?? '')) === '' && self::variacionesDropi($p)) {
+                throw new PasoNoPermitido("Escoja el color o diseño de {$p->referencia} · {$p->nombre}.");
             }
             if ((float) ($i['precio_unit'] ?? 0) <= 0) {
                 throw new PasoNoPermitido(self::sinInventario($p)
@@ -119,10 +143,16 @@ final class VentasDirectas
             foreach ($items as $i) {
                 $p = Producto::find((int) $i['producto_id']);
                 $v = ! empty($i['variante_id']) ? ProductoVariante::find((int) $i['variante_id']) : null;
+                // Un producto con variantes ya dice su color con la variante.
+                $variacion = $p->desglose_stock ? '' : mb_substr(trim((string) ($i['variacion'] ?? '')), 0, 120);
+                $detalle = $v
+                    ? collect([$v->color_nombre, $v->diseno_nombre, $v->talla])->filter()->implode(' · ')
+                    : ($variacion === self::SIN_ESPECIFICAR ? '' : $variacion);
                 $venta->items()->create([
                     'producto_id' => $p->id,
                     'variante_id' => $v?->id,
-                    'descripcion' => mb_substr(trim((string) ($i['descripcion'] ?? '')) ?: trim($p->nombre.($v ? ' · '.collect([$v->color_nombre, $v->diseno_nombre, $v->talla])->filter()->implode(' · ') : '')), 0, 255),
+                    'variacion' => $variacion ?: null,
+                    'descripcion' => mb_substr(trim((string) ($i['descripcion'] ?? '')) ?: trim($p->nombre.($detalle !== '' ? ' · '.$detalle : '')), 0, 255),
                     'cantidad' => round((float) $i['cantidad'], 3),
                     'precio_unit' => round((float) $i['precio_unit'], 2),
                     'descuento_pct' => min(100, max(0, (float) ($i['descuento_pct'] ?? 0))),
@@ -175,6 +205,9 @@ final class VentasDirectas
      * suma una unidad si el producto ya está en el pedido o agrega el renglón con
      * el precio de Dropi. Los renglones vacíos se quitan.
      *
+     * Si el color se escoge a mano (ver `variacionesDropi()`), suma al renglón que
+     * todavía no lo tiene; con todos escogidos abre otro, para el color siguiente.
+     *
      * @param  array<string, array<string, mixed>>  $items  los renglones del formulario
      * @return array{items: array<string, array<string, mixed>>, ok: bool, mensaje: string}
      */
@@ -194,12 +227,15 @@ final class VentasDirectas
         $nombre = $producto->referencia.' · '.$producto->nombre
             .($variante ? ' · '.collect([$variante->color_nombre, $variante->diseno_nombre, $variante->talla])->filter()->implode(' · ') : '');
         $items = array_filter($items, fn ($i) => ! empty($i['producto_id']));
+        $pideColor = ! $variante && self::variacionesDropi($producto) !== [];
+        $aviso = $pideColor ? ' · escoja el color abajo' : '';
 
         foreach ($items as $k => $i) {
-            if ((int) $i['producto_id'] === $producto->id && (int) ($i['variante_id'] ?? 0) === (int) ($variante?->id ?? 0)) {
+            if ((int) $i['producto_id'] === $producto->id && (int) ($i['variante_id'] ?? 0) === (int) ($variante?->id ?? 0)
+                && ! ($pideColor && trim((string) ($i['variacion'] ?? '')) !== '')) {
                 $items[$k]['cantidad'] = (float) ($i['cantidad'] ?? 0) + 1;
 
-                return ['items' => $items, 'ok' => true, 'mensaje' => "✓ {$nombre} · ahora {$items[$k]['cantidad']}"];
+                return ['items' => $items, 'ok' => true, 'mensaje' => "✓ {$nombre} · ahora {$items[$k]['cantidad']}{$aviso}"];
             }
         }
 
@@ -207,12 +243,13 @@ final class VentasDirectas
         $items[(string) \Illuminate\Support\Str::uuid()] = [
             'producto_id' => $producto->id,
             'variante_id' => $variante?->id,
+            'variacion' => null,
             'cantidad' => 1,
             'precio_unit' => $precio ? (float) $precio : null,
             'descuento_pct' => 0,
         ];
 
-        return ['items' => $items, 'ok' => true, 'mensaje' => "✓ {$nombre}".($precio ? '' : ' · ponga el precio')];
+        return ['items' => $items, 'ok' => true, 'mensaje' => "✓ {$nombre}".($precio ? '' : ' · ponga el precio').$aviso];
     }
 
     public static function aceptar(VentaDirecta $venta): VentaDirecta

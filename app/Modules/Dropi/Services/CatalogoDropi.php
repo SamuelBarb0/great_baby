@@ -745,6 +745,34 @@ class CatalogoDropi
         return ['leido_at' => $foto['leido_at'], 'productos' => $productos];
     }
 
+    /**
+     * Los colores (o diseños, o tallas) que Dropi tiene de los productos que el
+     * ERP maneja sin variantes, para escogerlos en una venta directa
+     * (15-dic-2026). Sólo los que tienen al menos dos.
+     *
+     * No entran los combos ni las presentaciones de varias unidades («X 2
+     * CAJAS»): no son un color, cambian cuánto sale del inventario.
+     *
+     * @return array<int, list<string>> id del producto del ERP → variaciones
+     */
+    public function variacionesPorProducto(): array
+    {
+        $porProducto = [];
+        foreach ($this->misProductos()['productos'] as $p) {
+            foreach ($p['variaciones'] as $v) {
+                $nombre = trim((string) ($v['variacion'] ?? ''));
+                // `llave_erp` «p:…» = vinculada al producto entero, no a una variante.
+                if ($nombre === '' || $v['combo'] || ! str_starts_with((string) $v['llave_erp'], 'p:')
+                    || DropiVinculoProducto::detectarUnidades($nombre) > 1) {
+                    continue;
+                }
+                $porProducto[(int) $v['producto_erp']][mb_strtoupper($nombre)] ??= $nombre;
+            }
+        }
+
+        return array_map('array_values', array_filter($porProducto, fn ($v) => count($v) > 1));
+    }
+
     /** Lo que se guarda de cada producto de Dropi: lo justo para decidir y mostrar. */
     public static function resumir(array $p): array
     {
