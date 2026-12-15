@@ -6,6 +6,7 @@ use App\Modules\Cartera\Models\MovimientoContable;
 use App\Modules\Contabilidad\Enums\DestinoFiscal;
 use App\Modules\Gerencia\Models\GastoOperativo;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use RuntimeException;
 
 /**
@@ -58,7 +59,7 @@ class RegistrarAsientoGasto
 
         return DB::transaction(function () use ($gasto, $monto) {
             $destino = $this->destinoDe($gasto);
-            $texto = "Gasto {$gasto->numero} — {$gasto->descripcion}";
+            $texto = $this->textoDe($gasto);
 
             return MovimientoContable::registrarAsientoAtomico([
                 $this->linea($gasto, $this->cuentaDeGasto($gasto), $monto, 0, $texto, $destino),
@@ -89,11 +90,13 @@ class RegistrarAsientoGasto
 
         return DB::transaction(function () use ($gasto, $monto) {
             $destino = $this->destinoDe($gasto);
-            $texto = "Gasto {$gasto->numero} — {$gasto->descripcion}".self::SUFIJO_PAGO;
+            $texto = $this->textoDe($gasto).self::SUFIJO_PAGO;
+            // La deuda se cancela el día que se paga, no el día del gasto.
+            $fecha = $gasto->pagado_el ?? $gasto->fecha;
 
             return MovimientoContable::registrarAsientoAtomico([
-                $this->linea($gasto, $this->cuentaPorPagar(), $monto, 0, $texto, $destino),
-                $this->linea($gasto, $this->cuentaDeCaja($gasto), 0, $monto, $texto, $destino),
+                ['fecha' => $fecha] + $this->linea($gasto, $this->cuentaPorPagar(), $monto, 0, $texto, $destino),
+                ['fecha' => $fecha] + $this->linea($gasto, $this->cuentaDeCaja($gasto), 0, $monto, $texto, $destino),
             ]);
         });
     }
@@ -147,7 +150,20 @@ class RegistrarAsientoGasto
     {
         return $gasto->metodo_pago === 'efectivo'
             ? (string) setting('contable.cta_caja_default')
-            : (string) setting('contable.cta_bancos_default');
+            : ($gasto->cuenta_banco ?: (string) setting('contable.cta_bancos_default'));
+    }
+
+    /**
+     * Si lo pagó un tercero, el libro dice a quién se le debe. Se recorta para
+     * que quepa en los 255 de la columna con la marca de pago al final.
+     */
+    private function textoDe(GastoOperativo $gasto): string
+    {
+        if (blank($gasto->acreedor)) {
+            return "Gasto {$gasto->numero} — {$gasto->descripcion}";
+        }
+
+        return "Gasto {$gasto->numero} · lo pagó ".Str::limit($gasto->acreedor, 50).' — '.Str::limit($gasto->descripcion, 140);
     }
 
     /**

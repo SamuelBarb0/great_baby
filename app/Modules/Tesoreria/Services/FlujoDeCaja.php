@@ -140,8 +140,10 @@ class FlujoDeCaja
             'nomina' => (float) Nomina::whereNotNull('pagada_at')
                 ->whereBetween('fecha_pago', [$d, $h])->sum('total_neto'),
 
+            // El día que salió la plata: lo que pagó un tercero se le devuelve
+            // después. Los pagos viejos no lo guardaban y usan la del gasto.
             'gastos_caja' => (float) GastoOperativo::where('estado', 'pagado')
-                ->whereBetween('fecha', [$d, $h])->sum('monto'),
+                ->whereRaw('COALESCE(pagado_el, fecha) BETWEEN ? AND ?', [$d, $h])->sum('monto'),
 
             // Neto de la caja: lo que entró menos lo que salió.
             'movimientos_caja' => (float) MovimientoCaja::whereBetween('fecha', [$d, $h])

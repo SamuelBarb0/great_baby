@@ -73,7 +73,7 @@ it('un gasto pedido desde Dropi nace en Dropi y su asiento sale en Dropi al apro
     Livewire::test(GastosDropi::class)
         ->callAction('nuevo', [
             'fecha' => now()->toDateString(), 'categoria' => 'otros', 'descripcion' => 'Bolsas de empaque',
-            'monto' => 85_000, 'proveedor' => 'Plásticos SAS', 'factura_ref' => 'FE-77', 'metodo_pago' => 'transferencia', 'tipo' => 'gasto',
+            'monto' => 85_000, 'proveedor' => 'Plásticos SAS', 'declara' => 'si', 'factura_ref' => 'FE-77', 'metodo_pago' => 'transferencia', 'tipo' => 'gasto',
         ])
         ->assertHasNoActionErrors();
 

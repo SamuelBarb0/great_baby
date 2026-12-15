@@ -1221,6 +1221,8 @@ Route::middleware(['web', 'auth'])->group(function () {
         ->name('cartera.factura.pdf');
     Route::get('/cartera/pago/{pago}/comprobante/{i}', [\App\Http\Controllers\Cartera\PagoComprobanteController::class, 'ver'])
         ->whereNumber('i')->name('cartera.pago.comprobante');
+    Route::get('/gastos/{gasto}/soporte/{i}', [\App\Http\Controllers\App\GastoSoporteController::class, 'ver'])
+        ->whereNumber('i')->name('gastos.soporte');
 
     Route::get('/catalogo/variante/{variante}/qr', [CodigoBarrasController::class, 'qr'])->name('catalogo.variante.qr');
     Route::get('/catalogo/variante/{variante}/barcode', [CodigoBarrasController::class, 'barcode'])->name('catalogo.variante.barcode');

@@ -8,7 +8,9 @@ use App\Modules\Contabilidad\Enums\LineaNegocio;
 use App\Modules\Contabilidad\Models\MovimientoCaja;
 use App\Modules\Contabilidad\Support\CatalogoGastos;
 use App\Modules\Gerencia\Models\GastoOperativo;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -29,7 +31,11 @@ final class Gastos
 
     /**
      * @param array{fecha:string, categoria:string, descripcion:string, monto:float, proveedor?:?string,
-     *     factura_ref?:?string, metodo_pago:string, tipo:string, notas?:?string} $data
+     *     factura_ref?:?string, metodo_pago:string, tipo:string, notas?:?string,
+     *     acreedor?:?string, adjuntos?:?array, declara?:?bool, motivo_destino?:?string} $data
+     *     `acreedor`: quién lo pagó por nosotros, o sea a quién se le debe.
+     *     `declara`: lo que respondió quien lo registra; sin respuesta se
+     *     deduce de si trae factura.
      */
     public static function crear(array $data, User $quien, LineaNegocio $linea = LineaNegocio::GreatBaby): GastoOperativo
     {
@@ -42,6 +48,17 @@ final class Gastos
          * lo cambie si la factura aparece despues.
          */
         $sinFactura = trim((string) ($data['factura_ref'] ?? '')) === '';
+        $declara = $data['declara'] ?? ! $sinFactura;
+        $motivo = trim((string) ($data['motivo_destino'] ?? ''));
+        unset($data['declara']);
+
+        if ($declara && $sinFactura) {
+            throw ValidationException::withMessages([
+                'factura_ref' => 'Para declararlo hace falta el número de la factura del proveedor.',
+            ]);
+        }
+
+        $data['acreedor'] = self::nombreDeAcreedor($data['acreedor'] ?? null);
 
         return GastoOperativo::create([
             ...$data,
@@ -49,10 +66,48 @@ final class Gastos
             'solicita_id' => $quien->id,
             'estado' => 'pendiente',
             'cuenta_puc' => CatalogoGastos::cuentaDe($data['categoria']),
-            'destino_fiscal' => $sinFactura ? DestinoFiscal::Interno : DestinoFiscal::Siigo,
-            'motivo_destino' => $sinFactura ? 'Sin factura del proveedor' : null,
+            'destino_fiscal' => $declara ? DestinoFiscal::Siigo : DestinoFiscal::Interno,
+            'motivo_destino' => $declara ? null : ($motivo ?: ($sinFactura ? 'Sin factura del proveedor' : 'No se declara')),
             'linea_negocio' => $linea,
         ]);
+    }
+
+    /**
+     * El mismo acreedor siempre escrito igual: «great baby » y «Great Baby»
+     * son una sola deuda, no dos.
+     */
+    public static function nombreDeAcreedor(?string $nombre): ?string
+    {
+        $nombre = Str::squish((string) $nombre);
+        if ($nombre === '') {
+            return null;
+        }
+
+        return self::acreedores()->first(fn (string $a) => Str::lower($a) === Str::lower($nombre)) ?? $nombre;
+    }
+
+    /** Los que ya se han usado, con Great Baby siempre de primero. */
+    public static function acreedores(): Collection
+    {
+        return collect(['Great Baby'])
+            ->merge(GastoOperativo::whereNotNull('acreedor')->distinct()->orderBy('acreedor')->pluck('acreedor'))
+            ->unique(fn (string $a) => Str::lower($a))->values();
+    }
+
+    /** Suma soportes (voucher, recibo, factura) a los que ya tenga; no reemplaza ninguno. */
+    public static function adjuntar(GastoOperativo $g, array $rutas): GastoOperativo
+    {
+        $rutas = array_values(array_filter($rutas, 'filled'));
+        if ($rutas === []) {
+            return $g;
+        }
+
+        return DB::transaction(function () use ($g, $rutas) {
+            $fresco = GastoOperativo::whereKey($g->id)->lockForUpdate()->firstOrFail();
+            $fresco->update(['adjuntos' => [...($fresco->adjuntos ?? []), ...$rutas]]);
+
+            return $fresco;
+        });
     }
 
     public static function aprobar(GastoOperativo $g, User $quien): GastoOperativo
@@ -89,16 +144,26 @@ final class Gastos
     /**
      * Si sale en efectivo, de qué caja: el movimiento se crea acá para que
      * aterrice en el arqueo de ese día y la plata que falta tenga explicación.
+     *
+     * Lo que pagó un tercero se le devuelve a él: ahí hay que decir de qué
+     * banco (o caja) sale, porque el banco por defecto es el de Great Baby y
+     * la deuda quedaría «pagada» con la plata de quien la cobra.
      */
-    public static function pagar(GastoOperativo $g, User $quien, ?int $cajaId): GastoOperativo
+    public static function pagar(GastoOperativo $g, User $quien, ?int $cajaId, ?string $metodo = null, ?string $cuentaBanco = null, ?string $fecha = null): GastoOperativo
     {
         abort_unless($quien->esContable(), 403);
         abort_unless($g->estado === 'aprobado', 422, 'Sólo aprobados pueden marcarse pagados.');
 
-        DB::transaction(function () use ($g, $quien, $cajaId) {
+        abort_if(filled($g->acreedor) && ! $cajaId && blank($cuentaBanco), 422,
+            "Este gasto lo pagó {$g->acreedor}: págalo desde Gastos · Dropi, diciendo de qué banco o caja sale.");
+
+        DB::transaction(function () use ($g, $quien, $cajaId, $metodo, $cuentaBanco, $fecha) {
             $g->update([
                 'estado' => 'pagado',
                 'caja_id' => $cajaId,
+                'metodo_pago' => $metodo ?? $g->metodo_pago,
+                'cuenta_banco' => $cuentaBanco,
+                'pagado_el' => $fecha,
             ]);
 
             if ($cajaId) {
@@ -107,9 +172,10 @@ final class Gastos
                     'fecha' => now('America/Bogota')->toDateString(),
                     'tipo' => 'gasto',
                     'descripcion' => "Gasto {$g->numero} · {$g->descripcion}",
-                    // El proveedor es a quien se le entregó la plata; si no
-                    // hay, queda quien lo solicitó, que es quien la recibió.
-                    'entregado_a' => $g->proveedor ?: ($g->solicita?->name ?? 'Sin registrar'),
+                    // El proveedor es a quien se le entregó la plata (o el
+                    // tercero que ya le había pagado); si no hay, queda quien
+                    // lo solicitó, que es quien la recibió.
+                    'entregado_a' => $g->acreedor ?: $g->proveedor ?: ($g->solicita?->name ?? 'Sin registrar'),
                     'valor' => $g->monto,
                     'user_id' => $quien->id,
                 ]);

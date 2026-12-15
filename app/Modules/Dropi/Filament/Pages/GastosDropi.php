@@ -14,6 +14,7 @@ use App\Modules\Gerencia\Models\GastoOperativo;
 use BackedEnum;
 use Filament\Actions\Action;
 use Filament\Forms\Components\DatePicker;
+use Filament\Forms\Components\FileUpload;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
@@ -21,14 +22,19 @@ use Filament\Notifications\Notification;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Tables\Columns\Summarizers\Sum;
 use Filament\Tables\Columns\TextColumn;
+use Filament\Tables\Filters\Filter;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
+use Illuminate\Support\Arr;
 use Illuminate\Validation\ValidationException;
 
 /**
  * «Gastos» de la línea Dropi: pedirlos, aprobarlos (se causan en el libro),
  * pagarlos (de caja o banco) y reclasificarlos. Mismas acciones que /app
  * (Contabilidad\Actions\Gastos); todo lo que nace acá es de Dropi.
+ *
+ * Lo que paga Great Baby (u otro) por Dropi queda como deuda con él, con su
+ * voucher y diciendo si se declara (audios del 15-dic-2026).
  */
 class GastosDropi extends PaginaTablaDropi
 {
@@ -46,6 +52,9 @@ class GastosDropi extends PaginaTablaDropi
 
     public const METODOS = ['transferencia' => 'Transferencia', 'efectivo' => 'Efectivo', 'tarjeta' => 'Tarjeta', 'nequi' => 'Nequi', 'daviplata' => 'Daviplata'];
 
+    /** Opción de «Cómo se paga» que no es un medio de pago: lo pagó otro y se le debe. */
+    private const POR_PAGAR = 'por_pagar';
+
     protected static function rutaEnErp(): string
     {
         return '/app/gastos';
@@ -55,6 +64,54 @@ class GastosDropi extends PaginaTablaDropi
     {
         // En /app quien no es contable sólo ve los suyos; acá es la vista contable.
         return $u->esContable();
+    }
+
+    /** El voucher lo abre quien ve esta pantalla, y sólo si el gasto es de Dropi. */
+    public static function puedeVerSoporte(GastoOperativo $g): bool
+    {
+        return $g->linea_negocio === LineaNegocio::Dropi && static::canAccess();
+    }
+
+    /** Lo aprobado sin pagar: cuánto se le debe a cada quien que pagó por Dropi, y el resto. */
+    public function resumen(): array
+    {
+        $deudas = static::ejesDropi()->aplicar(GastoOperativo::query()->where('estado', 'aprobado'))
+            ->selectRaw('acreedor, SUM(monto) as total')->groupBy('acreedor')->orderByDesc('total')->toBase()->get();
+        $porAprobar = (float) static::ejesDropi()->aplicar(GastoOperativo::query()->where('estado', 'pendiente'))->sum('monto');
+        $cop = fn (float $v) => '$ '.number_format($v, 0, ',', '.');
+
+        return [
+            ['label' => 'Por aprobar', 'valor' => $cop($porAprobar)],
+            ...$deudas->whereNotNull('acreedor')->map(fn ($d) => ['label' => "Se le debe a {$d->acreedor}", 'valor' => $cop((float) $d->total)])->values()->all(),
+            ['label' => 'Otros gastos por pagar', 'valor' => $cop((float) $deudas->whereNull('acreedor')->sum('total'))],
+        ];
+    }
+
+    /** Foto o PDF del voucher, recibo o factura, en el disco privado (ruta gastos.soporte). */
+    private static function campoSoportes(string $label): FileUpload
+    {
+        return FileUpload::make('soportes')->label($label)
+            ->multiple()->maxFiles(5)
+            ->disk('local')->directory('soportes-gastos')->visibility('private')
+            ->acceptedFileTypes(['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'application/pdf'])
+            ->maxSize(10240)
+            ->helperText('Foto o PDF, hasta 10 MB cada uno.');
+    }
+
+    /** Las cuentas de banco del plan que reciben movimiento. */
+    private static function bancos(): array
+    {
+        return PlanCuenta::query()->where('permite_movimiento', true)->where('activa', true)
+            ->where(fn ($q) => $q->where('codigo', 'like', '1110%')->orWhere('codigo', 'like', '1120%')
+                ->orWhere('codigo', (string) setting('contable.cta_bancos_default')))
+            ->where('nombre', 'not like', 'D. fiscal%')
+            ->orderBy('codigo')->get()
+            ->mapWithKeys(fn ($c) => [$c->codigo => "{$c->codigo} · {$c->nombre}"])->all();
+    }
+
+    private static function enEfectivo(GastoOperativo $g, Get $get): bool
+    {
+        return ($get('metodo_pago') ?? $g->metodo_pago) === 'efectivo';
     }
 
     protected function getHeaderActions(): array
@@ -68,17 +125,38 @@ class GastosDropi extends PaginaTablaDropi
                         ->options(fn () => collect(CatalogoGastos::todos())->map(fn ($t) => $t['etiqueta'])->all()),
                     TextInput::make('descripcion')->label('Descripción')->required()->maxLength(200),
                     TextInput::make('monto')->numeric()->required()->minValue(0.01)->prefix('$'),
-                    TextInput::make('proveedor')->label('A quién se le paga')->maxLength(200),
-                    TextInput::make('factura_ref')->label('Factura del proveedor')->maxLength(100)
-                        ->helperText('Sin factura queda interno: no se declara ante la DIAN.'),
-                    Select::make('metodo_pago')->label('Cómo se paga')->required()->options(self::METODOS)->default('transferencia'),
+                    TextInput::make('proveedor')->label('A quién se le compró')->maxLength(200),
+                    Select::make('declara')->label('¿Se declara ante la DIAN?')->required()->live()
+                        ->options(['si' => 'Sí, hay factura para declarar', 'no' => 'No, queda interno']),
+                    TextInput::make('factura_ref')->maxLength(100)
+                        ->label(fn (Get $get) => $get('declara') === 'si' ? 'Número de la factura del proveedor' : 'Número del recibo (opcional)')
+                        ->required(fn (Get $get) => $get('declara') === 'si'),
+                    TextInput::make('motivo_destino')->label('Por qué no se declara')->maxLength(300)
+                        ->default('Sin factura del proveedor')
+                        ->visible(fn (Get $get) => $get('declara') === 'no')->required(),
+                    Select::make('metodo_pago')->label('Cómo se paga')->required()->live()->default('transferencia')
+                        ->options([self::POR_PAGAR => 'Lo pagó Great Baby u otro (se le queda debiendo)'] + self::METODOS),
+                    TextInput::make('acreedor')->label('¿Quién lo pagó? A él se le queda debiendo')->maxLength(100)
+                        ->default('Great Baby')->datalist(fn () => Gastos::acreedores()->all())
+                        ->visible(fn (Get $get) => $get('metodo_pago') === self::POR_PAGAR)->required(),
+                    self::campoSoportes('Voucher, recibo o factura (opcional)'),
                     Select::make('tipo')->required()->options(['gasto' => 'Gasto', 'reembolso' => 'Reembolso'])->default('gasto'),
                     Textarea::make('notas')->maxLength(500),
                 ])
                 ->action(function (array $data) {
-                    $g = Gastos::crear($data, auth()->user(), LineaNegocio::Dropi);
+                    $debe = $data['metodo_pago'] === self::POR_PAGAR;
+                    $g = Gastos::crear([
+                        ...Arr::except($data, ['soportes']),
+                        'declara' => $data['declara'] === 'si',
+                        // Con qué se le devuelve a quien lo pagó se dice al pagarle.
+                        'metodo_pago' => $debe ? 'transferencia' : $data['metodo_pago'],
+                        'acreedor' => $debe ? $data['acreedor'] : null,
+                        'adjuntos' => array_values($data['soportes'] ?? []) ?: null,
+                    ], auth()->user(), LineaNegocio::Dropi);
                     Notification::make()->title("Solicitud {$g->numero} creada")
-                        ->body('Queda pendiente de aprobación.')->success()->send();
+                        ->body($g->acreedor
+                            ? "Al aprobarlo queda como deuda con {$g->acreedor}."
+                            : 'Queda pendiente de aprobación.')->success()->send();
                 }),
             ...parent::getHeaderActions(),
         ];
@@ -95,6 +173,11 @@ class GastosDropi extends PaginaTablaDropi
                     ->formatStateUsing(fn ($state) => CatalogoGastos::todos()[$state]['etiqueta'] ?? $state),
                 TextColumn::make('descripcion')->label('Descripción')->searchable()->wrap(),
                 TextColumn::make('proveedor')->placeholder('—')->toggleable(),
+                TextColumn::make('acreedor')->label('Lo pagó')->placeholder('—')->searchable()->toggleable(),
+                TextColumn::make('destino_fiscal')->label('¿Se declara?')->badge()->toggleable()
+                    ->formatStateUsing(fn ($state) => $state === DestinoFiscal::Siigo ? 'Sí' : 'No')
+                    ->color(fn ($state) => $state === DestinoFiscal::Siigo ? 'success' : 'gray')
+                    ->tooltip(fn (GastoOperativo $record) => $record->motivo_destino),
                 TextColumn::make('cuenta_puc')->label('Cuenta')->toggleable(),
                 TextColumn::make('solicita.name')->label('Pidió')->toggleable(),
                 TextColumn::make('monto')->money('COP')->alignEnd()->sortable()
@@ -107,6 +190,10 @@ class GastosDropi extends PaginaTablaDropi
             ->defaultSort('fecha', 'desc')
             ->filters([
                 SelectFilter::make('estado')->options(['pendiente' => 'Pendiente', 'aprobado' => 'Aprobado', 'pagado' => 'Pagado', 'rechazado' => 'Rechazado']),
+                SelectFilter::make('acreedor')->label('Lo pagó')
+                    ->options(fn () => Gastos::acreedores()->mapWithKeys(fn ($a) => [$a => $a])->all()),
+                Filter::make('por_pagar')->label('Sólo lo que se debe')->toggle()
+                    ->query(fn ($query) => $query->where('estado', 'aprobado')),
             ])
             ->recordActions([
                 Action::make('aprobar')->label('Aprobar')->icon('heroicon-o-check')->color('success')
@@ -126,17 +213,44 @@ class GastosDropi extends PaginaTablaDropi
                     }),
                 Action::make('pagar')->label('Pagar')->icon('heroicon-o-banknotes')->color('primary')
                     ->visible(fn (GastoOperativo $record) => $record->estado === 'aprobado' && (bool) auth()->user()?->esContable())
-                    ->modalDescription(fn (GastoOperativo $record) => $record->metodo_pago === 'efectivo'
-                        ? 'Es en efectivo: decí de qué caja sale, así cuadra el arqueo del día.'
-                        : 'Sale del banco y cancela la obligación en el libro.')
-                    ->schema(fn (GastoOperativo $record) => $record->metodo_pago === 'efectivo' ? [
-                        Select::make('caja_id')->label('Caja')->required()
+                    ->modalHeading(fn (GastoOperativo $record) => $record->acreedor
+                        ? "Pagarle a {$record->acreedor} el gasto {$record->numero}" : "Pagar el gasto {$record->numero}")
+                    ->modalDescription(fn (GastoOperativo $record) => '$'.number_format((float) $record->monto, 0, ',', '.')
+                        .' · '.$record->descripcion.'. Cancela la deuda en el libro.')
+                    ->schema(fn (GastoOperativo $record) => [
+                        // El medio sólo se pregunta si lo pagó otro: en los demás ya se dijo al registrarlo.
+                        Select::make('metodo_pago')->label('Cómo se le paga')->required()->live()->options(self::METODOS)
+                            ->default($record->metodo_pago)->visible(filled($record->acreedor)),
+                        Select::make('cuenta_banco')->label('De qué banco sale')->required()->searchable()->options(fn () => self::bancos())
+                            ->default($record->acreedor ? null : (string) setting('contable.cta_bancos_default'))
+                            ->visible(fn (Get $get) => ! self::enEfectivo($record, $get)),
+                        DatePicker::make('fecha_pago')->label('Fecha del pago')->required()
+                            ->default(now('America/Bogota')->toDateString())
+                            ->maxDate(now('America/Bogota')->toDateString())
+                            ->visible(fn (Get $get) => ! self::enEfectivo($record, $get)),
+                        Select::make('caja_id')->label('De qué caja sale')->required()
+                            ->helperText('Así cuadra el arqueo de hoy.')
+                            ->visible(fn (Get $get) => self::enEfectivo($record, $get))
                             ->options(fn () => Caja::activas()->whereIn('tipo', ['menor', 'general'])->orderBy('codigo')->get()
                                 ->mapWithKeys(fn ($c) => [$c->id => "{$c->codigo} · {$c->nombre}"])->all()),
-                    ] : [])
+                        self::campoSoportes('Voucher del pago (opcional)'),
+                    ])
                     ->action(function (GastoOperativo $record, array $data) {
-                        Gastos::pagar($record, auth()->user(), isset($data['caja_id']) ? (int) $data['caja_id'] : null);
+                        Gastos::pagar($record, auth()->user(), isset($data['caja_id']) ? (int) $data['caja_id'] : null,
+                            $data['metodo_pago'] ?? null, $data['cuenta_banco'] ?? null,
+                            $data['fecha_pago'] ?? now('America/Bogota')->toDateString());
+                        Gastos::adjuntar($record, $data['soportes'] ?? []);
                         Notification::make()->title("Gasto {$record->numero} pagado y registrado en el libro")->success()->send();
+                    }),
+                Action::make('soportes')->icon('heroicon-o-paper-clip')->color('gray')
+                    ->label(fn (GastoOperativo $record) => ($n = count($record->adjuntos ?? [])) ? "Voucher ({$n})" : 'Subir voucher')
+                    ->modalHeading(fn (GastoOperativo $record) => "Soportes del gasto {$record->numero}")
+                    ->modalContent(fn (GastoOperativo $record) => view('dropi.partials.soportes-gasto', ['gasto' => $record]))
+                    ->schema([self::campoSoportes('Agregar voucher, recibo o factura')->required()])
+                    ->modalSubmitActionLabel('Guardar')
+                    ->action(function (GastoOperativo $record, array $data) {
+                        Gastos::adjuntar($record, $data['soportes']);
+                        Notification::make()->title("Soporte guardado en {$record->numero}")->success()->send();
                     }),
                 Action::make('reclasificar')->label('Reclasificar')->icon('heroicon-o-adjustments-horizontal')->color('gray')
                     ->visible(fn (GastoOperativo $record) => (bool) auth()->user()?->esContable() && $record->estado !== 'rechazado')

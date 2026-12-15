@@ -1,0 +1,234 @@
+<?php
+
+/**
+ * Gastos de Dropi que pagó Great Baby (audios y video del 15-dic-2026).
+ *
+ *  · Queda la deuda con quien pagó, se ve cuánto es y se cancela al pagarle,
+ *    diciendo de qué banco sale y con la fecha en que se paga.
+ *  · El voucher se sube al registrar, al pagar o después, y es privado.
+ *  · Se dice si se declara: «sí» pide la factura, «no» pide el motivo.
+ */
+
+use App\Auth\Permisos;
+use App\Models\User;
+use App\Modules\Cartera\Models\MovimientoContable;
+use App\Modules\Contabilidad\Actions\Gastos;
+use App\Modules\Contabilidad\Enums\DestinoFiscal;
+use App\Modules\Contabilidad\Enums\LineaNegocio;
+use App\Modules\Contabilidad\Models\Caja;
+use App\Modules\Contabilidad\Models\MovimientoCaja;
+use App\Modules\Contabilidad\Models\PlanCuenta;
+use App\Modules\Dropi\Filament\Pages\GastosDropi;
+use App\Modules\Gerencia\Models\GastoOperativo;
+use App\Modules\Tesoreria\Services\FlujoDeCaja;
+use Filament\Facades\Filament;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Storage;
+use Livewire\Livewire;
+use Spatie\Permission\Models\Role;
+
+uses(RefreshDatabase::class);
+
+beforeEach(function () {
+    Queue::fake();
+    Storage::fake('local');
+    \App\Support\Reglas::limpiarRequestCache();
+    $this->seed(Database\Seeders\PermisosSeeder::class);
+    Filament::setCurrentPanel('admin');
+
+    $rol = Role::firstOrCreate(['name' => 'Contador', 'guard_name' => 'web']);
+    $rol->syncPermissions(collect(Permisos::MATRIZ)->filter(fn ($roles) => in_array('Contador', $roles, true))
+        ->keys()->flatMap(fn ($s) => Permisos::permisosDe($s))->all());
+    $this->contadora = User::factory()->create();
+    $this->contadora->assignRole($rol);
+    $this->aracely = User::factory()->create();
+    $this->aracely->assignRole(Role::firstOrCreate(['name' => 'Aracely', 'guard_name' => 'web']));
+
+    foreach ([cta('cta_bancos_default') => 'Bancolombia Great Baby', '11200599' => 'Banco de Dropi', '11050501' => 'Caja general'] as $codigo => $nombre) {
+        PlanCuenta::firstOrCreate(['codigo' => (string) $codigo], ['nombre' => $nombre, 'clase' => '1', 'nivel' => 5,
+            'naturaleza' => 'debito', 'permite_movimiento' => true, 'activa' => true]);
+    }
+});
+
+/** El caso del video: domicilio de bolsas, $7.000, lo pagó Great Baby. */
+function domicilioDelVideo(array $extra = []): array
+{
+    return array_merge([
+        'fecha' => now('America/Bogota')->subDays(3)->toDateString(), 'categoria' => 'envios', 'descripcion' => 'domicilios bolsas',
+        'monto' => 7_000, 'proveedor' => 'Domiciliario', 'declara' => 'no', 'factura_ref' => '629',
+        'motivo_destino' => 'Recibo sin factura', 'metodo_pago' => 'por_pagar', 'acreedor' => 'great baby ', 'tipo' => 'gasto',
+    ], $extra);
+}
+
+function registrarGasto(array $datos): GastoOperativo
+{
+    Livewire::test(GastosDropi::class)->callAction('nuevo', $datos)->assertHasNoActionErrors();
+
+    return GastoOperativo::latest('id')->firstOrFail();
+}
+
+function saldoPorPagar(): float
+{
+    $q = MovimientoContable::where('cuenta_puc', cta('cta_gastos_por_pagar'));
+
+    return round((float) (clone $q)->sum('haber') - (float) (clone $q)->sum('debe'), 2);
+}
+
+it('lo que pagó Great Baby queda como deuda con él y al pagarle queda en cero', function () {
+    $this->actingAs($this->aracely);
+    $g = registrarGasto(domicilioDelVideo());
+
+    expect($g->acreedor)->toBe('Great Baby')
+        ->and($g->metodo_pago)->toBe('transferencia')
+        ->and($g->linea_negocio)->toBe(LineaNegocio::Dropi)
+        // «629» es el número de un recibo: tenerlo no lo vuelve declarable.
+        ->and($g->factura_ref)->toBe('629')
+        ->and($g->destino_fiscal)->toBe(DestinoFiscal::Interno)
+        ->and($g->motivo_destino)->toBe('Recibo sin factura');
+
+    // Sin aprobar todavía no es deuda.
+    expect(collect(Livewire::test(GastosDropi::class)->instance()->resumen())->pluck('label'))->not->toContain('Se le debe a Great Baby');
+
+    Livewire::test(GastosDropi::class)->callTableAction('aprobar', $g)->assertHasNoTableActionErrors();
+    expect(saldoPorPagar())->toBe(7_000.0)
+        ->and(collect(Livewire::test(GastosDropi::class)->instance()->resumen())->firstWhere('label', 'Se le debe a Great Baby')['valor'])->toBe('$ 7.000')
+        ->and(MovimientoContable::where('origen_id', $g->id)->first()->descripcion)->toContain('lo pagó Great Baby');
+    Livewire::test(GastosDropi::class)->assertSee('Se le debe a Great Baby');
+
+    // Sin decir el banco no deja: el de por defecto es el de Great Baby.
+    Livewire::test(GastosDropi::class)->callTableAction('pagar', $g, ['metodo_pago' => 'transferencia'])
+        ->assertHasTableActionErrors(['cuenta_banco']);
+    expect($g->fresh()->estado)->toBe('aprobado');
+
+    $hoy = now('America/Bogota')->toDateString();
+    Livewire::test(GastosDropi::class)->callTableAction('pagar', $g, ['metodo_pago' => 'nequi', 'cuenta_banco' => '11200599', 'fecha_pago' => $hoy])
+        ->assertHasNoTableActionErrors();
+
+    $banco = MovimientoContable::where('origen_id', $g->id)->where('cuenta_puc', '11200599')->firstOrFail();
+    expect(saldoPorPagar())->toBe(0.0)
+        ->and($g->fresh()->estado)->toBe('pagado')
+        ->and($g->fresh()->metodo_pago)->toBe('nequi')
+        ->and((float) $banco->haber)->toBe(7_000.0)
+        // El gasto es de hace 3 días; la plata sale hoy.
+        ->and($banco->fecha->toDateString())->toBe($hoy)
+        ->and(MovimientoContable::where('cuenta_puc', cta('cta_bancos_default'))->exists())->toBeFalse();
+});
+
+it('reclasificarlo después de pagado conserva el banco y la fecha del pago', function () {
+    $this->actingAs($this->aracely);
+    $g = registrarGasto(domicilioDelVideo());
+    Gastos::aprobar($g, $this->aracely);
+    $hoy = now('America/Bogota')->toDateString();
+    Gastos::pagar($g->fresh(), $this->aracely, null, 'transferencia', '11200599', $hoy);
+
+    Gastos::reclasificar($g->fresh(), $g->cuenta_puc, DestinoFiscal::Interno, 'Sigue interno');
+
+    expect(MovimientoContable::where('origen_id', $g->id)->count())->toBe(4)
+        ->and(MovimientoContable::where('origen_id', $g->id)->where('cuenta_puc', '11200599')->firstOrFail()->fecha->toDateString())->toBe($hoy)
+        ->and(saldoPorPagar())->toBe(0.0);
+});
+
+it('si se le paga en efectivo sale de una caja y se le entrega a quien lo pagó', function () {
+    $this->actingAs($this->aracely);
+    $caja = Caja::create(['codigo' => 'CM-01', 'nombre' => 'Caja menor', 'tipo' => 'menor', 'cuenta_puc' => '11050501', 'saldo_inicial' => 100_000, 'activa' => true]);
+    $g = registrarGasto(domicilioDelVideo());
+    Gastos::aprobar($g, $this->aracely);
+
+    Livewire::test(GastosDropi::class)->callTableAction('pagar', $g, ['metodo_pago' => 'efectivo', 'caja_id' => $caja->id])
+        ->assertHasNoTableActionErrors();
+
+    expect(MovimientoCaja::firstOrFail()->entregado_a)->toBe('Great Baby')
+        ->and($g->fresh()->caja_id)->toBe($caja->id)
+        ->and($g->fresh()->cuenta_banco)->toBeNull()
+        ->and(saldoPorPagar())->toBe(0.0);
+});
+
+it('/app no lo paga con el banco por defecto', function () {
+    $g = GastoOperativo::create(['numero' => 'GO-T1', 'fecha' => now(), 'categoria' => 'envios', 'descripcion' => 'x', 'monto' => 7_000,
+        'metodo_pago' => 'transferencia', 'tipo' => 'gasto', 'estado' => 'aprobado', 'acreedor' => 'Great Baby',
+        'solicita_id' => $this->aracely->id, 'linea_negocio' => LineaNegocio::Dropi]);
+
+    $this->actingAs($this->contadora)->post("/app/gastos/{$g->id}/pagado")->assertStatus(422);
+    expect($g->fresh()->estado)->toBe('aprobado');
+});
+
+it('declararlo exige la factura y no declararlo exige el motivo', function () {
+    $this->actingAs($this->contadora);
+    $intento = fn (array $d) => Livewire::test(GastosDropi::class)->callAction('nuevo', domicilioDelVideo($d));
+
+    $intento(['declara' => null])->assertHasActionErrors(['declara']);
+    $intento(['declara' => 'si', 'factura_ref' => null])->assertHasActionErrors(['factura_ref']);
+    $intento(['declara' => 'no', 'motivo_destino' => null])->assertHasActionErrors(['motivo_destino']);
+    $intento(['acreedor' => null])->assertHasActionErrors(['acreedor']);
+    expect(GastoOperativo::count())->toBe(0);
+
+    $g = registrarGasto(domicilioDelVideo(['declara' => 'si', 'factura_ref' => 'FE-1', 'metodo_pago' => 'efectivo']));
+    expect($g->destino_fiscal)->toBe(DestinoFiscal::Siigo)
+        ->and($g->motivo_destino)->toBeNull()
+        // No lo pagó otro: no se le debe a nadie en particular.
+        ->and($g->acreedor)->toBeNull();
+});
+
+it('el voucher se sube al registrar, al pagar o después, y no reemplaza los anteriores', function () {
+    $this->actingAs($this->aracely);
+    $g = registrarGasto(domicilioDelVideo(['soportes' => [UploadedFile::fake()->image('recibo.jpg')]]));
+    expect($g->adjuntos)->toHaveCount(1);
+
+    Livewire::test(GastosDropi::class)->callTableAction('soportes', $g, ['soportes' => [UploadedFile::fake()->create('factura.pdf', 20, 'application/pdf')]])
+        ->assertHasNoTableActionErrors();
+    Gastos::aprobar($g->fresh(), $this->aracely);
+    Livewire::test(GastosDropi::class)->callTableAction('pagar', $g, ['metodo_pago' => 'transferencia', 'cuenta_banco' => '11200599',
+        'fecha_pago' => now('America/Bogota')->toDateString(), 'soportes' => [UploadedFile::fake()->image('voucher.png')]])
+        ->assertHasNoTableActionErrors();
+
+    $adjuntos = $g->fresh()->adjuntos;
+    expect($adjuntos)->toHaveCount(3)->and($adjuntos[0])->toBe($g->adjuntos[0]);
+    foreach ($adjuntos as $ruta) {
+        Storage::disk('local')->assertExists($ruta);
+    }
+
+    $this->get(route('gastos.soporte', [$g->id, 2]))->assertOk();
+    $this->get(route('gastos.soporte', [$g->id, 9]))->assertNotFound();
+});
+
+it('el voucher no lo abre quien no ve los gastos de Dropi', function () {
+    $this->actingAs($this->aracely);
+    $g = registrarGasto(domicilioDelVideo(['soportes' => [UploadedFile::fake()->image('recibo.jpg')]]));
+
+    $this->actingAs(User::factory()->create())->get(route('gastos.soporte', [$g->id, 0]))->assertForbidden();
+
+    // Ni por acá los de las otras empresas.
+    $g->update(['linea_negocio' => LineaNegocio::GreatBaby]);
+    $this->actingAs($this->aracely)->get(route('gastos.soporte', [$g->id, 0]))->assertForbidden();
+
+    auth()->logout();
+    $this->get(route('gastos.soporte', [$g->id, 0]))->assertRedirect();
+});
+
+it('«Sólo lo que se debe» y «Lo pagó» filtran la lista', function () {
+    $this->actingAs($this->aracely);
+    $deuda = registrarGasto(domicilioDelVideo());
+    Gastos::aprobar($deuda, $this->aracely);
+    $propio = registrarGasto(domicilioDelVideo(['metodo_pago' => 'transferencia']));
+
+    Livewire::test(GastosDropi::class)->filterTable('por_pagar', true)->assertCanSeeTableRecords([$deuda])->assertCanNotSeeTableRecords([$propio]);
+    Livewire::test(GastosDropi::class)->filterTable('acreedor', 'Great Baby')->assertCanSeeTableRecords([$deuda])->assertCanNotSeeTableRecords([$propio]);
+});
+
+it('el flujo de caja lo cuenta el día que salió la plata', function () {
+    GastoOperativo::create(['numero' => 'GO-T2', 'fecha' => '2026-11-20', 'pagado_el' => '2026-12-05', 'categoria' => 'envios', 'descripcion' => 'x',
+        'monto' => 7_000, 'metodo_pago' => 'transferencia', 'tipo' => 'gasto', 'estado' => 'pagado', 'solicita_id' => $this->aracely->id]);
+    $gastos = fn ($d, $h) => app(FlujoDeCaja::class)->realesDelPeriodo(\Illuminate\Support\Carbon::parse($d), \Illuminate\Support\Carbon::parse($h))['gastos_caja'];
+
+    expect($gastos('2026-11-01', '2026-11-30'))->toBe(0.0)->and($gastos('2026-12-01', '2026-12-31'))->toBe(7_000.0);
+});
+
+it('un texto largo cabe en el libro', function () {
+    $this->actingAs($this->aracely);
+    $g = registrarGasto(domicilioDelVideo(['descripcion' => str_repeat('a', 200), 'acreedor' => str_repeat('b', 100)]));
+    Gastos::aprobar($g, $this->aracely);
+    Gastos::pagar($g->fresh(), $this->aracely, null, 'transferencia', '11200599', now()->toDateString());
+    expect(MovimientoContable::where('origen_id', $g->id)->count())->toBe(4);
+});

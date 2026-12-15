@@ -23,9 +23,12 @@ class GastoOperativo extends Model
         // gasto no deja rastro de cuál cajón se vació y el arqueo del día no
         // tiene con qué explicar los billetes que faltan.
         'caja_id',
+        // Quién lo pagó por nosotros (se le debe), de qué banco salió y cuándo.
+        'acreedor', 'cuenta_banco', 'pagado_el',
     ];
     protected $casts = [
         'fecha' => 'date',
+        'pagado_el' => 'date',
         'monto' => 'decimal:2',
         'adjuntos' => 'array',
         // Sin el cast vuelven como string y cualquier `->label()` revienta.
