@@ -11,7 +11,7 @@ use Illuminate\Support\Facades\Log;
 class DropiWebSyncCommand extends Command
 {
     protected $signature = 'dropi:web-sync
-        {modo=recientes : recientes | ventana | transito | pagos}
+        {modo=recientes : recientes | ventana | pendientes | transito | pagos}
         {--dias=3 : Ventana en días para el modo ventana}
         {--max-detalles=120 : Máximo de pedidos a detallar por vuelta}';
 

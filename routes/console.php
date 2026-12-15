@@ -156,7 +156,10 @@ Schedule::command('gb:purgar-fotos-empaque')->dailyAt('03:30')->withoutOverlappi
 //   Solo corre con DROPI_WEB_SYNC=true y una sesión conectada en Dropi → Conexión Dropi.
 $dropiWebSync = fn () => (bool) config('dropi.web.sync_activo');
 Schedule::command('dropi:web-sync recientes')->everyFifteenSeconds()->withoutOverlapping(2)->when($dropiWebSync);
-Schedule::command('dropi:web-sync ventana')->everyMinute()->withoutOverlapping(10)->when($dropiWebSync);
+Schedule::command('dropi:web-sync ventana')->everyMinute()->withoutOverlapping(10)->when($dropiWebSync)->skip(fn () => now()->minute % 5 === 0);
+// Lo que está por empacar, creado cuando sea (15-dic-2026: 25 órdenes confirmadas
+//   tarde no entraron). En su minuto no corre «ventana», para no alargar el cron.
+Schedule::command('dropi:web-sync pendientes')->everyFiveMinutes()->withoutOverlapping(10)->when($dropiWebSync);
 Schedule::command('dropi:web-sync transito')->everyTenMinutes()->withoutOverlapping(30)->when($dropiWebSync);
 // Lo que el ERP tiene sin despachar, pedido por pedido contra Dropi: los que el
 //   dropshipper edita (Dropi los reemplaza) no vuelven a salir en la lista y se

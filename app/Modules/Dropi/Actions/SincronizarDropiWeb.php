@@ -19,6 +19,9 @@ use Lorisleiva\Actions\Concerns\AsAction;
  *   recientes · cada 15 s — la primera página, del más nuevo al más viejo:
  *               pedidos nuevos y cambios de los de hoy.
  *   ventana   · cada minuto — pedidos creados en los últimos días.
+ *   pendientes · cada 5 min — lo que está por empacar (PENDIENTE y
+ *               GUIA_GENERADA) sin importar cuándo se creó: una orden que el
+ *               vendedor confirma días después ya no sale en las otras dos.
  *   transito  · cada 10 min — pedidos en camino, por estado: entregas,
  *               devoluciones y novedades de pedidos viejos.
  *   pagos     · cada 30 min — pedidos entregados que el ERP aún no tiene
@@ -52,6 +55,15 @@ class SincronizarDropiWeb
         protected ConciliarWalletDropi $wallet,
     ) {}
 
+    /** Lo que bodega todavía tiene por sacar. */
+    public const ESTADOS_POR_EMPACAR = ['PENDIENTE', 'GUIA_GENERADA'];
+
+    /** Parte de la vuelta que puede gastar la lista; el resto es para traer los pedidos. */
+    protected const PARTE_LISTA = 0.5;
+
+    /** Por cuál página sigue cada vuelta que no alcanzó a leer la lista entera. */
+    protected const CACHE_PAGINA = 'dropi:sync:pagina:';
+
     /** Días tras la entrega en que se sigue buscando el pago (Dropi paga en ~1, máx. 3). */
     public const DIAS_BUSCANDO_PAGO = 15;
 
@@ -71,11 +83,20 @@ class SincronizarDropiWeb
     protected ?float $limite = null;
 
     /**
+     * Hasta cuándo puede leer la lista (15-dic-2026): con 1.716 órdenes en tres
+     * días, listarlas tomaba 68 s de los 40 de la vuelta y no se traía ninguna;
+     * 25 pendientes de Dropi se quedaron por fuera del ERP.
+     */
+    protected ?float $limiteLista = null;
+
+    /**
      * @return array{modo:string, vistos:int, cambiados:int, nuevos:int, actualizados:int, errores:int, pagos:int}
      */
     public function handle(string $modo = 'recientes', int $dias = 3, int $maxPaginas = 20, int $maxDetalles = 120): array
     {
-        $this->limite = microtime(true) + (int) config('dropi.web.segundos_por_vuelta', 40);
+        $segundos = (int) config('dropi.web.segundos_por_vuelta', 40);
+        $this->limite = microtime(true) + $segundos;
+        $this->limiteLista = microtime(true) + $segundos * self::PARTE_LISTA;
         try {
             $r = $this->sincronizar($modo, $dias, $maxPaginas, $maxDetalles);
         } catch (\Throwable $e) {
@@ -119,16 +140,23 @@ class SincronizarDropiWeb
         $orden = ['orderBy' => 'id', 'orderDirection' => 'desc'];
         $lista = match ($modo) {
             'recientes' => $this->client->pedidosCrudos($orden, 0, 50)['objects'],
-            'ventana' => $this->paginar($orden + [
+            'ventana' => $this->paginar($modo, $orden + [
                 'filter_date_by' => 'Order Date',
                 'from' => now()->subDays($dias)->format('Y-m-d'),
+                'until' => now()->format('Y-m-d'),
+            ], $maxPaginas),
+            // 30 días: en Dropi quedan PENDIENTE de 2024 que nadie va a sacar.
+            'pendientes' => $this->paginar($modo, $orden + [
+                'status' => implode(',', self::ESTADOS_POR_EMPACAR),
+                'filter_date_by' => 'Order Date',
+                'from' => now()->subDays(30)->format('Y-m-d'),
                 'until' => now()->format('Y-m-d'),
             ], $maxPaginas),
             // Dropi acepta varios estados separados por coma: una sola consulta
             //   paginada (~2 s por página de 100) en vez de una por estado.
             //   Solo los creados en los últimos 30 días: las devoluciones viejas se
             //   quedan en DEVOLUCION para siempre y hay páginas de 5 MB.
-            'transito' => $this->paginar($orden + [
+            'transito' => $this->paginar($modo, $orden + [
                 'status' => implode(',', self::ESTADOS_EN_CAMINO),
                 'filter_date_by' => 'Order Date',
                 'from' => now()->subDays(30)->format('Y-m-d'),
@@ -274,13 +302,23 @@ class SincronizarDropiWeb
         return $ids;
     }
 
-    /** @return array<int, array> */
-    protected function paginar(array $filtros, int $maxPaginas): array
+    /**
+     * La lista, página por página, hasta donde alcance su parte del tiempo. Si
+     * no se lee entera, la vuelta siguiente sigue donde quedó ésta: así se
+     * recorre toda en varias vueltas en vez de leer siempre el principio.
+     *
+     * @return array<int, array>
+     */
+    protected function paginar(string $modo, array $filtros, int $maxPaginas): array
     {
+        $clave = self::CACHE_PAGINA . $modo;
+        $primera = (int) Cache::get($clave, 0);
         $todos = [];
-        for ($p = 0; $p < $maxPaginas; $p++) {
+        $sigue = 0;
+        for ($p = $primera; $p < $primera + $maxPaginas; $p++) {
             // La primera página siempre; las demás, si queda tiempo.
-            if ($p > 0 && $this->sinTiempo()) {
+            if ($p > $primera && $this->limiteLista !== null && microtime(true) >= $this->limiteLista) {
+                $sigue = $p;
                 break;
             }
             try {
@@ -288,8 +326,10 @@ class SincronizarDropiWeb
             } catch (\App\Modules\Dropi\Exceptions\DropiSesionNoDisponible $e) {
                 throw $e;
             } catch (\Throwable $e) {
-                // Una página lenta no tumba la vuelta: se procesa lo que ya llegó.
+                // Una página lenta no tumba la vuelta: se procesa lo que ya llegó,
+                //   y la siguiente arranca después de ella para no quedarse ahí.
                 Log::warning('dropi.web.pagina_error', ['filtros' => $filtros, 'pagina' => $p, 'msg' => mb_substr($e->getMessage(), 0, 200)]);
+                $sigue = $p + 1;
                 break;
             }
             array_push($todos, ...$objetos);
@@ -297,6 +337,7 @@ class SincronizarDropiWeb
                 break;
             }
         }
+        $sigue > 0 ? Cache::put($clave, $sigue, 3600) : Cache::forget($clave);
 
         return $todos;
     }

@@ -197,3 +197,55 @@ it('con el tiempo de la vuelta agotado no se queda esperando a Dropi: lo que fal
 
     expect(DropiPedido::whereIn('dropi_orden_id', ['90719548', '90719549'])->count())->toBe(2);
 });
+
+it('leer la lista no se gasta el tiempo de traer los pedidos, y la vuelta siguiente sigue donde quedó (15-dic-2026)', function () {
+    // Tres páginas (100, 100 y 1): cada una tarda más que la parte de la lista.
+    $ids = range(90001000, 90001200);
+    $inicios = [];
+    Http::fake(function ($request) use ($ids, &$inicios) {
+        if (preg_match('#/orders/myorders/v2/(\d+)$#', parse_url($request->url(), PHP_URL_PATH), $m)) {
+            return Http::response(['is_succesfull' => true, 'data' => ['objects' => detalleDropi(['id' => (int) $m[1]])]]);
+        }
+        $inicios[] = (int) $request['start'];
+        usleep(1_050_000);
+        $pagina = array_slice($ids, (int) $request['start'], 100);
+
+        return Http::response(['is_succesfull' => true, 'data' => ['objects' => array_map(fn ($id) => resumenLista(detalleDropi(['id' => $id])), $pagina)]]);
+    });
+    config()->set('dropi.web.segundos_por_vuelta', 2);
+    $sync = app(SincronizarDropiWeb::class);
+
+    $r = $sync->handle('ventana', 3, 20, 2);
+    expect($r['vistos'])->toBe(100)->and($r['nuevos'])->toBeGreaterThan(0);
+
+    $sync->handle('ventana', 3, 20, 1);
+    $sync->handle('ventana', 3, 20, 1);
+    $sync->handle('ventana', 3, 20, 1);
+
+    // Recorre las tres y, al llegar al final, vuelve a empezar.
+    expect($inicios)->toBe([0, 100, 200, 0]);
+});
+
+it('una página que falla no deja la lectura trabada en ella', function () {
+    $inicios = [];
+    Http::fake(function ($request) use (&$inicios) {
+        $inicios[] = (int) $request['start'];
+
+        return Http::response(['is_succesfull' => false, 'message' => 'Too Many Attempts.'], 429);
+    });
+    $sync = app(SincronizarDropiWeb::class);
+    $sync->handle('pendientes');
+    $sync->handle('pendientes');
+
+    expect(array_values(array_unique($inicios)))->toBe([0, 100]);
+});
+
+it('«pendientes» pide lo que está por empacar sin el límite de 3 días y trae lo que faltaba', function () {
+    fakeDropi([98987493 => detalleDropi(['id' => 98987493, 'created_at' => now()->subDays(15)->format('Y-m-d\TH:i:s')])]);
+
+    $r = app(SincronizarDropiWeb::class)->handle('pendientes');
+
+    expect($r['nuevos'])->toBe(1)
+        ->and(DropiPedido::where('dropi_orden_id', '98987493')->exists())->toBeTrue();
+    Http::assertSent(fn ($q) => ($q['status'] ?? null) === 'PENDIENTE,GUIA_GENERADA' && $q['from'] === now()->subDays(30)->format('Y-m-d'));
+});
