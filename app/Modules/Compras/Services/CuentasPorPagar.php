@@ -33,18 +33,19 @@ use Illuminate\Support\Collection;
 class CuentasPorPagar
 {
     /**
+     * @param bool $conSinFactura también lo recibido a lo que le falta el número de la factura.
      * @return Collection<int, array{
      *     recepcion_id:int, numero:string, proveedor:string, proveedor_id:int|null,
      *     factura:string|null, fecha:string, vencimiento:string, dias_mora:int,
      *     valor:float, abonado:float, saldo:float
      * }>
      */
-    public function pendientes(?FiltroEjes $ejes = null): Collection
+    public function pendientes(?FiltroEjes $ejes = null, bool $conSinFactura = false): Collection
     {
         $recepciones = RecepcionCompra::query()
             ->with(['orden:id,proveedor_id,condicion_credito_id,tipo', 'orden.importaciones:compras_importaciones.id,fecha_zarpe', 'orden.proveedor:id,nombre_completo,numero_documento'])
             ->where('estado', 'confirmada')
-            ->whereNotNull('factura_proveedor')
+            ->when(! $conSinFactura, fn ($q) => $q->whereNotNull('factura_proveedor'))
             ->when($ejes, fn ($q) => $ejes->aplicar($q))
             ->get();
 

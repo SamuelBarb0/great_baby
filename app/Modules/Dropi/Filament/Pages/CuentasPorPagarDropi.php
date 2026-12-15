@@ -7,6 +7,7 @@ use App\Models\User;
 use App\Modules\Cartera\Actions\RegistrarPagoProveedor;
 use App\Modules\Compras\Models\RecepcionCompra;
 use App\Modules\Compras\Services\CuentasPorPagar;
+use App\Modules\Dropi\Filament\Support\InformePorPagar;
 use App\Modules\Dropi\Filament\Support\PaginaTablaDropi;
 use BackedEnum;
 use Filament\Actions\Action;
@@ -69,6 +70,11 @@ class CuentasPorPagarDropi extends PaginaTablaDropi
             ['label' => 'Por vencer', 'valor' => $cop($r['por_vencer'])],
             ['label' => 'Facturas · proveedores', 'valor' => $r['facturas'] . ' · ' . $r['proveedores']],
         ];
+    }
+
+    protected function getHeaderActions(): array
+    {
+        return [InformePorPagar::accion(), ...parent::getHeaderActions()];
     }
 
     /** Los conceptos de retención que tienen regla activa (los mismos que ofrece /app). */

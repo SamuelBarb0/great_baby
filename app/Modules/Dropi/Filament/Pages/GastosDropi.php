@@ -11,6 +11,8 @@ use App\Modules\Contabilidad\Models\Caja;
 use App\Modules\Contabilidad\Models\PlanCuenta;
 use App\Modules\Contabilidad\Support\CatalogoGastos;
 use App\Modules\Dropi\Actions\RegistrarTerceroDropi;
+use App\Modules\Dropi\Filament\Support\CampoPesos;
+use App\Modules\Dropi\Filament\Support\InformePorPagar;
 use App\Modules\Dropi\Filament\Support\PaginaTablaDropi;
 use App\Modules\Gerencia\Models\GastoOperativo;
 use BackedEnum;
@@ -196,7 +198,7 @@ class GastosDropi extends PaginaTablaDropi
                     Select::make('categoria')->label('Tipo de gasto')->required()
                         ->options(fn () => collect(CatalogoGastos::todos())->map(fn ($t) => $t['etiqueta'])->all()),
                     TextInput::make('descripcion')->label('Descripción')->required()->maxLength(200),
-                    TextInput::make('monto')->numeric()->required()->minValue(0.01)->prefix('$'),
+                    CampoPesos::make('monto')->required(),
                     self::campoTercero('proveedor_id', 'A quién se le compró')->required(),
                     Select::make('declara')->label('¿Se declara ante la DIAN?')->required()->live()
                         ->options(['si' => 'Sí, hay factura para declarar', 'no' => 'No, queda interno']),
@@ -231,6 +233,7 @@ class GastosDropi extends PaginaTablaDropi
                             ? "Al aprobarlo queda como deuda con {$g->acreedor}."
                             : "Al aprobarlo queda como deuda con {$g->proveedor}.")->success()->send();
                 }),
+            InformePorPagar::accion(),
             ...parent::getHeaderActions(),
         ];
     }
