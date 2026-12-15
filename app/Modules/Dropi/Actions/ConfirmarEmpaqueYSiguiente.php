@@ -17,14 +17,14 @@ class ConfirmarEmpaqueYSiguiente
 
     /**
      * Cierra el registro de empaque, cambia estado a Empacado y retorna las métricas.
-     * Bloquea si aún faltan unidades por pickear, si quien confirma no es quien
-     * empezó el empaque, o si la bodega no tiene saldo (lo frena el descuento).
+     * Bloquea si aún faltan unidades por pickear o si quien confirma no es quien
+     * empezó el empaque. Sin saldo en bodega cierra igual y lo avisa.
      *
      * @param  bool  $completarFaltantes  «✅ Confirmar empaque» de la estación (27-nov-2026:
      *                                    «es como si ya hubieras empacado todo»): lo que
      *                                    falte por escanear se da por empacado, y queda
      *                                    contado en el registro y la bitácora.
-     * @return array{duracion_seg:int, items:int, msg:string, a_mano:int}
+     * @return array{duracion_seg:int, items:int, msg:string, a_mano:int, sin_descontar:int}
      */
     public function handle(int $pedidoId, int $operarioId, ?array $ubicacion = null, bool $completarFaltantes = false): array
     {
@@ -92,15 +92,12 @@ class ConfirmarEmpaqueYSiguiente
                     + Trazabilidad::payload($ubicacion),
             );
 
-            // El empaque no se frena cuando una referencia no tiene existencias
-            // en ninguna bodega (mismo criterio del despacho B2B), pero quien
-            // empaca tiene que saberlo: ese inventario no bajó.
-            $aviso = '';
-            $sinDescontar = SalidaInventarioDropi::unidadesDescontables($pedido)
-                - SalidaInventarioDropi::unidadesFuera($pedido->id);
-            if ($sinDescontar > 0) {
-                $aviso = " ⚠ {$sinDescontar} unidad(es) no bajaron del inventario: no hay existencias cargadas en bodega.";
-            }
+            // El empaque no se frena por falta de saldo, pero quien empaca tiene
+            // que saberlo: el paquete sale y esas unidades quedan por descontar.
+            $sinDescontar = SalidaInventarioDropi::unidadesPendientes($pedido->id);
+            $aviso = $sinDescontar > 0
+                ? " ⚠ El paquete puede salir. {$sinDescontar} unidad(es) sin saldo en el ERP quedaron en «Salió sin descontar»."
+                : '';
 
             return [
                 'duracion_seg' => $duracion,
@@ -108,6 +105,7 @@ class ConfirmarEmpaqueYSiguiente
                 'msg' => "Pedido {$pedido->guia} empacado en " . gmdate('i:s', $duracion)
                     . ($faltan > 0 ? " · {$faltan} unidad(es) confirmada(s) sin escanear" : '') . $aviso,
                 'a_mano' => $faltan,
+                'sin_descontar' => $sinDescontar,
             ];
         });
     }

@@ -158,7 +158,7 @@ it('valoriza la carga inicial y le pone a lo ya vendido el costo que le faltó',
     // Se vendió antes de tener costo: egreso en $0 y sin asiento.
     $this->travelTo(CarbonImmutable::parse('2026-11-21 15:00', 'America/Bogota'));
     $pedido = valPedido('GV-1', 'DP-1', 3);
-    DB::transaction(fn () => app(SalidaInventarioDropi::class)->descontar($pedido->refresh(), $this->user->id, false));
+    DB::transaction(fn () => app(SalidaInventarioDropi::class)->descontar($pedido->refresh(), $this->user->id));
     expect(SalidaInventarioDropi::costosDeSalida($pedido->id)['p:'.$p->id])->toBe(0.0)
         ->and(MovimientoContable::where('origen_type', DropiPedido::class)->where('origen_id', $pedido->id)->exists())->toBeFalse();
 
@@ -211,7 +211,7 @@ it('valoriza la carga inicial y le pone a lo ya vendido el costo que le faltó',
 
     // Y lo que se empaca desde ahora ya sale con costo.
     $nuevo = valPedido('GV-2', 'DP-1', 2);
-    DB::transaction(fn () => app(SalidaInventarioDropi::class)->descontar($nuevo->refresh(), $this->user->id, false));
+    DB::transaction(fn () => app(SalidaInventarioDropi::class)->descontar($nuevo->refresh(), $this->user->id));
     expect(SalidaInventarioDropi::costosDeSalida($nuevo->id)['p:'.$p->id])->toBe(10000.0);
 });
 

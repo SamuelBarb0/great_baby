@@ -322,7 +322,7 @@ it('lo impreso sin stock en el ERP también llega a empaque, marcado; con «Exig
         ->and(\App\Modules\Dropi\Actions\ProcesarEscaneoEmpaque::run(codigo: 'ER-71', pedidoActivoId: null, operarioId: $this->otro->id)['tipo'])->toBe('error');
 });
 
-it('al escanear lo último sale el sticker desde el ERP y, sin foto obligatoria, se confirma solo (la señora Lahida, 25-nov-2026)', function () {
+it('al escanear lo último, sin foto obligatoria, se confirma solo ese pedido y la guía espera al cierre (25-nov y 15-dic-2026)', function () {
     $p = erPedido('ER-60', 'ER-VOL', '2026-11-24 09:00');
     DropiPedido::whereKey($p->id)->update(['sticker_path' => 'colombia/guias/er-60.pdf']);
 
@@ -330,15 +330,16 @@ it('al escanear lo último sale el sticker desde el ERP y, sin foto obligatoria,
     Livewire::test(EstacionEmpaque::class)
         ->set('codigo', 'ER-VOL')->call('escanear')
         ->assertSet('pedidoActivoId', $p->id)
-        ->assertDispatched('empaque-completo', sticker: route('dropi.pedido.sticker', $p), confirmar: true);
+        ->assertDispatched('empaque-completo', pedido: $p->id)
+        ->assertNotDispatched('empaque-imprimir');
 
-    // Con foto obligatoria sale el sticker, pero se espera la foto para confirmar.
+    // Con foto obligatoria se espera la foto y el botón para confirmar.
     Reglas::set('empaque.foto_obligatoria', '1');
     $q = erPedido('ER-61', 'ER-TAP', '2026-11-24 09:10');
     $this->actingAs($this->otro);
     Livewire::test(EstacionEmpaque::class)
         ->set('codigo', 'ER-TAP')->call('escanear')
-        ->assertDispatched('empaque-completo', sticker: null, confirmar: false);
+        ->assertNotDispatched('empaque-completo');
     expect($q->fresh()->estado)->toBe(EstadoPedidoDropi::Alistando);
 });
 
@@ -363,7 +364,7 @@ it('mientras falte algo del pedido no se imprime ni se confirma', function () {
         ->assertNotDispatched('empaque-completo');
 
     $lw->set('codigo', 'ER-TAP')->call('escanear')
-        ->assertDispatched('empaque-completo', confirmar: true);
+        ->assertDispatched('empaque-completo', pedido: $p->id);
 });
 
 it('«Confirmar empaque» da por empacado lo que falte, imprime la guía y abre el siguiente (27-nov-2026)', function () {
@@ -475,16 +476,16 @@ it('«Dejar para después» manda el pedido al final de la fila y abre el siguie
     $lw->call('cancelarPedido')->set('codigo', 'ER-A1')->call('escanear')->assertSet('pedidoActivoId', $a->id);
 });
 
-it('con todo escaneado, confirmar no vuelve a imprimir la guía (ya salió con el último escaneo)', function () {
+it('con todo escaneado, la guía sale al confirmar y no antes (15-dic-2026)', function () {
     $p = erPedido('ER-95', 'ER-VOL', '2026-11-24 09:00');
     DropiPedido::whereKey($p->id)->update(['sticker_path' => 'colombia/guias/er-95.pdf']);
 
     $this->actingAs($this->empacador);
     Livewire::test(EstacionEmpaque::class)
         ->set('codigo', 'ER-95')->call('escanear')
-        ->set('codigo', 'ER-VOL')->call('escanear')
+        ->set('codigo', 'ER-VOL')->call('escanear')->assertNotDispatched('empaque-imprimir')
         ->call('confirmarYSiguiente')
-        ->assertNotDispatched('empaque-imprimir');
+        ->assertDispatched('empaque-imprimir', pedido: $p->id, origen: 'estacion');
 
     expect($p->fresh()->estado)->toBe(EstadoPedidoDropi::Empacado)
         ->and(EmpaqueRegistro::where('pedido_id', $p->id)->value('items_escaneados'))->toBe(1);

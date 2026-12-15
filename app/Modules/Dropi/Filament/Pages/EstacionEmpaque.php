@@ -10,6 +10,7 @@ use App\Modules\Dropi\Enums\EstadoPedidoDropi;
 use App\Modules\Dropi\Models\DropiPedido;
 use App\Modules\Dropi\Models\EmpaqueRegistro;
 use App\Modules\Dropi\Support\ColaDeEmpaque;
+use App\Modules\Dropi\Support\ImpresionesDeGuia;
 use BackedEnum;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
@@ -404,10 +405,13 @@ class EstacionEmpaque extends Page
     }
 
     /**
-     * Con lo último escaneado sale el sticker y, sin foto obligatoria, se
-     * confirma solo (señora Lahida, 25-nov-2026: «uno solo escanea y ahí
-     * imprime la guía»; son cientos de paquetes). Lo hace el navegador:
-     * imprime desde el ERP y confirma con la ubicación del equipo, como el botón.
+     * Con lo último escaneado, sin foto obligatoria, el empaque se confirma solo
+     * (señora Lahida, 25-nov-2026: «uno solo escanea y ahí imprime la guía»; son
+     * cientos de paquetes). Lo hace el navegador, con la ubicación del equipo.
+     *
+     * La guía sale cuando el empaque YA cerró (15-dic-2026): antes se imprimía
+     * aquí mismo y, si el cierre fallaba, el paquete quedaba armado y con guía,
+     * pero el pedido volvía a la fila y se armaba otra vez.
      */
     private function alCompletar(): void
     {
@@ -416,15 +420,21 @@ class EstacionEmpaque extends Page
             return;
         }
 
-        $this->dispatch('empaque-completo',
-            sticker: $pedido->stickerUrl() ? route('dropi.pedido.sticker', $pedido) : null,
-            confirmar: ! (bool) setting('empaque.foto_obligatoria', true),
-        );
+        // Con foto obligatoria se espera la foto y el botón «Confirmar empaque».
+        if (! (bool) setting('empaque.foto_obligatoria', true)) {
+            $this->dispatch('empaque-completo', pedido: $pedido->id);
+        }
     }
 
-    public function confirmarYSiguiente(?array $gps = null): void
+    /**
+     * @param  ?int  $pedidoId  El pedido que se estaba viendo al confirmar. La
+     *                          confirmación sola y el botón pueden llegar seguidos:
+     *                          la segunda encontraba abierto el siguiente de la fila
+     *                          y lo daba por empacado sin escanear nada (15-dic-2026).
+     */
+    public function confirmarYSiguiente(?array $gps = null, ?int $pedidoId = null): void
     {
-        if (! $this->pedidoActivoId) {
+        if (! $this->pedidoActivoId || ($pedidoId !== null && $pedidoId !== $this->pedidoActivoId)) {
             return;
         }
 
@@ -457,14 +467,21 @@ class EstacionEmpaque extends Page
             //   «tiene que ser aquí en admin/estacion-empaque»). Queda en «Mis
             //   stickers de hoy» para imprimirla o reintentarla.
             $guia = GenerarGuiaDropi::alEmpacar($pedidoId, auth()->id());
-            $n = Notification::make()->title($res['msg'])->body(trim((string) ($guia['texto'] ?? '')) ?: null);
-            ($guia['error'] ?? false) ? $n->warning()->persistent()->send() : $n->success()->send();
-
-            // Sin el último escaneo la guía no salió sola: sale ahora.
+            // El empaque ya cerró: ahora sí sale la guía, una sola vez. Si ya había
+            //   salido por esta impresora no se repite; para eso está «Reimprimir».
             $empacado = DropiPedido::find($pedidoId);
-            if (($res['a_mano'] ?? 0) > 0 && $empacado?->stickerUrl()) {
-                $this->dispatch('empaque-imprimir', sticker: route('dropi.pedido.sticker', $empacado));
+            $yaImpresa = '';
+            if ($empacado?->stickerUrl()) {
+                if (ImpresionesDeGuia::enEstacion($empacado)) {
+                    $yaImpresa = ' La guía ya se imprimió ' . ImpresionesDeGuia::ultima($empacado) . ': si no la tienes, está en «Mis stickers de hoy».';
+                } else {
+                    $this->imprimirGuia($empacado, ImpresionesDeGuia::ESTACION);
+                }
+                // Que el aviso no mande a imprimirla otra vez: ya salió o está saliendo.
+                $guia['texto'] = str_replace(': imprime el sticker.', $yaImpresa === '' ? ': se está imprimiendo.' : '.', (string) ($guia['texto'] ?? ''));
             }
+            $n = Notification::make()->title($res['msg'])->body(trim(($guia['texto'] ?? '') . $yaImpresa) ?: null);
+            ($guia['error'] ?? false) || $yaImpresa !== '' || $res['sin_descontar'] > 0 ? $n->warning()->persistent()->send() : $n->success()->send();
 
             // El siguiente de la cola se abre solo: escanear → confirmar → siguiente
             //   (24-nov-2026: «entre menos clics, mejor»; son 300 a 800 paquetes).
@@ -475,13 +492,84 @@ class EstacionEmpaque extends Page
                     ? ' No quedan pedidos con el producto escogido: quita «🎯 Empacar solo» para seguir con la pila.'
                     : ' No quedan guías impresas: el siguiente llega solo cuando Aracely imprima.');
             // El siguiente ya se había empezado (7-dic-2026): que se oiga y se lea.
+            $sig = $yaImpresa . $sig;
             $yaEmpezado = $abierto ? (string) ($this->ultimoResultado['ya_empezado'] ?? '') : '';
             $sig .= $yaEmpezado !== '' ? ' ' . $yaEmpezado : '';
 
-            $this->dispatch('empaque-scan', sonido: ($guia['error'] ?? false) || $yaEmpezado !== '' ? 'warn' : 'ok', mensaje: '✅ ' . $res['msg'] . ($guia['texto'] ?? '') . $sig);
+            $this->dispatch('empaque-scan', sonido: ($guia['error'] ?? false) || $yaEmpezado !== '' || $yaImpresa !== '' || ($res['sin_descontar'] ?? 0) > 0 ? 'warn' : 'ok', mensaje: '✅ ' . $res['msg'] . ($guia['texto'] ?? '') . $sig);
         } catch (\Throwable $e) {
-            Notification::make()->title('No se pudo confirmar')->body($e->getMessage())->danger()->send();
+            // En grande y con sonido: un aviso que se va solo no lo vio nadie.
+            $mensaje = '⛔ El empaque NO quedó cerrado y la guía no se imprimió: ' . $e->getMessage();
+            $this->ultimoResultado = ['tipo' => 'error', 'mensaje' => $mensaje, 'sonido' => 'error'];
+            $this->dispatch('empaque-scan', sonido: 'error', mensaje: $mensaje);
+            Notification::make()->title('El empaque no quedó cerrado')->body($e->getMessage())->danger()->persistent()->send();
         }
+    }
+
+    /** El navegador la imprime y avisa con `guiaImpresa` cuando la mandó a la impresora. */
+    private function imprimirGuia(DropiPedido $pedido, string $origen): void
+    {
+        $this->dispatch('empaque-imprimir', sticker: route('dropi.pedido.sticker', $pedido), pedido: $pedido->id, origen: $origen);
+    }
+
+    /** La guía salió hacia la impresora: queda quién y a qué hora. */
+    #[\Livewire\Attributes\Renderless]
+    public function guiaImpresa(int $pedidoId, string $origen): void
+    {
+        ImpresionesDeGuia::registrar([$pedidoId],
+            $origen === ImpresionesDeGuia::ESTACION ? ImpresionesDeGuia::ESTACION : ImpresionesDeGuia::REIMPRESION,
+            (int) auth()->id());
+    }
+
+    /**
+     * Los botones «🖨» de la estación (15-dic-2026). Si la guía ya salió, o el
+     * empaque todavía no cierra, pregunta primero: cada guía de más es un paquete
+     * que se puede armar dos veces.
+     */
+    public function reimprimir(int $pedidoId): void
+    {
+        $pedido = DropiPedido::withTrashed()->find($pedidoId);
+        if (! $pedido?->stickerUrl()) {
+            $this->dispatch('empaque-scan', sonido: 'error', mensaje: 'Este pedido todavía no tiene guía para imprimir.');
+
+            return;
+        }
+
+        self::avisoAlImprimir($pedido) === null
+            ? $this->imprimirGuia($pedido, ImpresionesDeGuia::REIMPRESION)
+            : $this->mountAction('reimprimirGuia', ['pedido' => $pedido->id]);
+    }
+
+    private static function avisoAlImprimir(DropiPedido $pedido): ?string
+    {
+        if ($ultima = ImpresionesDeGuia::ultima($pedido)) {
+            return "La guía {$pedido->guia} ya se imprimió {$ultima}. Imprímela otra vez sólo si se dañó o se perdió, y bota la anterior.";
+        }
+
+        return in_array($pedido->estado, [EstadoPedidoDropi::Pending, EstadoPedidoDropi::PendienteInventario, EstadoPedidoDropi::Alistando], true)
+            ? "El pedido {$pedido->guia} todavía no está cerrado. La guía sale sola al terminar de empacar; si la imprimes ahora, no saldrá otra."
+            : null;
+    }
+
+    public function reimprimirGuiaAction(): \Filament\Actions\Action
+    {
+        return \Filament\Actions\Action::make('reimprimirGuia')
+            ->requiresConfirmation()
+            ->modalIcon('heroicon-o-printer')
+            ->modalHeading('¿Imprimir esta guía?')
+            ->modalDescription(function (array $arguments) {
+                $pedido = DropiPedido::withTrashed()->find($arguments['pedido'] ?? 0);
+
+                return $pedido ? self::avisoAlImprimir($pedido) : null;
+            })
+            ->modalSubmitActionLabel('Sí, imprimir')
+            ->modalCancelActionLabel('No')
+            ->action(function (array $arguments) {
+                $pedido = DropiPedido::withTrashed()->find($arguments['pedido'] ?? 0);
+                if ($pedido?->stickerUrl()) {
+                    $this->imprimirGuia($pedido, ImpresionesDeGuia::REIMPRESION);
+                }
+            });
     }
 
     /**

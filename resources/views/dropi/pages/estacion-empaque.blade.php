@@ -176,7 +176,7 @@
                     {{-- Guía ya empacada (27-nov-2026): su guía a la mano para reimprimirla. --}}
                     @if(! empty($ultimoResultado['reimprimir']))
                         <button type="button" tabindex="-1" onmousedown="event.preventDefault()"
-                                onclick="window.gbImprimirSticker(@js($ultimoResultado['reimprimir']))"
+                                wire:click="reimprimir({{ (int) $ultimoResultado['pedido_id'] }})"
                                 style="min-height:44px;padding:.45rem 1rem;background:#15803d;color:#fff;border:0;border-radius:.5rem;font-weight:700;font-size:.95rem;cursor:pointer;">
                             🖨 Reimprimir guía
                         </button>
@@ -248,7 +248,8 @@
                     {{-- Capa de seguridad: manda la ubicación del equipo con la confirmación (ver Trazabilidad). --}}
                     <button type="button"
                             x-data="{ ocupado: false }"
-                            x-on:click="if (ocupado) return; ocupado = true; window.gbUbicacion().then(g => $wire.confirmarYSiguiente(g)).finally(() => ocupado = false)"
+                            data-pedido="{{ $p->id }}"
+                            x-on:click="if (ocupado) return; ocupado = true; const pedido = Number($el.dataset.pedido); window.gbUbicacion().then(g => $wire.confirmarYSiguiente(g, pedido)).finally(() => ocupado = false)"
                             x-bind:disabled="ocupado"
                             wire:loading.attr="disabled" wire:target="confirmarYSiguiente"
                             aria-label="Confirmar empaque y pasar al siguiente pedido"
@@ -259,8 +260,8 @@
                 </div>
             </div>
 
-            {{-- La guía a la vista desde que se abre el pedido, y al escanear lo último
-                 se imprime sola (señora Lahida, 25-nov-2026: «aparezca la guía y ya»).
+            {{-- La guía a la vista desde que se abre el pedido, y se imprime sola al cerrar
+                 el empaque (señora Lahida, 25-nov-2026: «aparezca la guía y ya»).
                  Viene del ERP (StickerPedidoController) para poder mandarla a imprimir. --}}
             @if($p->stickerUrl())
                 @php $stickerErp = route('dropi.pedido.sticker', $p); @endphp
@@ -270,9 +271,9 @@
                     <div style="flex:1;min-width:200px;">
                         <div style="font-size:1rem;font-weight:700;color:#fbbf24;">🏷 Guía {{ $p->guia }}</div>
                         <div style="font-size:.85rem;color:#9ca3af;margin-top:.25rem;">
-                            Se imprime sola al escanear lo último del pedido{{ setting('empaque.foto_obligatoria', true) ? '' : ', y el empaque se confirma solo' }}.
+                            {{ setting('empaque.foto_obligatoria', true) ? 'Se imprime sola al confirmar el empaque.' : 'Al escanear lo último, el empaque se cierra y la guía se imprime sola.' }}
                         </div>
-                        <button type="button" onclick="window.gbImprimirSticker(@js($stickerErp))"
+                        <button type="button" wire:click="reimprimir({{ $p->id }})"
                                 style="margin-top:.6rem;padding:.6rem 1.1rem;background:#059669;color:white;border:0;border-radius:.5rem;font-weight:700;font-size:.9rem;cursor:pointer;">
                             🖨 Imprimir guía
                         </button>
@@ -411,7 +412,7 @@
                         <div style="font-size:.75rem;color:#9ca3af;">{{ $s['transportadora'] }} · {{ $s['ciudad'] }} · {{ $s['hora'] }}</div>
                     </div>
                     @if($s['sticker_url'])
-                        <button type="button" onclick="window.gbImprimirSticker(@js(route('dropi.pedido.sticker', $s['pedido_id'])))"
+                        <button type="button" wire:click="reimprimir({{ $s['pedido_id'] }})"
                                 style="padding:.45rem .9rem;background:#059669;color:white;border:0;border-radius:.5rem;font-weight:700;font-size:.85rem;cursor:pointer;">
                             🖨 Imprimir sticker
                         </button>
@@ -537,7 +538,9 @@
         //     el onload llega antes de que el PDF esté pintado y salía en blanco.
         //   - El marco se quita un minuto después, no antes: si llega otro sticker
         //     mientras este se imprime, no se lo lleva por delante.
-        window.gbImprimirSticker = async function (url) {
+        // `alSalir` corre cuando la guía ya se mandó a la impresora: si el PDF no llegó,
+        //   no queda como impresa (15-dic-2026).
+        window.gbImprimirSticker = async function (url, alSalir) {
             let pdf;
             try {
                 const r = await fetch(url, { credentials: 'same-origin' });
@@ -564,27 +567,28 @@
             f.onload = () => setTimeout(() => {
                 try { f.contentWindow.focus(); f.contentWindow.print(); }
                 catch (e) { window.open(src, '_blank'); }
+                if (alSalir) alSalir();
                 setTimeout(() => { f.remove(); URL.revokeObjectURL(src); }, 60000);
             }, 1000);
             f.src = src;
             (document.getElementById('gb-print-frames') || document.body).appendChild(f);
         };
 
-        // Lo último escaneado: confirma (si la foto no es obligatoria) e imprime.
-        //   Primero sale la confirmación, para que el cuadro de imprimir no la frene.
+        const gbEstacion = () => window.Livewire.all().find(x => (x.name || '').includes('EstacionEmpaque'));
+
+        // Lo último escaneado: se confirma ESE pedido. La guía sale cuando el ERP
+        //   responde que cerró (empaque-imprimir), nunca antes (15-dic-2026). Como la
+        //   guía espera a la ubicación, si la regla no la exige se espera poco.
         window.addEventListener('empaque-completo', (e) => {
-            const d = (e.detail && (e.detail.sticker !== undefined || e.detail.confirmar !== undefined)) ? e.detail : (e.detail?.[0] || {});
-            if (d.confirmar) {
-                const c = window.Livewire.all().find(x => (x.name || '').includes('EstacionEmpaque'));
-                if (c) window.gbUbicacion().then(g => c.$wire.confirmarYSiguiente(g));
-            }
-            if (d.sticker) window.gbImprimirSticker(d.sticker);
+            const d = (e.detail && e.detail.pedido !== undefined) ? e.detail : (e.detail?.[0] || {});
+            const c = gbEstacion();
+            if (c && d.pedido) window.gbUbicacion({{ setting('empaque.gps_obligatorio', false) ? 8000 : 3000 }}).then(g => c.$wire.confirmarYSiguiente(g, d.pedido));
         });
 
-        // «Confirmar empaque» sin el último escaneo: la guía sale al confirmar.
+        // El empaque cerró, o alguien pidió la guía con un botón.
         window.addEventListener('empaque-imprimir', (e) => {
             const d = (e.detail && e.detail.sticker !== undefined) ? e.detail : (e.detail?.[0] || {});
-            if (d.sticker) window.gbImprimirSticker(d.sticker);
+            if (d.sticker) window.gbImprimirSticker(d.sticker, () => gbEstacion()?.$wire.guiaImpresa(d.pedido, d.origen));
         });
 
         // Ubicación del equipo para la trazabilidad. Nunca rechaza: si se niega

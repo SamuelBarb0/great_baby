@@ -6,6 +6,7 @@ use App\Modules\Cartera\Models\MovimientoContable;
 use App\Modules\Dropi\Enums\CategoriaUbicacion;
 use App\Modules\Dropi\Models\DropiPedido;
 use App\Modules\Dropi\Models\DropiPedidoItem;
+use App\Modules\Dropi\Models\DropiSalidaPendiente;
 use App\Modules\Dropi\Models\InventarioMovimiento;
 use App\Modules\Dropi\Models\InventarioUbicacion;
 use App\Modules\Dropi\Models\Producto;
@@ -102,19 +103,20 @@ class SalidaInventarioDropi
 
     /**
      * Saca el pedido del kardex y causa su costo. Idempotente: si ya tiene
-     * unidades fuera, no hace nada.
+     * unidades fuera o pendientes, no hace nada.
      *
-     * Con `$exigirSaldo` (empaque en la estación) frena si la bodega de salida
-     * no alcanza, igual que el despacho B2B. Sin él (Dropi avisó que ya salió)
-     * descuenta igual —la mercancía ya no está— y deja el rastro en el log.
+     * Nunca frena ni deja el saldo en negativo (15-dic-2026): descuenta lo que
+     * haya y lo que falte queda en `dropi_salidas_pendientes`. Antes, con saldo 0
+     * el paquete salía sin descontar y sin rastro (675 celulares), y con 1 de 2
+     * se frenaba: el pedido volvía a la fila ya armado y se armaba otra vez.
      *
      * Debe llamarse DENTRO de la transacción del cambio de estado.
      *
      * @return int unidades descontadas
      */
-    public function descontar(DropiPedido $pedido, ?int $userId, bool $exigirSaldo): int
+    public function descontar(DropiPedido $pedido, ?int $userId): int
     {
-        if (self::unidadesFuera($pedido->id) > 0) {
+        if (self::unidadesFuera($pedido->id) > 0 || self::unidadesPendientes($pedido->id) > 0) {
             return 0;
         }
 
@@ -145,30 +147,22 @@ class SalidaInventarioDropi
 
         $bodegas = BodegaDeSalida::resolver($sujetos, null, [CategoriaUbicacion::Venta->value]);
 
-        $faltantes = [];
+        // Lo que se puede sacar de cada sujeto. Sin existencias en ninguna bodega de
+        // venta no se inventa un egreso de algo que el kardex nunca registró como
+        // entrada (mismo criterio del B2B).
+        $disponible = [];
         foreach ($porSujeto as $clave => $s) {
-            if (! isset($bodegas[$clave])) {
-                // Sin existencias en ninguna bodega de venta: no se inventa un
-                // egreso de algo que el kardex nunca registró como entrada
-                // (mismo criterio del B2B).
-                continue;
+            $saldo = isset($bodegas[$clave]) ? max($this->saldoBloqueado($s['item'], $bodegas[$clave]), 0) : 0;
+            $disponible[$clave] = min($saldo, $s['cantidad']);
+            if ($disponible[$clave] < $s['cantidad']) {
+                DropiSalidaPendiente::create([
+                    'pedido_id' => $pedido->id,
+                    'variante_id' => $s['item']->variante_id,
+                    'producto_id' => $s['item']->producto_id,
+                    'cantidad' => $s['cantidad'] - $disponible[$clave],
+                    'salio_at' => now(),
+                ]);
             }
-            $saldo = $this->saldoBloqueado($s['item'], $bodegas[$clave]);
-            if ($saldo < $s['cantidad']) {
-                $faltantes[] = $this->referencia($s['item'])." pide {$s['cantidad']}, hay ".max($saldo, 0);
-            }
-        }
-
-        if ($faltantes && $exigirSaldo) {
-            throw new InvalidArgumentException(
-                'No hay saldo suficiente en bodega para empacar: '.implode(' · ', $faltantes)
-                .'. Cargá la entrada o trasladá la mercancía antes de empacar.'
-            );
-        }
-        if ($faltantes) {
-            Log::warning('[dropi] salida sin saldo suficiente (Dropi ya lo despachó)', [
-                'pedido_id' => $pedido->id, 'guia' => $pedido->guia, 'faltantes' => $faltantes,
-            ]);
         }
 
         $costos = [];
@@ -192,13 +186,11 @@ class SalidaInventarioDropi
             if ($cantidad <= 0) continue;
 
             $clave = CostoPromedio::clave($item->variante_id, $item->producto_id);
-            $ubicacionId = $bodegas[$clave] ?? null;
-            if (! $ubicacionId) {
-                Log::warning('[dropi] ítem sin existencias en bodegas de venta: no se descontó', [
-                    'pedido_id' => $pedido->id, 'guia' => $pedido->guia, 'sku' => $item->sku_dropi,
-                ]);
-                continue;
-            }
+            // Dos líneas del mismo sujeto se reparten lo que haya.
+            $cantidad = min($cantidad, $disponible[$clave]);
+            if ($cantidad <= 0) continue;
+            $disponible[$clave] -= $cantidad;
+            $ubicacionId = $bodegas[$clave];
 
             $costoUnit = $costos[$ubicacionId][$clave] ?? 0.0;
             $esAgregado = $item->variante_id === null;
@@ -238,7 +230,83 @@ class SalidaInventarioDropi
             }
         }
 
-        $this->asentar($pedido, $asiento, $userId, reverso: false);
+        if ($unidades > 0) {
+            $this->asentar($pedido, $asiento, $userId, reverso: false);
+        }
+
+        return $unidades;
+    }
+
+    /** Unidades del pedido que salieron sin descontar y siguen por resolver. */
+    public static function unidadesPendientes(int $pedidoId): int
+    {
+        return (int) DropiSalidaPendiente::abiertas()->where('pedido_id', $pedidoId)->sum('cantidad');
+    }
+
+    /**
+     * Baja del inventario, con su costo, lo que quedó pendiente de este sujeto:
+     * de lo más viejo a lo más nuevo y hasta donde alcance el saldo. Lo que no
+     * alcance sigue pendiente. La decisión es de una persona (pantalla «Salió sin
+     * descontar»): si ya hubo un conteo físico después, descontar quitaría doble.
+     *
+     * Debe llamarse dentro de una transacción.
+     *
+     * @return int unidades descontadas
+     */
+    public function descontarPendientes(?int $varianteId, ?int $productoId, ?int $userId): int
+    {
+        $pendientes = DropiSalidaPendiente::abiertas()->delSujeto($varianteId, $productoId)
+            ->orderBy('salio_at')->orderBy('id')->lockForUpdate()->get();
+        if ($pendientes->isEmpty()) {
+            return 0;
+        }
+
+        $sujeto = ['variante_id' => $varianteId, 'producto_id' => $varianteId ? null : $productoId];
+        $clave = CostoPromedio::clave($sujeto['variante_id'], $sujeto['producto_id']);
+        $sede = BodegaDeSalida::resolver([$sujeto], null, [CategoriaUbicacion::Venta->value])[$clave] ?? null;
+        if (! $sede) {
+            return 0;
+        }
+
+        $item = (new DropiPedidoItem)->forceFill([
+            'variante_id' => $varianteId, 'producto_id' => $pendientes->first()->producto_id,
+        ]);
+        $queda = max($this->saldoBloqueado($item, $sede), 0);
+        $costo = (float) (CostoPromedio::porUbicaciones([$sujeto], InventarioUbicacion::laSedeYSusPosiciones($sede))[$clave] ?? 0);
+        $producto = $item->variante?->producto ?? $item->producto;
+
+        $unidades = 0;
+        foreach ($pendientes as $p) {
+            $n = min($queda, $p->cantidad);
+            if ($n <= 0) break;
+
+            foreach ($this->repartirEgreso($item, $sede, $n) as $ubi => $cuanto) {
+                InventarioMovimiento::create([
+                    'variante_id' => $varianteId,
+                    'producto_id' => $p->producto_id,
+                    'ubicacion_id' => $ubi,
+                    'tipo' => 'egreso',
+                    'cantidad' => -$cuanto,
+                    'costo_unit' => $costo,
+                    'referencia_tipo' => self::EGRESO,
+                    'referencia_id' => $p->pedido_id,
+                    'user_id' => $userId,
+                    'notas' => "Salió sin descontar en la guía {$p->pedido?->guia}".($varianteId ? '' : ' · AGREGADO'),
+                ]);
+            }
+            $this->asentar($p->pedido, $costo > 0 ? [[
+                'producto' => $producto, 'sku' => null, 'valor' => round($costo * $n, 2),
+            ]] : [], $userId, reverso: false, nota: ' · salió sin descontar');
+
+            // Si el saldo alcanzó para una parte, el resto sigue abierto.
+            if ($n < $p->cantidad) {
+                $p->replicate()->fill(['cantidad' => $p->cantidad - $n])->save();
+                $p->cantidad = $n;
+            }
+            $p->resolver(DropiSalidaPendiente::DESCONTADA, $userId);
+            $queda -= $n;
+            $unidades += $n;
+        }
 
         return $unidades;
     }
@@ -269,6 +337,12 @@ class SalidaInventarioDropi
         $bodegas = self::bodegasDeSalida($pedido->id);
 
         $pedido->load(['items.variante.producto', 'items.producto']);
+        // Lo que está en «Salió sin descontar» se descuenta allá, no aquí.
+        foreach (DropiSalidaPendiente::abiertas()->where('pedido_id', $pedido->id)->get() as $p) {
+            $clave = CostoPromedio::clave($p->variante_id, $p->producto_id);
+            $fuera[$clave] = ($fuera[$clave] ?? 0) + $p->cantidad;
+        }
+
         $porSujeto = [];
         foreach ($pedido->items as $item) {
             if ((! $item->variante_id && ! $item->producto_id) || (int) $item->cantidad <= 0) continue;
@@ -336,6 +410,10 @@ class SalidaInventarioDropi
      */
     public function revertir(DropiPedido $pedido, ?int $userId, string $motivo): int
     {
+        // La mercancía sigue en la bodega: lo pendiente de descontar ya no salió.
+        DropiSalidaPendiente::abiertas()->where('pedido_id', $pedido->id)->get()
+            ->each(fn (DropiSalidaPendiente $p) => $p->resolver(DropiSalidaPendiente::ANULADA, $userId));
+
         $netos = self::netoPorSujeto($pedido->id);
         if ($netos->isEmpty()) {
             return 0;

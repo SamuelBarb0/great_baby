@@ -17,6 +17,14 @@
                 placeholder="Escribe o escanea: referencia, nombre, guía o número de orden" autofocus />
         </x-filament::input.wrapper>
 
+        {{-- Lo que se fue en paquetes sin bajar del inventario (15-dic-2026). --}}
+        @if(! $hayTexto && \App\Modules\Dropi\Filament\Pages\SalioSinDescontarDropi::canAccess() && ($sinDescontar = \App\Modules\Dropi\Filament\Pages\SalioSinDescontarDropi::unidades()) > 0)
+            <div style="display:flex;flex-wrap:wrap;gap:.6rem 1rem;align-items:center;justify-content:space-between;padding:1rem;border-radius:.75rem;{{ $borde }}">
+                <div style="font-size:.98rem;font-weight:600;flex:1 1 20rem;">{{ number_format($sinDescontar, 0, ',', '.') }} {{ $sinDescontar === 1 ? 'unidad salió' : 'unidades salieron' }} en paquetes sin bajar del inventario.</div>
+                <x-filament::button tag="a" size="sm" :href="\App\Modules\Dropi\Filament\Pages\SalioSinDescontarDropi::getUrl()">Revisar lo que salió sin descontar</x-filament::button>
+            </div>
+        @endif
+
         @if(! $hayTexto)
             <div style="font-size:.95rem;opacity:.85;">
                 Te dice qué está pasando y te lleva a donde se arregla. Sirve para:

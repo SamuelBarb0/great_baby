@@ -11,12 +11,12 @@ use App\Modules\Dropi\Services\SalidaInventarioDropi;
  * P3 · Al pasar un pedido Dropi a Empacado, descuenta la mercancía del stock
  * de venta y causa su costo (ver `SalidaInventarioDropi`).
  *
- * Se ejecuta síncrono dentro de la transacción del cambio de estado: si no hay
- * saldo, la excepción deshace también el paso a Empacado.
+ * Se ejecuta síncrono dentro de la transacción del cambio de estado. Si no hay
+ * saldo el paquete sale igual y lo que falte queda en «Salió sin descontar».
  *
  * También cubre el pedido que llega a Despachado sin haber pasado por la
  * estación (Dropi lo despachó y el sync lo trae así): antes ese pedido no se
- * descontaba nunca. Ahí no se exige saldo, porque la mercancía ya salió.
+ * descontaba nunca.
  */
 class DescontarInventarioAlEmpacar
 {
@@ -42,11 +42,6 @@ class DescontarInventarioAlEmpacar
         $pedido = DropiPedido::find($e->pedido->id);
         if (! $pedido) return;
 
-        app(SalidaInventarioDropi::class)->descontar(
-            $pedido,
-            $e->userId,
-            // Sólo frena quien empaca a mano: el sync no puede «desdespachar».
-            exigirSaldo: $e->fuente === 'manual',
-        );
+        app(SalidaInventarioDropi::class)->descontar($pedido, $e->userId);
     }
 }

@@ -4,7 +4,9 @@ namespace App\Http\Controllers\Dropi;
 
 use App\Auth\Permisos;
 use App\Http\Controllers\Controller;
+use App\Modules\Dropi\Models\DropiPedido;
 use App\Modules\Dropi\Services\ImprimirGuiasDropi;
+use App\Modules\Dropi\Support\ImpresionesDeGuia;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -24,6 +26,11 @@ class GuiasVariasController extends Controller
         abort_if(count($ids) > ImprimirGuiasDropi::MAX_VARIAS, 422, 'Son más de ' . ImprimirGuiasDropi::MAX_VARIAS . ' guías: imprímelas en dos tandas.');
 
         $r = $guias->unirStickers($ids);
+        // Las que no tenían sticker salen sólo en la hoja de avisos: no se imprimieron.
+        ImpresionesDeGuia::registrar(
+            DropiPedido::whereIn('id', $ids)->whereNotIn('guia', $r['sin_sticker'])->pluck('id')->all(),
+            ImpresionesDeGuia::LISTA, (int) $u->id,
+        );
 
         return response($r['pdf'], 200, [
             'Content-Type' => 'application/pdf',

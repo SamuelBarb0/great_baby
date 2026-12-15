@@ -3,8 +3,8 @@
 /**
  * Tarjeta Dropi · 4. Empaque / Escaneo / Despacho.
  *
- *   4.3 · el empaque Dropi descuenta de donde está la mercancía y frena sin
- *         saldo (mismo hueco que tenía el despacho B2B);
+ *   4.3 · el empaque Dropi descuenta de donde está la mercancía; sin saldo
+ *         cierra igual y lo que falte queda pendiente (15-dic-2026);
  *   4.4 · y causa el costo de ventas en ese momento (6135 contra 1435);
  *   4.5 · cada cambio hecho por una persona queda con su GPS, IP y equipo,
  *         sólo confirma el empaque quien lo empezó, y la línea de tiempo
@@ -110,16 +110,15 @@ it('al empacar descuenta de la bodega de venta y causa el costo al promedio', fu
         ->and(costoCausado($p))->toBe(['6135' => 45000.0, '1435' => 45000.0]);
 });
 
-it('no deja empacar si la bodega no alcanza, y el pedido no cambia de estado', function () {
+it('si la bodega no alcanza cierra igual: descuenta lo que hay, sin negativos, y lo demás queda pendiente', function () {
     $p = pedidoDropiConItem('G-2', 25);
     $p->transicionar(EstadoPedidoDropi::Alistando, 'manual', $this->operario->id);
+    $p->transicionar(EstadoPedidoDropi::Empacado, 'manual', $this->operario->id);
 
-    expect(fn () => $p->transicionar(EstadoPedidoDropi::Empacado, 'manual', $this->operario->id))
-        ->toThrow(InvalidArgumentException::class, 'pide 25, hay 20');
-
-    expect($p->fresh()->estado)->toBe(EstadoPedidoDropi::Alistando)
-        ->and(InventarioMovimiento::where('referencia_tipo', SalidaInventarioDropi::EGRESO)->exists())->toBeFalse()
-        ->and(MovimientoContable::where('origen_type', DropiPedido::class)->exists())->toBeFalse();
+    expect($p->fresh()->estado)->toBe(EstadoPedidoDropi::Empacado)
+        ->and(saldoVariante($this->variante->id, $this->venta->id))->toBe(0)
+        ->and(costoCausado($p)['6135'])->toBe(300000.0)
+        ->and(SalidaInventarioDropi::unidadesPendientes($p->id))->toBe(5);
 });
 
 it('ignora las bodegas que no son de venta aunque tengan más existencias', function () {
