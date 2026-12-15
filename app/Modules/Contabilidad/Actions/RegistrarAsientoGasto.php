@@ -63,7 +63,7 @@ class RegistrarAsientoGasto
 
             return MovimientoContable::registrarAsientoAtomico([
                 $this->linea($gasto, $this->cuentaDeGasto($gasto), $monto, 0, $texto, $destino),
-                $this->linea($gasto, $this->cuentaPorPagar(), 0, $monto, $texto, $destino),
+                $this->linea($gasto, $this->cuentaPorPagar($gasto), 0, $monto, $texto, $destino),
             ]);
         });
     }
@@ -95,7 +95,7 @@ class RegistrarAsientoGasto
             $fecha = $gasto->pagado_el ?? $gasto->fecha;
 
             return MovimientoContable::registrarAsientoAtomico([
-                ['fecha' => $fecha] + $this->linea($gasto, $this->cuentaPorPagar(), $monto, 0, $texto, $destino),
+                ['fecha' => $fecha] + $this->linea($gasto, $this->cuentaPorPagar($gasto), $monto, 0, $texto, $destino),
                 ['fecha' => $fecha] + $this->linea($gasto, $this->cuentaDeCaja($gasto), 0, $monto, $texto, $destino),
             ]);
         });
@@ -141,9 +141,10 @@ class RegistrarAsientoGasto
         return $cuenta !== '' ? $cuenta : (string) setting('contable.cta_gasto_default');
     }
 
-    private function cuentaPorPagar(): string
+    /** La que escogieron en el gasto; la causación y el pago usan la misma, o la deuda no se cancela. */
+    private function cuentaPorPagar(GastoOperativo $gasto): string
     {
-        return (string) setting('contable.cta_gastos_por_pagar');
+        return $gasto->cuenta_por_pagar ?: (string) setting('contable.cta_gastos_por_pagar');
     }
 
     private function cuentaDeCaja(GastoOperativo $gasto): string

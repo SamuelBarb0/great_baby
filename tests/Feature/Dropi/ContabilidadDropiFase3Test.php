@@ -57,6 +57,7 @@ beforeEach(function () {
         PlanCuenta::firstOrCreate(['codigo' => $codigo], ['nombre' => $nombre, 'nivel' => strlen($codigo) / 2, 'activa' => true, 'permite_movimiento' => true]);
     }
     PlanCuenta::create(['codigo' => '1110', 'nombre' => 'Bancos agrupadora', 'clase' => '1', 'nivel' => 4, 'naturaleza' => 'debito', 'permite_movimiento' => false, 'activa' => true]);
+    PlanCuenta::firstOrCreate(['codigo' => '23359501'], ['nombre' => 'Otros', 'clase' => '2', 'nivel' => 8, 'naturaleza' => 'credito', 'permite_movimiento' => true, 'activa' => true]);
     PlanCuenta::firstOrCreate(['codigo' => '519595'], ['nombre' => 'Otros gastos', 'clase' => '5', 'nivel' => 6, 'naturaleza' => 'debito', 'permite_movimiento' => true, 'activa' => true]);
     PlanCuenta::firstOrCreate(['codigo' => '111005'], ['nombre' => 'Moneda nacional', 'clase' => '1', 'nivel' => 6, 'naturaleza' => 'debito', 'permite_movimiento' => true, 'activa' => true]);
 });

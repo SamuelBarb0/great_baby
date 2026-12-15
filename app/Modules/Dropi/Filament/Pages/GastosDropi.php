@@ -109,6 +109,33 @@ class GastosDropi extends PaginaTablaDropi
             ->mapWithKeys(fn ($c) => [$c->codigo => "{$c->codigo} · {$c->nombre}"])->all();
     }
 
+    /** Las cuentas por pagar del plan (proveedores y cuentas por pagar) que reciben movimiento. */
+    private static function cuentasPorPagar(): array
+    {
+        return PlanCuenta::query()->where('permite_movimiento', true)->where('activa', true)
+            ->where(fn ($q) => $q->where('codigo', 'like', '22%')->orWhere('codigo', 'like', '23%'))
+            ->where('nombre', 'not like', 'D. fiscal%')
+            ->orderBy('codigo')->get()
+            ->mapWithKeys(fn ($c) => [$c->codigo => "{$c->codigo} · {$c->nombre}"])->all();
+    }
+
+    /** La última que usaron en Dropi; la primera vez, la de la regla o «Costos y gastos por pagar · Otros». */
+    private static function cuentaPorPagarSugerida(): ?string
+    {
+        $ultima = static::ejesDropi()->aplicar(GastoOperativo::query()->whereNotNull('cuenta_por_pagar'))->latest('id')->value('cuenta_por_pagar');
+        $opciones = self::cuentasPorPagar();
+
+        return collect([$ultima, (string) setting('contable.cta_gastos_por_pagar'), '23359501'])
+            ->first(fn ($c) => filled($c) && isset($opciones[$c]));
+    }
+
+    private static function campoCuentaPorPagar(): Select
+    {
+        return Select::make('cuenta_por_pagar')->label('Cuenta de la deuda')->searchable()
+            ->options(fn () => self::cuentasPorPagar())
+            ->helperText('Donde queda lo que se debe hasta que se pague. Si no está seguro, pregúntele a contabilidad.');
+    }
+
     private static function enEfectivo(GastoOperativo $g, Get $get): bool
     {
         return ($get('metodo_pago') ?? $g->metodo_pago) === 'efectivo';
@@ -139,6 +166,7 @@ class GastosDropi extends PaginaTablaDropi
                     TextInput::make('acreedor')->label('¿Quién lo pagó? A él se le queda debiendo')->maxLength(100)
                         ->default('Great Baby')->datalist(fn () => Gastos::acreedores()->all())
                         ->visible(fn (Get $get) => $get('metodo_pago') === self::POR_PAGAR)->required(),
+                    self::campoCuentaPorPagar()->required()->default(fn () => self::cuentaPorPagarSugerida()),
                     self::campoSoportes('Voucher, recibo o factura (opcional)'),
                     Select::make('tipo')->required()->options(['gasto' => 'Gasto', 'reembolso' => 'Reembolso'])->default('gasto'),
                     Textarea::make('notas')->maxLength(500),
@@ -179,6 +207,7 @@ class GastosDropi extends PaginaTablaDropi
                     ->color(fn ($state) => $state === DestinoFiscal::Siigo ? 'success' : 'gray')
                     ->tooltip(fn (GastoOperativo $record) => $record->motivo_destino),
                 TextColumn::make('cuenta_puc')->label('Cuenta')->toggleable(),
+                TextColumn::make('cuenta_por_pagar')->label('Cuenta de la deuda')->placeholder('—')->toggleable(isToggledHiddenByDefault: true),
                 TextColumn::make('solicita.name')->label('Pidió')->toggleable(),
                 TextColumn::make('monto')->money('COP')->alignEnd()->sortable()
                     ->summarize(Sum::make()->money('COP')->label('Total')),
@@ -256,17 +285,19 @@ class GastosDropi extends PaginaTablaDropi
                     ->visible(fn (GastoOperativo $record) => (bool) auth()->user()?->esContable() && $record->estado !== 'rechazado')
                     ->fillForm(fn (GastoOperativo $record) => [
                         'cuenta_puc' => $record->cuenta_puc,
+                        'cuenta_por_pagar' => $record->cuenta_por_pagar,
                         'destino' => ($record->destino_fiscal ?? DestinoFiscal::Siigo)->value,
                         'motivo' => $record->motivo_destino,
                     ])
                     ->schema([
-                        Select::make('cuenta_puc')->label('Cuenta')->searchable()
+                        Select::make('cuenta_puc')->label('Cuenta del gasto')->searchable()
                             ->getSearchResultsUsing(fn (string $search) => PlanCuenta::query()
                                 ->where('permite_movimiento', true)->where('activa', true)
                                 ->where(fn ($q) => $q->where('codigo', 'like', "{$search}%")->orWhere('nombre', 'like', "%{$search}%"))
                                 ->orderBy('codigo')->limit(30)->get()
                                 ->mapWithKeys(fn ($c) => [$c->codigo => "{$c->codigo} · {$c->nombre}"])->all())
                             ->getOptionLabelUsing(fn ($value) => ($c = PlanCuenta::where('codigo', $value)->first()) ? "{$c->codigo} · {$c->nombre}" : $value),
+                        self::campoCuentaPorPagar(),
                         Select::make('destino')->label('¿Se declara?')->required()->live()
                             ->options([DestinoFiscal::Siigo->value => 'Sí, va a SIIGO', DestinoFiscal::Interno->value => 'No, es interno']),
                         Textarea::make('motivo')->label('Por qué no se declara')->maxLength(300)
@@ -276,7 +307,8 @@ class GastosDropi extends PaginaTablaDropi
                     ->action(function (GastoOperativo $record, array $data) {
                         try {
                             // La línea no cambia: desde este panel el gasto sigue siendo de Dropi.
-                            Gastos::reclasificar($record, $data['cuenta_puc'] ?? null, DestinoFiscal::from($data['destino']), $data['motivo'] ?? null);
+                            Gastos::reclasificar($record, $data['cuenta_puc'] ?? null, DestinoFiscal::from($data['destino']), $data['motivo'] ?? null,
+                                cuentaPorPagar: $data['cuenta_por_pagar'] ?? null);
                         } catch (ValidationException $e) {
                             Notification::make()->title(collect($e->errors())->flatten()->first())->danger()->send();
 

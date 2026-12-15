@@ -25,6 +25,8 @@ class GastoOperativo extends Model
         'caja_id',
         // Quién lo pagó por nosotros (se le debe), de qué banco salió y cuándo.
         'acreedor', 'cuenta_banco', 'pagado_el',
+        // En qué cuenta queda la deuda hasta que se paga; vacía = la de la regla.
+        'cuenta_por_pagar',
     ];
     protected $casts = [
         'fecha' => 'date',

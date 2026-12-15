@@ -32,7 +32,7 @@ final class Gastos
     /**
      * @param array{fecha:string, categoria:string, descripcion:string, monto:float, proveedor?:?string,
      *     factura_ref?:?string, metodo_pago:string, tipo:string, notas?:?string,
-     *     acreedor?:?string, adjuntos?:?array, declara?:?bool, motivo_destino?:?string} $data
+     *     cuenta_por_pagar?:?string, acreedor?:?string, adjuntos?:?array, declara?:?bool, motivo_destino?:?string} $data
      *     `acreedor`: quién lo pagó por nosotros, o sea a quién se le debe.
      *     `declara`: lo que respondió quien lo registra; sin respuesta se
      *     deduce de si trae factura.
@@ -193,7 +193,7 @@ final class Gastos
      * el asiento en vez de parchearlo, para que el libro no siga mostrando la
      * cuenta vieja hasta el cierre.
      */
-    public static function reclasificar(GastoOperativo $g, ?string $cuenta, DestinoFiscal $destino, ?string $motivo, ?LineaNegocio $linea = null): GastoOperativo
+    public static function reclasificar(GastoOperativo $g, ?string $cuenta, DestinoFiscal $destino, ?string $motivo, ?LineaNegocio $linea = null, ?string $cuentaPorPagar = null): GastoOperativo
     {
         $motivo = trim((string) $motivo);
 
@@ -205,6 +205,7 @@ final class Gastos
 
         $g->update([
             'cuenta_puc' => $cuenta ?: null,
+            'cuenta_por_pagar' => $cuentaPorPagar ?: $g->cuenta_por_pagar,
             'destino_fiscal' => $destino,
             'motivo_destino' => $destino === DestinoFiscal::Siigo ? null : $motivo,
             'linea_negocio' => $linea ?? $g->linea_negocio,

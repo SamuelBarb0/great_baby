@@ -50,6 +50,10 @@ beforeEach(function () {
         PlanCuenta::firstOrCreate(['codigo' => (string) $codigo], ['nombre' => $nombre, 'clase' => '1', 'nivel' => 5,
             'naturaleza' => 'debito', 'permite_movimiento' => true, 'activa' => true]);
     }
+    foreach (['2335' => ['Costos y gastos por pagar', false], '23359501' => ['Otros', true], '23809501' => ['Acreedores varios', true]] as $codigo => [$nombre, $recibe]) {
+        PlanCuenta::firstOrCreate(['codigo' => (string) $codigo], ['nombre' => $nombre, 'clase' => '2', 'nivel' => strlen((string) $codigo),
+            'naturaleza' => 'credito', 'permite_movimiento' => $recibe, 'activa' => true]);
+    }
 });
 
 /** El caso del video: domicilio de bolsas, $7.000, lo pagó Great Baby. */
@@ -69,9 +73,9 @@ function registrarGasto(array $datos): GastoOperativo
     return GastoOperativo::latest('id')->firstOrFail();
 }
 
-function saldoPorPagar(): float
+function saldoPorPagar(string $cuenta = '23359501'): float
 {
-    $q = MovimientoContable::where('cuenta_puc', cta('cta_gastos_por_pagar'));
+    $q = MovimientoContable::where('cuenta_puc', $cuenta);
 
     return round((float) (clone $q)->sum('haber') - (float) (clone $q)->sum('debe'), 2);
 }
@@ -231,4 +235,36 @@ it('un texto largo cabe en el libro', function () {
     Gastos::aprobar($g, $this->aracely);
     Gastos::pagar($g->fresh(), $this->aracely, null, 'transferencia', '11200599', now()->toDateString());
     expect(MovimientoContable::where('origen_id', $g->id)->count())->toBe(4);
+});
+
+it('la cuenta de la deuda la escogen en la pantalla, y la próxima vez ya sale esa', function () {
+    $this->actingAs($this->aracely);
+    // Sin tocarla sale una que sí recibe movimiento, no el encabezado 2335 de la regla.
+    expect(registrarGasto(domicilioDelVideo())->cuenta_por_pagar)->toBe('23359501');
+
+    $g = registrarGasto(domicilioDelVideo(['cuenta_por_pagar' => '23809501']));
+    Gastos::aprobar($g, $this->aracely);
+    expect(saldoPorPagar('23809501'))->toBe(7_000.0)->and(saldoPorPagar('2335'))->toBe(0.0);
+    Gastos::pagar($g->fresh(), $this->aracely, null, 'transferencia', '11200599', now()->toDateString());
+    expect(saldoPorPagar('23809501'))->toBe(0.0);
+
+    expect(registrarGasto(domicilioDelVideo())->cuenta_por_pagar)->toBe('23809501');
+
+    foreach (['2335', '11200599', null] as $mala) {
+        Livewire::test(GastosDropi::class)->callAction('nuevo', domicilioDelVideo(['cuenta_por_pagar' => $mala]))
+            ->assertHasActionErrors(['cuenta_por_pagar']);
+    }
+});
+
+it('si la escogieron mal, «Reclasificar» pasa la deuda a la otra cuenta', function () {
+    $this->actingAs($this->aracely);
+    $g = registrarGasto(domicilioDelVideo());
+    Gastos::aprobar($g, $this->aracely);
+
+    Livewire::test(GastosDropi::class)->callTableAction('reclasificar', $g, ['cuenta_por_pagar' => '23809501'])
+        ->assertHasNoTableActionErrors();
+
+    expect(saldoPorPagar('23359501'))->toBe(0.0)
+        ->and(saldoPorPagar('23809501'))->toBe(7_000.0)
+        ->and($g->fresh()->motivo_destino)->toBe('Recibo sin factura');
 });
