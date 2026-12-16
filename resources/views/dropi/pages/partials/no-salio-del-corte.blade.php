@@ -132,7 +132,8 @@
                                 @foreach ($f['items'] as $i)
                                     <div style="display:flex;gap:.45rem;align-items:baseline;{{ $loop->first ? '' : 'margin-top:.2rem;padding-top:.2rem;border-top:1px dashed rgba(148,163,184,.3);' }}">
                                         <span style="font-weight:800;white-space:nowrap;">×{{ $i['cantidad'] }}</span>
-                                        <span>{{ $i['nombre'] }}@if ($i['variacion'] !== '') <b>· {{ $i['variacion'] }}</b>@endif</span>
+                                        <span>{{ $i['nombre'] }}@if ($i['variacion'] !== '') <b>· {{ $i['variacion'] }}</b>@endif
+                                            @if ($i['en_dropi'] ?? null)<span style="display:block;font-size:.8rem;opacity:.75;">En Dropi: {{ $i['en_dropi'] }}</span>@endif</span>
                                     </div>
                                 @endforeach
                             </td>

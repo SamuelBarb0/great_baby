@@ -7,6 +7,7 @@ use App\Modules\Dropi\Models\DropiCorte;
 use App\Modules\Dropi\Models\DropiPedido;
 use App\Modules\Dropi\Models\DropiPedidoItem;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Str;
 
 /**
  * «Lo que no salió del corte» (bodega, notas de voz del 1-dic-2026): los
@@ -66,7 +67,7 @@ class NoSalioDelCorte
         $pedidos = DropiPedido::query()
             ->when($todos, fn ($q) => $q->whereNotNull('corte_id'), fn ($q) => $q->where('corte_id', $corteId))
             ->whereIn('estado', array_map(fn ($e) => $e->value, $todos ? self::ESTADOS_PENDIENTES : self::ESTADOS))
-            ->with(['items.variante.producto', 'items.producto', 'huella', 'corte'])
+            ->with(['items.variante.producto', 'items.producto', 'items.combo', 'huella', 'corte'])
             ->orderByRaw('orden_empaque IS NULL')->orderBy('orden_empaque')->orderBy('id')
             ->get();
         $empacando = RecoleccionDelCorte::empacandoAhora();
@@ -93,6 +94,7 @@ class NoSalioDelCorte
                     ($i->variante?->producto?->nombre ?? $i->producto?->nombre ?? $i->producto_nombre ?? $i->sku_dropi)
                     .($i->nombreVariante() !== '' ? ' · '.$i->nombreVariante() : '')
                     .' ×'.(int) $i->cantidad
+                    .(($enDropi = self::nombreEnDropi($i)) !== null ? " (en Dropi: {$enDropi})" : '')
                 ))->implode(', '),
                 // Uno por renglón en la pantalla (2-dic-2026: dos zapatos en un solo
                 //   texto con comas se leían como uno).
@@ -100,6 +102,7 @@ class NoSalioDelCorte
                     'llave' => self::llaveProducto($i),
                     'nombre' => (string) ($i->variante?->producto?->nombre ?? $i->producto?->nombre ?? $i->producto_nombre ?? $i->sku_dropi),
                     'variacion' => $i->nombreVariante(),
+                    'en_dropi' => self::nombreEnDropi($i),
                     'cantidad' => (int) $i->cantidad,
                 ])->values()->all(),
                 'unidades' => (int) $p->items->sum('cantidad'),
@@ -147,8 +150,23 @@ class NoSalioDelCorte
     }
 
     /**
+     * Cómo se llama en Dropi, si allá tiene otro nombre (bodega, 16-dic-2026:
+     * buscaban «triciclo infantil» y el ERP lo lista como «Bicicleta de equilibrio
+     * infantil»). La pieza de un combo lleva el nombre del combo, que es el que se
+     * ve en Dropi. Null si se llama igual o la línea no está vinculada.
+     */
+    public static function nombreEnDropi(DropiPedidoItem $i): ?string
+    {
+        $erp = $i->variante?->producto?->nombre ?? $i->producto?->nombre;
+        $dropi = Str::squish((string) ($i->esPiezaDeCombo() ? $i->combo?->producto_nombre : $i->producto_nombre));
+        $igual = fn (?string $n) => Str::lower(Str::ascii(Str::squish((string) $n)));
+
+        return $erp === null || $dropi === '' || $igual($erp) === $igual($dropi) ? null : $dropi;
+    }
+
+    /**
      * Los productos que hay en las filas, para el filtro: llave => «nombre ·
-     * color (N pedidos)», el de más pedidos primero.
+     * color (N pedidos)», el de más pedidos primero, y su nombre en Dropi si es otro.
      *
      * @param  Collection<int, array>  $filas
      * @return array<string, string>
@@ -158,13 +176,17 @@ class NoSalioDelCorte
         $por = [];
         foreach ($filas as $f) {
             foreach (collect($f['items'])->unique('llave') as $i) {
-                $por[$i['llave']] ??= ['etiqueta' => trim($i['nombre'] . ($i['variacion'] !== '' ? ' · ' . $i['variacion'] : '')), 'n' => 0];
+                $por[$i['llave']] ??= ['etiqueta' => trim($i['nombre'] . ($i['variacion'] !== '' ? ' · ' . $i['variacion'] : '')), 'n' => 0, 'en_dropi' => []];
                 $por[$i['llave']]['n']++;
+                if (($i['en_dropi'] ?? null) !== null) {
+                    $por[$i['llave']]['en_dropi'][$i['en_dropi']] = true;
+                }
             }
         }
         uasort($por, fn ($a, $b) => [$b['n'], $a['etiqueta']] <=> [$a['n'], $b['etiqueta']]);
 
-        return array_map(fn ($p) => "{$p['etiqueta']} ({$p['n']} " . ($p['n'] === 1 ? 'pedido' : 'pedidos') . ')', $por);
+        return array_map(fn ($p) => "{$p['etiqueta']} ({$p['n']} " . ($p['n'] === 1 ? 'pedido' : 'pedidos') . ')'
+            . ($p['en_dropi'] ? ' — en Dropi: ' . implode(' / ', array_keys($p['en_dropi'])) : ''), $por);
     }
 
     /**

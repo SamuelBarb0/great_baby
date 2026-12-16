@@ -29,7 +29,7 @@
                 <td>{{ ($f['transportadora'] ?? '') !== '' ? $f['transportadora'] : '—' }}</td>
                 <td>{{ $f['cliente'] }}<br><span style="color:#6b7280;">{{ $f['ciudad'] }}</span></td>
                 {{-- Uno por renglón, como en la pantalla (2-dic-2026). --}}
-                <td>@foreach ($f['items'] as $i)<div><b>×{{ $i['cantidad'] }}</b> {{ $i['nombre'] }}@if ($i['variacion'] !== '') · {{ $i['variacion'] }}@endif</div>@endforeach</td>
+                <td>@foreach ($f['items'] as $i)<div><b>×{{ $i['cantidad'] }}</b> {{ $i['nombre'] }}@if ($i['variacion'] !== '') · {{ $i['variacion'] }}@endif @if ($i['en_dropi'] ?? null)<span style="color:#6b7280;">(en Dropi: {{ $i['en_dropi'] }})</span>@endif</div>@endforeach</td>
                 <td><strong>{{ $f['motivo'] }}</strong>@if ($f['dropi_dice'] ?? null)<br><span>Dropi dice: «{{ $f['dropi_dice'] }}»</span>@endif @if ($f['estado_dropi'])<br><span style="color:#6b7280;">En Dropi: {{ $f['estado_dropi'] }}</span>@endif</td>
             </tr>
         @endforeach

@@ -12,6 +12,7 @@ use App\Modules\Dropi\Models\DropiCorte;
 use App\Modules\Dropi\Models\DropiLoteImpresion;
 use App\Modules\Dropi\Models\DropiPedido;
 use App\Modules\Dropi\Services\ImprimirGuiasDropi;
+use App\Modules\Dropi\Models\Producto;
 use App\Modules\Dropi\Support\NoSalioDelCorte;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
@@ -92,6 +93,34 @@ it('el filtro por producto lista los productos con cuántos pedidos tienen, el d
     $llaveA = array_key_first($productos);
     $soloA = $filas->filter(fn ($f) => collect($f['items'])->contains('llave', $llaveA));
     expect($soloA)->toHaveCount(2);
+});
+
+it('si en Dropi se llama distinto, lo dice en la lista y en el filtro; si se llama igual, no lo repite (16-dic-2026)', function () {
+    $bici = Producto::create(['referencia' => 'GV-BICI', 'nombre' => 'Bicicleta de equilibrio infantil', 'desglose_stock' => false, 'activo' => true]);
+    $tapete = Producto::create(['referencia' => 'GV-TAP', 'nombre' => 'Tapete Didáctico', 'desglose_stock' => false, 'activo' => true]);
+    $distinto = gvPedido($this->corte1, '880060', 'A');
+    $distinto->items()->update(['producto_id' => $bici->id, 'producto_nombre' => 'triciclo  infantil', 'variacion' => 'cafe']);
+    $igual = gvPedido($this->corte1, '880061', 'B');
+    $igual->items()->update(['producto_id' => $tapete->id, 'producto_nombre' => 'TAPETE  DIDACTICO']);
+    $combo = gvPedido($this->corte1, '880062', 'C');
+    $linea = $combo->items()->first();
+    $linea->forceFill(['es_combo' => true, 'producto_nombre' => 'COMBO GIMNASIO + TAPETE'])->save();
+    $combo->items()->create(['sku_dropi' => 'PZ-1', 'combo_de_id' => $linea->id, 'producto_id' => $tapete->id, 'producto_nombre' => 'Tapete Didáctico', 'cantidad' => 1, 'precio_proveedor_unit' => 1000]);
+
+    $filas = app(NoSalioDelCorte::class)->delCorte($this->corte1->id)['filas']->keyBy('id');
+    expect($filas[$distinto->id]['items'][0]['en_dropi'])->toBe('triciclo infantil')
+        ->and($filas[$distinto->id]['productos'])->toBe('Bicicleta de equilibrio infantil · cafe ×1 (en Dropi: triciclo infantil)')
+        ->and($filas[$igual->id]['items'][0]['en_dropi'])->toBeNull()
+        ->and($filas[$combo->id]['items'][0]['en_dropi'])->toBe('COMBO GIMNASIO + TAPETE');
+
+    $productos = NoSalioDelCorte::productosDe($filas->values());
+    expect($productos["p{$bici->id}"])->toBe('Bicicleta de equilibrio infantil · cafe (1 pedido) — en Dropi: triciclo infantil');
+
+    $ns = app(NoSalioDelCorte::class)->delCorte($this->corte1->id);
+    $datos = ['ns' => $ns + ['cortes' => collect(), 'corteId' => $this->corte1->id, 'producto' => null, 'productos' => $productos]];
+    \Filament\Facades\Filament::setCurrentPanel('admin');
+    expect(view('dropi.pages.partials.no-salio-del-corte', $datos)->render())->toContain('En Dropi: triciclo infantil')
+        ->and(view('dropi.pdf.no-salio-del-corte', $datos)->render())->toContain('(en Dropi: triciclo infantil)');
 });
 
 it('une los stickers marcados en un PDF, en el orden de la pila, y no cambia la cola de empaque', function () {
