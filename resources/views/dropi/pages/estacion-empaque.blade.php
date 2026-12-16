@@ -190,6 +190,20 @@
                         </button>
                         <span style="font-size:.85rem;opacity:.85;">o escanea {{ $ultimoResultado['pedia'] }}</span>
                     @endif
+                    {{-- Varias líneas sin escanear (16-dic-2026): se escoge cuál reemplaza, también la pieza de un combo. --}}
+                    @if(($ultimoResultado['tipo'] ?? null) === 'escoger_reemplazo')
+                        <div style="flex-basis:100%;display:flex;flex-wrap:wrap;gap:.5rem;">
+                            @foreach($ultimoResultado['opciones'] as $opcion)
+                                <button type="button" onmousedown="event.preventDefault()" wire:key="reemplazo-{{ $opcion['item_id'] }}"
+                                        wire:click="enviarOtraVariante({{ (int) $opcion['item_id'] }})" wire:loading.attr="disabled"
+                                        style="min-height:44px;max-width:100%;padding:.45rem 1rem;background:#dc2626;color:#fff;border:0;border-radius:.5rem;font-weight:800;font-size:.95rem;text-align:left;cursor:pointer;">
+                                    En lugar de {{ $opcion['pedia'] }}{{ $opcion['cantidad'] > 1 ? ' × ' . $opcion['cantidad'] : '' }}
+                                    <span style="display:block;font-size:.75rem;font-weight:600;">{{ $opcion['referencia'] }}{{ $opcion['combo'] ? ' · pieza del combo' : '' }}</span>
+                                </button>
+                            @endforeach
+                        </div>
+                        <span style="font-size:.85rem;">Si te equivocaste, escanea el producto que sí pide.</span>
+                    @endif
                 </div>
             @endif
         </div>

@@ -8,6 +8,7 @@
  * pieza más escasa (500, 300 y 200 dan 200 combos).
  */
 
+use App\Modules\Dropi\Actions\CambiarVarianteAlEmpacar;
 use App\Modules\Dropi\Actions\PartirComboEnPiezas;
 use App\Modules\Dropi\Actions\ProcesarEscaneoEmpaque;
 use App\Modules\Dropi\Actions\SincronizarPedidosDropi;
@@ -188,17 +189,33 @@ it('con 2 combos en el pedido se escanea una pieza por combo, cualquiera', funct
     expect($tres['tipo'])->toBe('variante_ya_marcada');
 });
 
-it('lo que no es pieza del combo sigue sin entrar al pedido', function () {
+it('lo que no es pieza del combo no entra solo: pregunta en lugar de qué pieza va, y sale del inventario lo que se envió (16-dic)', function () {
     ($this->stock)(10, 10);
     ($this->receta)();
     $p = comboPedido('9107', 1);
     abrirComboEnEmpaque($p, $this->operario);
-    Producto::create(['referencia' => 'OTRO-1', 'nombre' => 'Otro juguete', 'desglose_stock' => false, 'activo' => true]);
+    $otro = Producto::create(['referencia' => 'OTRO-1', 'nombre' => 'Casco de reemplazo', 'desglose_stock' => false, 'activo' => true]);
+    InventarioMovimiento::create(['producto_id' => $otro->id, 'ubicacion_id' => $this->venta->id, 'tipo' => 'entrada_compra', 'cantidad' => 5, 'costo_unit' => 8000]);
 
-    $otro = ProcesarEscaneoEmpaque::run(codigo: 'OTRO-1', pedidoActivoId: $p->id, operarioId: $this->operario->id);
-
-    expect($otro['tipo'])->toBe('error')
+    $r = ProcesarEscaneoEmpaque::run(codigo: 'OTRO-1', pedidoActivoId: $p->id, operarioId: $this->operario->id);
+    expect($r['tipo'])->toBe('escoger_reemplazo')
+        ->and($r['opciones'])->toHaveCount(2)
+        ->and($r['opciones'][0]['combo'])->toBeTrue()
         ->and($p->items()->sum('cantidad_pickeada'))->toBe(0);
+
+    $pieza = $p->items()->where('producto_id', $this->casco->id)->first();
+    expect(CambiarVarianteAlEmpacar::run($p->id, $pieza->id, null, $this->operario->id, $otro->id)['ok'])->toBeTrue();
+
+    // Un escaneo completa el combo, con la pieza que sí va en la bolsa.
+    $marcado = ProcesarEscaneoEmpaque::run(codigo: 'OTRO-1', pedidoActivoId: $p->id, operarioId: $this->operario->id);
+    expect($marcado['tipo'])->toBe('variante_marcada')
+        ->and($marcado['mensaje'])->toContain('mete: Casco de reemplazo, 2 Rodillera de gateo');
+
+    $p->fresh()->transicionar(EstadoPedidoDropi::Empacado, 'manual', $this->operario->id);
+    $egresos = InventarioMovimiento::where('referencia_tipo', SalidaInventarioDropi::EGRESO)->get();
+    expect((int) $egresos->where('producto_id', $otro->id)->sum('cantidad'))->toBe(-1)
+        ->and((int) $egresos->where('variante_id', $this->rodillera->id)->sum('cantidad'))->toBe(-2)
+        ->and($egresos->where('producto_id', $this->casco->id)->isEmpty())->toBeTrue();
 });
 
 it('la lista de recolección pide las piezas, no el combo', function () {

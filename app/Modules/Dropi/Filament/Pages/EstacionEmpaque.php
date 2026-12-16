@@ -372,11 +372,17 @@ class EstacionEmpaque extends Page
     /**
      * «Sí, enviar este color» (3-dic-2026): tras escanear otro color del mismo
      * producto, la línea pasa a ese color y el escaneo cuenta como cualquier otro.
+     * Con varias líneas por escanear llega la que se escogió (16-dic-2026).
      */
-    public function enviarOtraVariante(): void
+    public function enviarOtraVariante(?int $itemId = null): void
     {
         $r = $this->ultimoResultado;
-        if (($r['tipo'] ?? null) !== 'otra_variante' || ! $this->pedidoActivoId) {
+        if (($r['tipo'] ?? null) === 'escoger_reemplazo') {
+            $r['item_id'] = in_array($itemId, array_column($r['opciones'] ?? [], 'item_id'), true) ? $itemId : null;
+        } elseif (($r['tipo'] ?? null) !== 'otra_variante') {
+            return;
+        }
+        if (empty($r['item_id']) || ! $this->pedidoActivoId) {
             return;
         }
 

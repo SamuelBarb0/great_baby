@@ -17,7 +17,8 @@ use Lorisleiva\Actions\Concerns\AsAction;
  *
  * La línea del pedido pasa a la variante que se va a enviar: así el inventario
  * descuenta lo que de verdad sale al confirmar. Desde el 10-dic-2026 también
- * puede ser otro producto (no hay ojitos azules y se manda el patito azul). El cambio queda
+ * puede ser otro producto (no hay ojitos azules y se manda el patito azul), y desde
+ * el 16-dic-2026 también una pieza de un combo. El cambio queda
  * en la auditoría del ítem (quién y cuándo, la variante de antes y la de ahora);
  * la variación que pidió la clienta en Dropi (`variacion`) no se toca.
  */

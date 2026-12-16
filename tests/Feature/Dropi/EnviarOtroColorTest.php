@@ -168,25 +168,55 @@ it('el reemplazo puede ser un producto agregado (sin colores)', function () {
         ->and($item->cantidad_pickeada)->toBe(1);
 });
 
-it('otro producto con varias líneas sin escanear no adivina cuál reemplazar', function () {
+it('otro producto con varias líneas sin escanear pregunta en lugar de cuál va (16-dic-2026, un gimnasio por otro)', function () {
     $p = ocPedido('990006');
     $osito = Producto::create(['referencia' => 'OC-OSO', 'nombre' => 'Osito', 'desglose_stock' => true, 'activo' => true]);
     $cafe = ProductoVariante::create(['producto_id' => $osito->id, 'color_codigo' => 'CAF', 'color_nombre' => 'Café', 'codigo_barras' => 'OC-OSO-CAF']);
-    $p->items()->create([
+    $oso = $p->items()->create([
         'sku_dropi' => 'SKU-OSO', 'producto_nombre' => 'Osito', 'variacion' => 'CAFE', 'cantidad' => 1,
         'precio_proveedor_unit' => 1000, 'variante_id' => $cafe->id,
     ]);
+    $carrito = $p->items()->where('sku_dropi', 'SKU-CAR')->first();
+    $ajeno = ocPedido('990007')->items()->first();
+
+    $estacion = Livewire::test(EstacionEmpaque::class)
+        ->set('codigo', $p->guia)->call('escanear')
+        ->set('codigo', 'OC-PEL-VER')->call('escanear')
+        ->assertSet('ultimoResultado.tipo', 'escoger_reemplazo')
+        ->assertSee('Pelota Verde no está en este pedido')
+        ->assertSee('En lugar de Carrito Rojo')
+        ->assertSee('En lugar de Osito Café')
+        // Sin escoger, o con una línea que no se ofreció, no pasa nada.
+        ->call('enviarOtraVariante')
+        ->call('enviarOtraVariante', $ajeno->id);
+    expect($carrito->fresh()->variante_id)->toBe($this->rojo->id)
+        ->and($oso->fresh()->variante_id)->toBe($cafe->id)
+        ->and($ajeno->fresh()->variante_id)->toBe($this->rojo->id);
+
+    $estacion->call('enviarOtraVariante', $oso->id)
+        ->assertSet('ultimoResultado.tipo', 'variante_marcada')
+        ->assertNotDispatched('empaque-completo');
+    expect($oso->fresh()->variante_id)->toBe($this->pelota->id)
+        ->and($oso->fresh()->cantidad_pickeada)->toBe(1)
+        ->and($carrito->fresh()->variante_id)->toBe($this->rojo->id)
+        ->and($carrito->fresh()->cantidad_pickeada)->toBe(0);
+
+    // Lo demás sigue igual: se escanea el carrito y el pedido queda completo.
+    $estacion->set('codigo', 'OC-CAR-ROJ')->call('escanear')->assertDispatched('empaque-completo');
+});
+
+it('con el mismo producto en dos colores, se escoge cuál de los dos se cambia', function () {
+    $p = ocPedido('990008');
+    $verde = ProductoVariante::create(['producto_id' => $this->rojo->producto_id, 'color_codigo' => 'VER', 'color_nombre' => 'Verde', 'codigo_barras' => 'OC-CAR-VER']);
+    foreach ([['SKU-CAR-V', $verde->id], ['SKU-PEL', $this->pelota->id]] as [$sku, $v]) {
+        $p->items()->create(['sku_dropi' => $sku, 'producto_nombre' => 'X', 'variacion' => 'VERDE', 'cantidad' => 1, 'precio_proveedor_unit' => 1000, 'variante_id' => $v]);
+    }
     ProcesarEscaneoEmpaque::run(codigo: $p->guia, pedidoActivoId: null, operarioId: $this->empacador->id);
 
-    $r = ProcesarEscaneoEmpaque::run(codigo: 'OC-PEL-VER', pedidoActivoId: $p->id, operarioId: $this->empacador->id);
-    expect($r['tipo'])->toBe('error')
-        ->and($r['mensaje'])->toContain('no está en el pedido actual');
-
-    // Escaneado el osito, queda una sola línea sin nada: ahí sí se ofrece.
-    ProcesarEscaneoEmpaque::run(codigo: 'OC-OSO-CAF', pedidoActivoId: $p->id, operarioId: $this->empacador->id);
-    $r = ProcesarEscaneoEmpaque::run(codigo: 'OC-PEL-VER', pedidoActivoId: $p->id, operarioId: $this->empacador->id);
-    expect($r['tipo'])->toBe('otra_variante')
-        ->and($r['otro_producto'])->toBeTrue();
+    $r = ProcesarEscaneoEmpaque::run(codigo: 'OC-CAR-AZU', pedidoActivoId: $p->id, operarioId: $this->empacador->id);
+    // La pelota no se ofrece: el pedido ya lleva carritos.
+    expect($r['tipo'])->toBe('escoger_reemplazo')
+        ->and(array_column($r['opciones'], 'pedia'))->toBe(['Carrito Rojo', 'Carrito Verde']);
 });
 
 it('una línea con unidades ya escaneadas no se cambia de color a medias', function () {

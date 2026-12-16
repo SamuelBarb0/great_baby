@@ -55,7 +55,7 @@ class ProcesarEscaneoEmpaque
 
     /**
      * @return array{
-     *   tipo: 'pedido_abierto'|'variante_marcada'|'pedido_no_encontrado'|'variante_sin_pedido'|'variante_ya_marcada'|'otra_variante'|'error',
+     *   tipo: 'pedido_abierto'|'variante_marcada'|'pedido_no_encontrado'|'variante_sin_pedido'|'variante_ya_marcada'|'otra_variante'|'escoger_reemplazo'|'error',
      *   mensaje: string,
      *   pedido_id?: int,
      *   variante_id?: int,
@@ -266,65 +266,8 @@ class ProcesarEscaneoEmpaque
             $item = $lineas->first(fn ($i) => (int) ($i->cantidad_pickeada ?? 0) < $i->unidadesErp()) ?? $lineas->first();
             $etiquetaSujeto = $variante ? "La variante {$codigo}" : "El producto agregado {$productoAgregado->referencia}";
 
-            // Otro color o diseño del mismo producto (WhatsApp de la señora Lahida,
-            //   3-dic-2026: la clienta negoció otro color o el que pidió se agotó): no
-            //   se rechaza, se pregunta si va ese en lugar del pedido. Sólo una línea
-            //   que todavía no tiene nada escaneado (CambiarVarianteAlEmpacar).
-            $sustituible = $variante && ! $item && $pedido
-                ? $pedido->items->first(fn ($i) => $i->variante_id !== null
-                    && $i->variante_id !== $variante->id
-                    && (int) $i->variante?->producto_id === (int) $variante->producto_id
-                    && (int) ($i->cantidad_pickeada ?? 0) === 0)
-                : null;
-            if ($sustituible) {
-                $pedia = $sustituible->variante?->color_nombre ?: (trim((string) $sustituible->variacion) ?: 'otro color');
-                $nombre = $variante->producto?->nombre ?? 'el producto';
-
-                return [
-                    'tipo' => 'otra_variante',
-                    'mensaje' => "El pedido es {$nombre} — {$pedia}. Escaneaste {$variante->color_nombre}. ¿Lo envías en su lugar?",
-                    'item_id' => $sustituible->id,
-                    'variante_id' => $variante->id,
-                    'codigo' => $codigo,
-                    'pedia' => $pedia,
-                    'va' => $variante->color_nombre,
-                    'sonido' => 'warn',
-                ];
-            }
-
-            // Otro PRODUCTO (nota de voz de bodega, 10-dic-2026: no hay ojitos azules
-            //   y se manda el patito azul). Sólo si queda UNA línea sin nada escaneado:
-            //   con varias no se adivina cuál se reemplaza. La línea puede estar
-            //   vinculada a una variante o sólo al producto, y lo escaneado puede ser
-            //   una variante o un producto agregado (pedido 10859, 10-dic-2026: la
-            //   línea era sólo del producto y salía «no está en el pedido actual»).
-            $sinEscanear = ! $item && $pedido
-                ? $pedido->items->filter(fn ($i) => ($i->variante_id !== null || $i->producto_id !== null)
-                    && (int) ($i->cantidad_pickeada ?? 0) === 0)
-                : collect();
-            if ($sinEscanear->count() === 1) {
-                $linea = $sinEscanear->first();
-                $productoLinea = $linea->variante?->producto ?? $linea->producto;
-                $productoVa = $variante ? $variante->producto : $productoAgregado;
-                $otroProducto = (int) ($productoLinea?->id ?? 0) !== (int) ($productoVa?->id ?? 0);
-                $pedia = trim(($productoLinea?->nombre ?? $linea->producto_nombre ?? 'el producto')
-                    . ' ' . ($linea->variante?->color_nombre ?: trim((string) $linea->variacion)));
-                $va = trim(($productoVa?->nombre ?? 'otro producto') . ' ' . ($variante?->color_nombre ?? ''));
-
-                return [
-                    'tipo' => 'otra_variante',
-                    'otro_producto' => $otroProducto,
-                    'mensaje' => $otroProducto
-                        ? "El pedido es {$pedia}. Escaneaste {$va}, que es OTRO producto. ¿Lo envías en su lugar?"
-                        : "El pedido es {$pedia}. Escaneaste {$va}. ¿Lo envías en su lugar?",
-                    'item_id' => $linea->id,
-                    'variante_id' => $variante?->id,
-                    'producto_id' => $variante ? null : $productoAgregado?->id,
-                    'codigo' => $codigo,
-                    'pedia' => $pedia,
-                    'va' => $va,
-                    'sonido' => 'warn',
-                ];
+            if (! $item && $pedido && ($reemplazo = $this->proponerReemplazo($pedido, $codigo, $variante, $productoAgregado))) {
+                return $reemplazo;
             }
 
             if (! $item) {
@@ -399,6 +342,91 @@ class ProcesarEscaneoEmpaque
     }
 
     /**
+     * Lo escaneado no está en el pedido: ¿va en lugar de algo que sí pide?
+     *
+     * Otro color del mismo producto (WhatsApp de la señora Lahida, 3-dic-2026) u
+     * otro producto (nota de voz de bodega, 10-dic-2026: no hay ojitos azules y se
+     * manda el patito azul). Sólo se reemplaza una línea sin nada escaneado; puede
+     * estar vinculada a una variante o sólo al producto (pedido 10859), y ser la
+     * pieza de un combo. Con una candidata se pregunta por ella; con varias se
+     * muestran para escoger (16-dic-2026: mandaban un gimnasio por otro con dos
+     * líneas sin escanear y salía «no está en el pedido actual»).
+     *
+     * @return array<string, mixed>|null
+     */
+    private function proponerReemplazo(DropiPedido $pedido, string $codigo, ?ProductoVariante $variante, ?Producto $productoAgregado): ?array
+    {
+        $productoVa = $variante ? $variante->producto : $productoAgregado;
+        $productoDe = fn (DropiPedidoItem $i) => $i->variante?->producto ?? $i->producto;
+        $esElMismo = fn (DropiPedidoItem $i) => (int) ($productoDe($i)?->id ?? 0) === (int) ($productoVa?->id ?? 0);
+        $pideDe = fn (DropiPedidoItem $i) => trim(($productoDe($i)?->nombre ?? $i->producto_nombre ?? 'el producto')
+            . ' ' . ($i->variante?->color_nombre ?: trim((string) $i->variacion)));
+
+        $sinEscanear = $pedido->items->filter(fn (DropiPedidoItem $i) => $productoDe($i) !== null
+            && (int) ($i->cantidad_pickeada ?? 0) === 0);
+        // Si el pedido lleva ese producto en otro color, es ése el que se cambia.
+        $candidatas = $sinEscanear->filter($esElMismo)->values();
+        $candidatas = $candidatas->isNotEmpty() ? $candidatas : $sinEscanear->values();
+        if ($candidatas->isEmpty()) {
+            return null;
+        }
+
+        $linea = $candidatas->first();
+        $otroProducto = ! $esElMismo($linea);
+        $base = [
+            'otro_producto' => $otroProducto,
+            'variante_id' => $variante?->id,
+            'producto_id' => $variante ? null : $productoAgregado?->id,
+            'codigo' => $codigo,
+        ];
+        $nombreVa = trim(($productoVa?->nombre ?? 'otro producto') . ' ' . ($variante?->color_nombre ?? ''));
+
+        if ($candidatas->count() > 1) {
+            return $base + [
+                'tipo' => 'escoger_reemplazo',
+                'mensaje' => "{$nombreVa} no está en este pedido. Si lo vas a enviar, ¿en lugar de cuál?",
+                'va' => $nombreVa,
+                'opciones' => $candidatas->map(fn (DropiPedidoItem $i) => [
+                    'item_id' => $i->id,
+                    'pedia' => $pideDe($i),
+                    'referencia' => $i->referenciaErp(),
+                    'cantidad' => $i->unidadesErp(),
+                    'combo' => $i->esPiezaDeCombo(),
+                ])->all(),
+                // Suena a error: casi siempre es que se tomó el producto que no era.
+                'sonido' => 'error',
+            ];
+        }
+
+        // El mismo producto en otro color: basta con nombrar los colores.
+        if (! $otroProducto && $variante && $linea->variante_id !== null) {
+            $pedia = $linea->variante?->color_nombre ?: (trim((string) $linea->variacion) ?: 'otro color');
+
+            return $base + [
+                'tipo' => 'otra_variante',
+                'mensaje' => "El pedido es {$productoVa->nombre} — {$pedia}. Escaneaste {$variante->color_nombre}. ¿Lo envías en su lugar?",
+                'item_id' => $linea->id,
+                'pedia' => $pedia,
+                'va' => $variante->color_nombre,
+                'sonido' => 'warn',
+            ];
+        }
+
+        $pedia = $pideDe($linea);
+
+        return $base + [
+            'tipo' => 'otra_variante',
+            'mensaje' => $otroProducto
+                ? "El pedido es {$pedia}. Escaneaste {$nombreVa}, que es OTRO producto. ¿Lo envías en su lugar?"
+                : "El pedido es {$pedia}. Escaneaste {$nombreVa}. ¿Lo envías en su lugar?",
+            'item_id' => $linea->id,
+            'pedia' => $pedia,
+            'va' => $nombreVa,
+            'sonido' => 'warn',
+        ];
+    }
+
+    /**
      * Marca un combo completo con el escaneo de cualquiera de sus piezas: cada
      * pieza suma lo que lleva un combo. Con 2 combos se escanea 2 veces.
      */
@@ -441,7 +469,7 @@ class ProcesarEscaneoEmpaque
             ->where('operario_id', $operarioId)
             ->increment('items_escaneados', $sumadas);
 
-        $lista = $piezas->map(fn ($p) => ($porCombo($p) > 1 ? $porCombo($p) . ' ' : '') . trim((string) $p->producto_nombre))->implode(', ');
+        $lista = $piezas->map(fn ($p) => ($porCombo($p) > 1 ? $porCombo($p) . ' ' : '') . trim((string) (($p->variante?->producto ?? $p->producto)?->nombre ?: $p->producto_nombre)))->implode(', ');
         $faltan = $combos - $hechos - 1;
 
         return [
