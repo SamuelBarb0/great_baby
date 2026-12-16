@@ -18,6 +18,7 @@ use App\Modules\Dropi\Services\GuiasSinDespachar;
 use Filament\Facades\Filament;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\View;
 use Livewire\Livewire;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use Spatie\Permission\Models\Role;
@@ -52,9 +53,9 @@ function gsdPedido(string $orden, array $cambios = [], string $estado = 'pending
     return $p->fresh();
 }
 
-function gsdCausas(bool $conHoy = false): array
+function gsdCausas(string $hasta = ''): array
 {
-    return app(GuiasSinDespachar::class)->filas($conHoy)->pluck('causa', 'orden')->all();
+    return app(GuiasSinDespachar::class)->filas($hasta)->pluck('causa', 'orden')->all();
 }
 
 it('dice por qué está cada una y reparte el saldo desde la más vieja', function () {
@@ -91,7 +92,7 @@ it('sólo trae lo de días anteriores que Dropi sigue viendo sin despachar', fun
     gsdPedido('2005', [], 'cancelado_dropi');
 
     expect(array_keys(gsdCausas()))->toBe([2001])
-        ->and(array_keys(gsdCausas(true)))->toBe([2001, 2002]);
+        ->and(array_keys(gsdCausas('todos')))->toBe([2001, 2002]);
 });
 
 it('lo que Dropi dejó de mostrar no cuenta, y si la lectura se cae la lista no se vacía', function () {
@@ -135,9 +136,63 @@ it('el Excel respeta los filtros y no le quita el 0 a la guía', function () {
         ->and($hoja->getHighestDataRow())->toBe(4);
 });
 
+it('lo de ayer que entró al corte de hoy no se mezcla, y se puede escoger hasta qué corte', function () {
+    $ayer = DropiCorte::create(['fecha' => '2026-12-14', 'numero' => 2]);
+    $hoy = DropiCorte::create(['fecha' => '2026-12-15', 'numero' => 1]);
+    gsdPedido('5001');
+    gsdPedido('5002', ['corte_id' => $ayer->id, 'guia_impresa_at' => '2026-12-14 15:00:00']);
+    // La guía de un corte viejo que salió hoy: sólo si se pide ese corte.
+    gsdPedido('5003', ['corte_id' => $ayer->id, 'guia_impresa_at' => '2026-12-15 08:00:00']);
+    gsdPedido('5004', ['corte_id' => $hoy->id, 'guia_impresa_at' => null]);
+    gsdPedido('5005', ['corte_id' => null, 'guia_impresa_at' => null]);
+    $ordenes = fn (string $hasta) => collect(array_keys(gsdCausas($hasta)))->sort()->values()->all();
+
+    expect($ordenes(''))->toBe([5001, 5002, 5005])
+        ->and($ordenes((string) $this->corte->id))->toBe([5001, 5005])
+        ->and($ordenes((string) $ayer->id))->toBe([5001, 5002, 5003, 5005])
+        ->and($ordenes((string) $hoy->id))->toBe([5001, 5002, 5003, 5004, 5005])
+        ->and($ordenes('todos'))->toBe([5001, 5002, 5003, 5004, 5005])
+        ->and($ordenes('999999'))->toBe([5001, 5002, 5005]);
+
+    Livewire::test(GuiasSinDespacharDropi::class)->assertSee('2026-12-15 — Corte 1')->assertDontSee('06415004')
+        ->set('hasta', (string) $hoy->id)->assertSee('06415004')
+        ->assertSee(route('dropi.sin-despachar.pdf', ['hasta' => $hoy->id]), false)
+        ->set('hasta', (string) $this->corte->id)->assertDontSee('06415002')->assertSee('06415001');
+
+    $vista = null;
+    View::composer('dropi.pdf.guias-sin-despachar', function ($v) use (&$vista) { $vista = $v->getData(); });
+    $this->get(route('dropi.sin-despachar.pdf', ['hasta' => $ayer->id]))->assertOk();
+    expect($vista['total'])->toBe(4)->and($vista['hasta'])->toBe('Hasta 2026-12-14 — Corte 2');
+});
+
+it('la pantalla ofrece el PDF y el Excel con los filtros puestos', function () {
+    gsdPedido('4001');
+
+    Livewire::withQueryParams(['buscar' => '4001'])->test(GuiasSinDespacharDropi::class)
+        ->assertSee(route('dropi.sin-despachar.pdf', ['buscar' => '4001']), false)->assertSee(route('dropi.sin-despachar.excel', ['buscar' => '4001']), false);
+});
+
+it('el PDF respeta los filtros, va por causa y no pierde el 0 de la guía', function () {
+    gsdPedido('4001');
+    gsdPedido('4002', [], 'empacado');
+    $vistas = [];
+    View::composer('dropi.pdf.guias-sin-despachar', function ($v) use (&$vistas) { $vistas[] = $v->getData(); });
+
+    $r = $this->get(route('dropi.sin-despachar.pdf', ['causa' => 'sin_manifiesto']))->assertOk()->assertHeader('content-type', 'application/pdf');
+    $this->get(route('dropi.sin-despachar.pdf', ['causa' => 'inventada']))->assertOk();
+    $this->get(route('dropi.sin-despachar.pdf', ['buscar' => 'no existe']))->assertOk();
+    expect($r->getContent())->toStartWith('%PDF')
+        ->and($vistas[0]['total'])->toBe(1)->and($vistas[0]['partes']->keys()->all())->toBe(['sin_manifiesto'])
+        ->and($vistas[1]['total'])->toBe(2)->and($vistas[2]['total'])->toBe(0);
+
+    $html = view('dropi.pdf.guias-sin-despachar', $vistas[0])->render();
+    expect($html)->toContain('06414002')->toContain('Le toca a: <strong>Bodega</strong>')->not->toContain('06414001');
+});
+
 it('sin permiso de pedidos ni de empaque no se ve ni se descarga', function () {
     $this->actingAs(User::factory()->create());
 
     expect(GuiasSinDespacharDropi::canAccess())->toBeFalse();
     $this->get(route('dropi.sin-despachar.excel'))->assertForbidden();
+    $this->get(route('dropi.sin-despachar.pdf'))->assertForbidden();
 });

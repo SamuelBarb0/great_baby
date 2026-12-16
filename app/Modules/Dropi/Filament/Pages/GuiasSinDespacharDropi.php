@@ -29,7 +29,7 @@ class GuiasSinDespacharDropi extends Page
 
     protected string $view = 'dropi.pages.guias-sin-despachar';
 
-    /** Cuántas se pintan; el Excel las lleva todas. */
+    /** Cuántas se pintan; el PDF y el Excel las llevan todas. */
     public const MAX_EN_PANTALLA = 300;
 
     #[Url]
@@ -42,8 +42,9 @@ class GuiasSinDespacharDropi extends Page
     #[Url]
     public string $buscar = '';
 
+    /** «Hasta el corte»: ver GuiasSinDespachar::filas. */
     #[Url]
-    public bool $conHoy = false;
+    public string $hasta = '';
 
     public static function canAccess(): bool
     {
@@ -60,7 +61,7 @@ class GuiasSinDespacharDropi extends Page
     {
         // Viene de la URL: una causa que no existe es como no filtrar.
         $this->causa = isset(GuiasSinDespachar::CAUSAS[$this->causa]) ? $this->causa : '';
-        $todas = app(GuiasSinDespachar::class)->filas($this->conHoy);
+        $todas = app(GuiasSinDespachar::class)->filas($this->hasta);
         $base = self::filtrar($todas, '', $this->mes, $this->buscar);
 
         return [
@@ -68,6 +69,7 @@ class GuiasSinDespacharDropi extends Page
             'total' => $base->count(),
             'filas' => self::filtrar($base, $this->causa),
             'meses' => $todas->map(fn ($f) => $f['desde']->format('Y-m'))->unique()->sortDesc()->values(),
+            'cortes' => GuiasSinDespachar::cortes(),
             'leido' => SincronizarDropiWeb::estado()['ultima'],
         ];
     }

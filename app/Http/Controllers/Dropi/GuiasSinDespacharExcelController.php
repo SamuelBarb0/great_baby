@@ -17,12 +17,12 @@ class GuiasSinDespacharExcelController extends Controller
     public function __invoke(Request $request, GuiasSinDespachar $servicio): Response
     {
         abort_unless(GuiasSinDespacharDropi::canAccess(), 403);
-        $filas = GuiasSinDespacharDropi::filtrar($servicio->filas($request->boolean('conHoy')),
+        $filas = GuiasSinDespacharDropi::filtrar($servicio->filas($hasta = (string) $request->query('hasta', '')),
             (string) $request->query('causa', ''), (string) $request->query('mes', ''), (string) $request->query('buscar', ''));
 
         $libro = new Spreadsheet();
         $hoja = $libro->getActiveSheet()->setTitle('Sin despachar');
-        $hoja->setCellValue('A1', 'Guías sin despachar · '.now()->format('d/m/Y g:i a'));
+        $hoja->setCellValue('A1', 'Guías sin despachar · '.now()->format('d/m/Y g:i a').' · '.GuiasSinDespachar::nombreHasta($hasta));
         $hoja->fromArray(['Días', 'Desde', 'Guía', 'Orden', 'Transportadora', 'Productos', 'Qué pasó', 'Le toca a', 'Qué hacer', 'Detalle', 'Corte'], null, 'A3');
         foreach ($filas as $n => $f) {
             [$que, $quien, $hacer] = GuiasSinDespachar::CAUSAS[$f['causa']];

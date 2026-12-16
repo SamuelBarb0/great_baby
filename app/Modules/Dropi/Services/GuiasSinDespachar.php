@@ -5,9 +5,11 @@ namespace App\Modules\Dropi\Services;
 use App\Modules\Dropi\Actions\SincronizarDropiWeb;
 use App\Modules\Dropi\Enums\CategoriaUbicacion;
 use App\Modules\Dropi\Enums\EstadoPedidoDropi as E;
+use App\Modules\Dropi\Models\DropiCorte;
 use App\Modules\Dropi\Models\DropiManifiesto;
 use App\Modules\Dropi\Models\DropiPedido;
 use App\Modules\Dropi\Models\DropiPedidoItem;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -54,15 +56,23 @@ class GuiasSinDespachar
     /** Los manifiestos se buscan hasta aquí: un paquete más viejo ya se reclama aparte. */
     private const DIAS_MANIFIESTO = 45;
 
+    /** «Hasta el corte»: vacío = los de días anteriores; TODOS = también los de hoy; o el id de un corte. */
+    public const TODOS = 'todos';
+
     /**
      * De la más vieja a la más nueva.
+     *
+     * Por defecto sin los cortes de hoy (bodega, 16-dic-2026): una orden de ayer que
+     * entró al corte de hoy no está atrasada, y 229 de 302 eran de ésas. Lo que no
+     * está en ningún corte sale siempre que sea de días anteriores.
      *
      * @return Collection<int, array{id:int, guia:string, orden:string, transportadora:string, productos:string,
      *     desde:\Illuminate\Support\Carbon, dias:int, corte:string, causa:string, detalle:string}>
      */
-    public function filas(bool $conHoy = false): Collection
+    public function filas(string $hasta = ''): Collection
     {
         $hoy = now()->startOfDay();
+        $tope = ctype_digit($hasta) ? DropiCorte::find((int) $hasta) : null;
         $leido = SincronizarDropiWeb::estado()['ultima'];
         $pedidos = DropiPedido::query()
             ->whereIn('estado', [E::Pending, E::PendienteInventario, E::Alistando, E::Empacado, E::GestionadoEnDropi])
@@ -71,7 +81,7 @@ class GuiasSinDespachar
             ->with(['huella', 'corte', 'items.vinculo', 'items.variante'])
             ->get()
             ->map(fn (DropiPedido $p) => [$p, $this->desde($p)])
-            ->filter(fn ($x) => $x[1] !== null && ($conHoy || $x[1]->lt($hoy)))
+            ->filter(fn ($x) => $x[1] !== null && ($hasta === self::TODOS || $this->entra($x[0]->corte, $x[1], $tope, $hoy)))
             ->sortBy(fn ($x) => [$x[1]->getTimestamp(), $x[0]->id])
             ->values();
 
@@ -98,6 +108,32 @@ class GuiasSinDespachar
                 'detalle' => $detalle,
             ];
         });
+    }
+
+    private function entra(?DropiCorte $corte, Carbon $desde, ?DropiCorte $tope, Carbon $hoy): bool
+    {
+        if ($corte && $tope) {
+            return [$corte->fecha->toDateString(), (int) $corte->numero] <= [$tope->fecha->toDateString(), (int) $tope->numero];
+        }
+
+        return $desde->lt($hoy) && (! $corte || $corte->fecha->lt($hoy));
+    }
+
+    /** @return array<int, string> los últimos cortes, del más nuevo al más viejo: id => etiqueta */
+    public static function cortes(): array
+    {
+        return DropiCorte::query()->orderByDesc('fecha')->orderByDesc('numero')->limit(30)->get()
+            ->mapWithKeys(fn (DropiCorte $c) => [$c->id => $c->etiqueta()])->all();
+    }
+
+    /** Lo escogido, en palabras; una opción que no existe es la de siempre. */
+    public static function nombreHasta(string $hasta): string
+    {
+        return match (true) {
+            $hasta === self::TODOS => 'Todos los cortes, también los de hoy',
+            ctype_digit($hasta) && ($c = DropiCorte::find((int) $hasta)) !== null => 'Hasta '.$c->etiqueta(),
+            default => 'Sin los cortes de hoy',
+        };
     }
 
     /** Desde cuándo está esperando: cuando salió la guía; si no tiene, cuando se creó la orden. */

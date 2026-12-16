@@ -1243,6 +1243,7 @@ Route::middleware(['web', 'auth'])->group(function () {
     // «Lo que no salió del corte» (1-dic-2026): para pasárselo a Aracely.
     Route::get('/dropi/no-salio/{corte}/pdf', [\App\Http\Controllers\Dropi\NoSalioDelCortePdfController::class, 'pdf'])->whereNumber('corte')->middleware('throttle:20,1')->name('dropi.no-salio.pdf');
     Route::get('/dropi/no-salio/{corte}/excel', [\App\Http\Controllers\Dropi\NoSalioDelCortePdfController::class, 'excel'])->whereNumber('corte')->middleware('throttle:20,1')->name('dropi.no-salio.excel');
+    Route::get('/dropi/sin-despachar/pdf', \App\Http\Controllers\Dropi\GuiasSinDespacharPdfController::class)->middleware('throttle:20,1')->name('dropi.sin-despachar.pdf');
     Route::get('/dropi/sin-despachar/excel', \App\Http\Controllers\Dropi\GuiasSinDespacharExcelController::class)->middleware('throttle:20,1')->name('dropi.sin-despachar.excel');
     // Estación de empaque (1-dic-2026): al cerrar la pestaña, el pedido abierto queda libre.
     Route::post('/dropi/empaque/soltar', \App\Http\Controllers\Dropi\SoltarEmpaqueController::class)->middleware('throttle:60,1')->name('dropi.empaque.soltar');

@@ -38,11 +38,23 @@
                     @endforeach
                 </x-filament::input.select>
             </x-filament::input.wrapper>
-            <label style="display:flex;gap:.5rem;align-items:center;font-size:.95rem;min-height:2.25rem;">
-                <x-filament::input.checkbox wire:model.live="conHoy" /> Incluir las de hoy
+            <label style="display:flex;gap:.5rem;align-items:center;font-size:.95rem;">
+                Hasta el corte
+                <x-filament::input.wrapper>
+                    <x-filament::input.select wire:model.live="hasta">
+                        <option value="">Sin los de hoy</option>
+                        @foreach($cortes as $id => $etiqueta)
+                            <option value="{{ $id }}">{{ $etiqueta }}</option>
+                        @endforeach
+                        <option value="{{ \App\Modules\Dropi\Services\GuiasSinDespachar::TODOS }}">Todos, también los de hoy</option>
+                    </x-filament::input.select>
+                </x-filament::input.wrapper>
             </label>
+            @php $filtros = array_filter(['causa' => $causa, 'mes' => $mes, 'buscar' => $buscar, 'hasta' => $hasta]); @endphp
+            <x-filament::button tag="a" icon="heroicon-o-printer" target="_blank"
+                :href="route('dropi.sin-despachar.pdf', $filtros)">Imprimir / PDF</x-filament::button>
             <x-filament::button tag="a" color="gray" icon="heroicon-o-arrow-down-tray"
-                :href="route('dropi.sin-despachar.excel', array_filter(['causa' => $causa, 'mes' => $mes, 'buscar' => $buscar, 'conHoy' => $conHoy ? 1 : null]))">Excel</x-filament::button>
+                :href="route('dropi.sin-despachar.excel', $filtros)">Excel</x-filament::button>
         </div>
 
         <div style="font-size:.9rem;opacity:.8;">
@@ -88,7 +100,7 @@
                 </table>
             </div>
             @if($filas->count() > $max)
-                <div style="font-size:.9rem;opacity:.8;">Se ven las {{ $max }} más viejas. El Excel las trae todas.</div>
+                <div style="font-size:.9rem;opacity:.8;">Se ven las {{ $max }} más viejas. El PDF y el Excel las traen todas.</div>
             @endif
         @endif
     </div>
