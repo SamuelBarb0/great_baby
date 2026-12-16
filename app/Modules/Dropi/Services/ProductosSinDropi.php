@@ -61,6 +61,8 @@ class ProductosSinDropi
         return Producto::query()
             ->whereIn('id', $recibidos->keys())
             ->whereNull('dropi_sku')
+            // Los «Sólo ERP» no faltan en Dropi: no se venden allá (16-dic-2026).
+            ->where('solo_erp', false)
             ->with('variantes')
             ->orderBy('nombre')
             ->get()
@@ -263,6 +265,9 @@ class ProductosSinDropi
 
     private function exigirSinDropi(Producto $p): void
     {
+        if ($p->solo_erp) {
+            throw new \DomainException("«{$p->nombre}» está marcado «Sólo ERP». Para venderlo por Dropi, quítele la marca en «Buscar producto».");
+        }
         if ($p->dropi_sku) {
             throw new \DomainException("«{$p->nombre}» ya está conectado con Dropi (id {$p->dropi_sku}).");
         }

@@ -4,6 +4,7 @@ namespace App\Modules\Dropi\Filament\Pages;
 
 use App\Auth\Permisos;
 use App\Modules\Dropi\Filament\Concerns\ConCatalogoClientes;
+use App\Modules\Dropi\Filament\Support\ProductoSoloErpForm;
 use App\Modules\Dropi\Models\Producto;
 use BackedEnum;
 use Filament\Pages\Page;
@@ -50,6 +51,20 @@ class CatalogoProductosDropi extends Page implements HasTable
     protected function getHeaderActions(): array
     {
         return [
+            // Lo que se vende por bodega y no por Dropi (audio del 16-dic-2026).
+            \Filament\Actions\Action::make('nuevoSoloErp')
+                ->label('Producto nuevo (sólo ERP)')
+                ->icon('heroicon-o-plus')
+                ->visible(fn () => ProductoSoloErpForm::puede())
+                ->modalHeading(ProductoSoloErpForm::TITULO)
+                ->modalDescription('Para lo que se vende por bodega y no por Dropi. Nace sin stock: entra al recibir la compra.')
+                ->modalSubmitActionLabel('Crear producto')
+                ->schema(ProductoSoloErpForm::campos())
+                ->action(function (array $data) {
+                    $p = ProductoSoloErpForm::crear($data);
+                    \Filament\Notifications\Notification::make()->success()->title("«{$p->nombre}» creado")
+                        ->body("Referencia {$p->referencia}. El stock entra con la orden de compra.")->send();
+                }),
             $this->armarCatalogoClientesAccion(),
             // Reunión con Laida, 9-dic, punto 14: todo el inventario con su precio de Dropi y el sugerido.
             \Filament\Actions\Action::make('informePrecios')
@@ -104,7 +119,8 @@ class CatalogoProductosDropi extends Page implements HasTable
                 TextColumn::make('precio_sugerido_dropi')->label('Sugerido')->money('COP')->alignEnd()->sortable()->placeholder('—')->toggleable(),
                 TextColumn::make('stock')->label('Stock')->alignEnd()
                     ->state(fn (Producto $record) => $record->stockEn()),
-                TextColumn::make('dropi_sku')->label('En Dropi')->placeholder('—')->toggleable(),
+                TextColumn::make('dropi_sku')->label('En Dropi')->toggleable()
+                    ->placeholder(fn (Producto $record) => $record->solo_erp ? 'Sólo ERP' : '—'),
             ])
             ->filters([
                 TernaryFilter::make('activo')->label('Activos')->default(true),
@@ -113,6 +129,7 @@ class CatalogoProductosDropi extends Page implements HasTable
                         true: fn ($q) => $q->whereNotNull('dropi_sku'),
                         false: fn ($q) => $q->whereNull('dropi_sku'),
                     ),
+                TernaryFilter::make('solo_erp')->label('Sólo ERP'),
             ])
             // Producto creado en el ERP → también en Dropi, y quedan conectados.
             ->recordActions([
@@ -144,8 +161,16 @@ class CatalogoProductosDropi extends Page implements HasTable
                         self::guardarOtrasReferencias($record, $data['referencias'] ?? [], auth()->id());
                         \Filament\Notifications\Notification::make()->success()->title('Referencias guardadas')->send();
                     }),
-                \Filament\Actions\Action::make('crearEnDropi')->label('Crear en Dropi')->icon('heroicon-o-arrow-up-tray')
+                \Filament\Actions\Action::make('soloErp')
+                    ->label(fn (Producto $record) => $record->solo_erp ? 'Quitar «Sólo ERP»' : 'Marcar «Sólo ERP»')->icon('heroicon-o-building-storefront')->color('gray')
                     ->visible(fn (Producto $record) => ! $record->dropi_sku && Permisos::puede(auth()->user(), 'dropi_productos'))
+                    ->requiresConfirmation()
+                    ->modalDescription(fn (Producto $record) => $record->solo_erp
+                        ? 'Vuelve a salir entre los que faltan por crear en Dropi. No se crea allá solo.'
+                        : 'Se sigue comprando y facturando igual, y deja de salir entre los que faltan por crear en Dropi.')
+                    ->action(fn (Producto $record) => $record->update(['solo_erp' => ! $record->solo_erp])),
+                \Filament\Actions\Action::make('crearEnDropi')->label('Crear en Dropi')->icon('heroicon-o-arrow-up-tray')
+                    ->visible(fn (Producto $record) => ! $record->dropi_sku && ! $record->solo_erp && Permisos::puede(auth()->user(), 'dropi_productos'))
                     ->requiresConfirmation()
                     ->modalDescription('Abre la carga a Dropi con el nombre y la referencia de este producto. Ahí se completan precio, categoría y medidas; al crearse en Dropi queda conectado con esta ficha.')
                     ->action(function (Producto $record, $livewire) {

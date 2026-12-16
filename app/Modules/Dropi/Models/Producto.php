@@ -27,6 +27,8 @@ class Producto extends Model implements AuditableContract, HasMedia
         'precio_proveedor', 'activo', 'requiere_talla', 'es_set',
         // 10-dic-2026 · por consignación (reunión 9-dic, punto 5).
         'consignacion',
+        // 16-dic-2026 · se vende por bodega y no por Dropi (CrearProductoSoloErp).
+        'solo_erp',
         'marca_id', 'categoria_id', 'coleccion_id', 'unidad_medida_id', 'impuesto_id',
         'neto', 'peso_gr', 'alto_cm', 'ancho_cm', 'largo_cm',
         // REU-1 · Parametrización contable
@@ -69,6 +71,7 @@ class Producto extends Model implements AuditableContract, HasMedia
         'precios_dropi_at' => 'datetime',
         'activo' => 'boolean',
         'consignacion' => 'boolean',
+        'solo_erp' => 'boolean',
         'requiere_talla' => 'boolean',
         'es_set' => 'boolean',
         'neto' => 'boolean',

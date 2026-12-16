@@ -110,7 +110,9 @@ class EnviarStockRecepcionADropiJob implements ShouldQueue, ShouldBeUnique
             }
             if (! $p->dropi_sku) {
                 $ops[] = $base + ['tipo' => Op::ACTUALIZAR, 'estado' => Op::OMITIDO, 'detalle' => ['lineas' => []],
-                    'motivo' => 'No está en Dropi: créalo o asócialo en «Vincular productos» → «Del ERP, no están en Dropi».'];
+                    'motivo' => $p->solo_erp
+                        ? 'Es un producto sólo del ERP: no se vende por Dropi.'
+                        : 'No está en Dropi: créalo o asócialo en «Vincular productos» → «Del ERP, no están en Dropi».'];
 
                 continue;
             }

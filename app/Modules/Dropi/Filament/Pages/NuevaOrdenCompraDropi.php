@@ -6,12 +6,15 @@ use App\Models\Contacto;
 use App\Modules\Compras\Actions\CrearOrdenCompra;
 use App\Modules\Compras\Actions\RegistrarProveedor;
 use App\Modules\Contabilidad\Enums\LineaNegocio;
+use App\Modules\Dropi\Actions\VentasDirectas;
 use App\Modules\Dropi\Filament\Support\ComprasDropi;
+use App\Modules\Dropi\Filament\Support\ProductoSoloErpForm;
 use App\Modules\Dropi\Models\Producto;
 use App\Modules\Dropi\Models\ProductoVariante;
 use App\Modules\Dropi\Services\FilaInvalida;
 use App\Modules\Dropi\Services\ImportadorOrdenesCompraDropi;
 use BackedEnum;
+use Filament\Actions\Action;
 use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\Hidden;
 use Filament\Forms\Components\Repeater;
@@ -282,11 +285,15 @@ class NuevaOrdenCompraDropi extends Page implements HasForms
                     ->schema([
                         Select::make('producto_id')->label('Producto')->required()
                             ->searchable()
-                            ->getSearchResultsUsing(fn (string $search) => Producto::query()->where('activo', true)
-                                ->where(fn ($q) => $q->where('nombre', 'like', "%{$search}%")->orWhere('referencia', 'like', "%{$search}%"))
-                                ->orderBy('nombre')->limit(30)->get()
-                                ->mapWithKeys(fn (Producto $p) => [$p->id => "{$p->referencia} · {$p->nombre}"])->all())
+                            // El mismo buscador de Ventas directas: palabra por palabra y por las otras referencias.
+                            ->getSearchResultsUsing(fn (string $search) => VentasDirectas::buscarProductos($search, 30))
                             ->getOptionLabelUsing(fn ($value) => ($p = Producto::find($value)) ? "{$p->referencia} · {$p->nombre}" : null)
+                            // Lo que no se vende por Dropi se crea aquí mismo (audio del 16-dic-2026).
+                            ->createOptionForm(fn () => ProductoSoloErpForm::puede() ? ProductoSoloErpForm::campos() : null)
+                            ->createOptionModalHeading(ProductoSoloErpForm::TITULO)
+                            ->createOptionAction(fn (Action $action) => $action->modalSubmitActionLabel('Crear producto')->modalCancelActionLabel('Cancelar')
+                                ->modalDescription('Para lo que se vende por bodega y no por Dropi. Nace sin stock: entra al recibir la compra.'))
+                            ->createOptionUsing(fn (array $data) => ProductoSoloErpForm::crear($data)->id)
                             ->live()
                             ->afterStateUpdated(function ($state, Set $set) {
                                 $set('variante_id', null);

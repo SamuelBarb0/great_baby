@@ -191,6 +191,10 @@ final class VentasDirectas
             $likePegada = '%'.addcslashes($pegada, '%_\\').'%';
             $q->where(fn ($q) => $q->where('referencia', 'like', $like)->orWhere('nombre', 'like', $like)
                 ->when($pegada !== '', fn ($q) => $q->orWhereRaw("REPLACE(REPLACE(REPLACE(referencia, '-', ''), '.', ''), ' ', '') LIKE ?", [$likePegada]))
+                // Por las otras referencias también (16-dic-2026): «XT-601» es la bicicleta
+                //   con canasto, y quien no la encontraba volvía a crearla.
+                ->orWhereHas('referenciasAlternas', fn ($r) => $r->where('referencia', 'like', $like)
+                    ->when($pegada !== '', fn ($r) => $r->orWhereRaw("REPLACE(REPLACE(REPLACE(referencia, '-', ''), '.', ''), ' ', '') LIKE ?", [$likePegada])))
                 ->orWhereHas('variantes', fn ($v) => $v->where('color_nombre', 'like', $like)
                     ->orWhere('diseno_nombre', 'like', $like)->orWhere('codigo_barras', 'like', $like)));
         }

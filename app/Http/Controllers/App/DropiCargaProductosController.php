@@ -351,6 +351,9 @@ class DropiCargaProductosController extends Controller implements HasMiddleware
         if ($producto->dropi_sku) {
             throw ValidationException::withMessages(['producto' => "«{$producto->nombre}» ya está conectado con Dropi (id {$producto->dropi_sku})."]);
         }
+        if ($producto->solo_erp) {
+            throw ValidationException::withMessages(['producto' => "«{$producto->nombre}» está marcado «Sólo ERP». Para venderlo por Dropi, quítele la marca en «Buscar producto»."]);
+        }
         $op = [
             'fila' => 1, 'ref_excel' => $producto->referencia, 'nombre_excel' => $producto->nombre, 'variaciones_excel' => null, 'cantidad_excel' => null,
             'tipo' => Op::CREAR, 'estado' => Op::REVISAR, 'motivo' => 'Falta el precio y el precio sugerido.',
