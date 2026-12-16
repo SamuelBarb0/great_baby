@@ -114,13 +114,39 @@ it('si en Dropi se llama distinto, lo dice en la lista y en el filtro; si se lla
         ->and($filas[$combo->id]['items'][0]['en_dropi'])->toBe('COMBO GIMNASIO + TAPETE');
 
     $productos = NoSalioDelCorte::productosDe($filas->values());
-    expect($productos["p{$bici->id}"])->toBe('Bicicleta de equilibrio infantil · cafe (1 pedido) — en Dropi: triciclo infantil');
+    expect($productos["p{$bici->id}|cafe"])->toBe('Bicicleta de equilibrio infantil · cafe (1 pedido) — en Dropi: triciclo infantil');
 
     $ns = app(NoSalioDelCorte::class)->delCorte($this->corte1->id);
     $datos = ['ns' => $ns + ['cortes' => collect(), 'corteId' => $this->corte1->id, 'producto' => null, 'productos' => $productos]];
     \Filament\Facades\Filament::setCurrentPanel('admin');
     expect(view('dropi.pages.partials.no-salio-del-corte', $datos)->render())->toContain('En Dropi: triciclo infantil')
         ->and(view('dropi.pdf.no-salio-del-corte', $datos)->render())->toContain('(en Dropi: triciclo infantil)');
+});
+
+it('separa los colores de un producto sin variantes en el ERP, en el filtro y al imprimir (16-dic-2026)', function () {
+    $this->seed(\Database\Seeders\PermisosSeeder::class);
+    \Filament\Facades\Filament::setCurrentPanel('admin');
+    $aracely = User::factory()->create();
+    $aracely->assignRole(Role::firstOrCreate(['name' => 'Aracely', 'guard_name' => 'web']));
+    $this->actingAs($aracely);
+    $bici = Producto::create(['referencia' => 'GV-BICI2', 'nombre' => 'Bicicleta', 'desglose_stock' => false, 'activo' => true]);
+    $pedidos = [];
+    foreach (['rosada', 'Café', ' cafe ', 'verde', null] as $k => $color) {
+        $pedidos[$k] = gvPedido($this->corte1, "88007{$k}", 'A');
+        $pedidos[$k]->items()->update(['producto_id' => $bici->id, 'producto_nombre' => 'Bicicleta', 'variacion' => $color]);
+    }
+
+    $productos = NoSalioDelCorte::productosDe(app(NoSalioDelCorte::class)->delCorte(NoSalioDelCorte::TODOS)['filas']);
+    // «Café» y «cafe» son el mismo color; sin color va aparte.
+    expect($productos)->toEqualCanonicalizing([
+        'Bicicleta · Café (2 pedidos)', 'Bicicleta · rosada (1 pedido)', 'Bicicleta · verde (1 pedido)', 'Bicicleta (1 pedido)',
+    ]);
+
+    $pagina = \Livewire\Livewire::test(\App\Modules\Dropi\Filament\Pages\EstacionEmpaque::class)
+        ->set('verGuias', true)->call('filtrarProductoGuias', "p{$bici->id}|cafe")
+        ->call('escogerCorteNoSalio', $this->corte1->id)->call('filtrarProductoNoSalio', "p{$bici->id}|verde");
+    expect($pagina->instance()->guiasPorProducto()['filas']->pluck('id')->all())->toEqualCanonicalizing([$pedidos[1]->id, $pedidos[2]->id])
+        ->and($pagina->instance()->noSalio()['filas']->pluck('id')->all())->toBe([$pedidos[3]->id]);
 });
 
 it('une los stickers marcados en un PDF, en el orden de la pila, y no cambia la cola de empaque', function () {

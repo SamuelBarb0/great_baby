@@ -142,11 +142,18 @@ class NoSalioDelCorte
 
     /**
      * El producto de una línea para filtrar: la variante del ERP (el color), el
-     * producto agregado o, sin vínculo, el SKU de Dropi.
+     * producto agregado o, sin vínculo, el SKU de Dropi. Sin variante del ERP se
+     * le suma la variación de Dropi (16-dic-2026: «rosada (8 pedidos)» eran 3
+     * rosadas, 4 cafés y 1 verde, y al imprimir un color salían todos).
      */
     public static function llaveProducto(DropiPedidoItem $i): string
     {
-        return $i->variante_id ? "v{$i->variante_id}" : ($i->producto_id ? "p{$i->producto_id}" : 's' . $i->sku_dropi);
+        if ($i->variante_id) {
+            return "v{$i->variante_id}";
+        }
+        $color = Str::lower(Str::ascii(Str::squish((string) $i->variacion)));
+
+        return ($i->producto_id ? "p{$i->producto_id}" : 's' . $i->sku_dropi) . ($color !== '' ? "|{$color}" : '');
     }
 
     /**
