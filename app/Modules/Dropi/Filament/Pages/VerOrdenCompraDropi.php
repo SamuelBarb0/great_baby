@@ -8,6 +8,7 @@ use App\Modules\Compras\Actions\CambiarIvaOrdenCompra;
 use App\Modules\Compras\Actions\DuplicarOrdenCompra;
 use App\Modules\Compras\Enums\EstadoOrdenCompra;
 use App\Modules\Compras\Models\OrdenCompra;
+use App\Modules\Dropi\Filament\Support\CambiarVarianteAccion;
 use App\Modules\Dropi\Filament\Support\ComprasDropi;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Textarea;
@@ -117,6 +118,8 @@ class VerOrdenCompraDropi extends Page
                     }
                     Notification::make()->title((float) $orden->iva > 0 ? "OC {$orden->numero} con IVA" : "OC {$orden->numero} sin IVA")->success()->send();
                 }),
+
+            CambiarVarianteAccion::accion(fn () => $o()->recepciones),
 
             Action::make('duplicar')->label('Duplicar')->icon('heroicon-o-document-duplicate')->color('gray')
                 ->visible(fn () => ComprasDropi::puedeArmar($u))

@@ -1223,6 +1223,8 @@ Route::middleware(['web', 'auth'])->group(function () {
         ->whereNumber('i')->name('cartera.pago.comprobante');
     Route::get('/gastos/{gasto}/soporte/{i}', [\App\Http\Controllers\App\GastoSoporteController::class, 'ver'])
         ->whereNumber('i')->name('gastos.soporte');
+    // El gasto en una hoja para imprimir (16-dic-2026).
+    Route::get('/dropi/gastos/{gasto}/pdf', \App\Http\Controllers\Dropi\GastoPdfController::class)->middleware('throttle:60,1')->name('dropi.gasto.pdf');
 
     Route::get('/catalogo/variante/{variante}/qr', [CodigoBarrasController::class, 'qr'])->name('catalogo.variante.qr');
     Route::get('/catalogo/variante/{variante}/barcode', [CodigoBarrasController::class, 'barcode'])->name('catalogo.variante.barcode');

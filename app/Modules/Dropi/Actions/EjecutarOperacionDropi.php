@@ -81,7 +81,8 @@ class EjecutarOperacionDropi
                 continue;
             }
             $antes = self::stockDe($vivo, $l['variation_id'], (int) $carga->bodega_dropi_id);
-            $objetivo = $carga->modo === 'sumar' ? $antes + (int) $l['cantidad'] : (int) $l['cantidad'];
+            // Nunca por debajo de cero: al cambiar de variante, lo ya vendido en Dropi no está para bajarlo.
+            $objetivo = max(0, $carga->modo === 'sumar' ? $antes + (int) $l['cantidad'] : (int) $l['cantidad']);
             $diferencia = $objetivo - $antes;
             $l['antes'] = $antes;
             $l['objetivo'] = $objetivo;

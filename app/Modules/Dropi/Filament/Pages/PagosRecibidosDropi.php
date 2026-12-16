@@ -53,8 +53,13 @@ class PagosRecibidosDropi extends PaginaTablaDropi
                 TextColumn::make('factura.contacto.nombre_completo')->label('Cliente'),
                 TextColumn::make('medio_pago')->label('Medio')->formatStateUsing(fn ($state) => ucfirst((string) $state)),
                 TextColumn::make('referencia')->placeholder('—')->searchable()->toggleable(),
+                TextColumn::make('lote')->label('Pago conjunto')->placeholder('—')->searchable()->toggleable()
+                    ->tooltip(fn (PagoVenta $record) => $record->notas),
                 TextColumn::make('monto_recibido')->label('Recibido')->money('COP')->alignEnd()
                     ->summarize(Sum::make()->money('COP')->label('Total')),
+                TextColumn::make('diferencia')->label('Descuento')->alignEnd()->toggleable()
+                    ->state(fn (PagoVenta $record) => max(0, (float) $record->monto_aplicado - (float) $record->monto_recibido) ?: null)
+                    ->money('COP')->placeholder('—'),
                 TextColumn::make('monto_aplicado')->label('Aplicado')->money('COP')->alignEnd()
                     ->summarize(Sum::make()->money('COP')->label('Total')),
             ])

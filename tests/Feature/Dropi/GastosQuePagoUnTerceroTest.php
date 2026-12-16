@@ -333,3 +333,32 @@ it('un gasto escrito a mano se queda en «Otros» hasta que «Reclasificar» le 
     Livewire::test(GastosDropi::class)->callTableAction('reclasificar', $g, ['proveedor_id' => $senora])->assertHasNoTableActionErrors();
     expect(deudaCon($senora))->toBe(9_000.0)->and(saldoPorPagar())->toBe(9_000.0)->and($g->fresh()->proveedor)->toBe('La Señora Tal');
 });
+
+it('los gastos se imprimen: el listado con los filtros de la pantalla y cada uno en su hoja', function () {
+    $this->actingAs($this->aracely);
+    $viejo = registrarGasto(domicilioDelVideo(['descripcion' => 'domicilio viejo', 'fecha' => '2026-11-02']));
+    $nuevo = registrarGasto(domicilioDelVideo(['descripcion' => 'domicilio nuevo', 'monto' => 12_500, 'fecha' => '2026-12-10']));
+
+    // El filtro de fechas es el mismo de la tabla y el del PDF.
+    $pantalla = Livewire::test(GastosDropi::class)->filterTable('fecha', ['desde' => '2026-12-01', 'hasta' => null])
+        ->assertCanSeeTableRecords([$nuevo])->assertCanNotSeeTableRecords([$viejo]);
+    $pantalla->callAction('imprimir')->assertFileDownloaded('gastos-dropi-'.now('America/Bogota')->format('Y-m-d').'.pdf');
+    $hoja = view('dropi.pdf.gastos', ['gastos' => $pantalla->instance()->getFilteredSortedTableQuery()->get(), 'filtros' => ['Desde 01/12/2026']])->render();
+    expect($hoja)->toContain('domicilio nuevo', '$ 12.500', 'Desde 01/12/2026', '1 gasto')->not->toContain('domicilio viejo');
+
+    Livewire::test(GastosDropi::class)->filterTable('estado', 'rechazado')->callAction('imprimir')->assertNotified('No hay gastos con ese filtro');
+
+    // Con una foto y un PDF de soporte: la foto va en la hoja y el PDF se avisa.
+    Storage::disk('local')->put('soportes-gastos/foto.jpg', UploadedFile::fake()->image('foto.jpg', 1600, 900)->getContent());
+    Storage::disk('local')->put('soportes-gastos/recibo.pdf', '%PDF-1.4');
+    $nuevo->update(['adjuntos' => ['soportes-gastos/foto.jpg', 'soportes-gastos/recibo.pdf', 'soportes-gastos/borrada.png']]);
+    $ruta = route('dropi.gasto.pdf', $nuevo, false);
+    $this->get($ruta)->assertOk()->assertHeader('content-type', 'application/pdf');
+    Livewire::test(GastosDropi::class)->assertTableActionHasUrl('imprimirGasto', $ruta, $nuevo);
+
+    // Un gasto de Great Baby no se abre por aquí, ni entra quien no ve la pantalla.
+    $ajeno = Gastos::crear(['fecha' => now()->toDateString(), 'categoria' => 'envios', 'descripcion' => 'x', 'monto' => 1_000,
+        'metodo_pago' => 'transferencia', 'tipo' => 'gasto'], $this->aracely, LineaNegocio::GreatBaby);
+    $this->get(route('dropi.gasto.pdf', $ajeno, false))->assertForbidden();
+    $this->actingAs(User::factory()->create())->get($ruta)->assertForbidden();
+});

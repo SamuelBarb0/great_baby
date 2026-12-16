@@ -60,7 +60,7 @@ class EnviarStockRecepcionADropiJob implements ShouldQueue, ShouldBeUnique
             return;
         }
         // Una sola constancia por recepción: si el job se repite no suma dos veces.
-        if (Carga::where('recepcion_id', $rec->id)->exists()) {
+        if (Carga::where('recepcion_id', $rec->id)->where('origen', 'recepcion')->exists()) {
             return;
         }
 

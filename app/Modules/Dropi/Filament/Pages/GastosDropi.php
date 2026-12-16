@@ -16,6 +16,7 @@ use App\Modules\Dropi\Filament\Support\InformePorPagar;
 use App\Modules\Dropi\Filament\Support\PaginaTablaDropi;
 use App\Modules\Gerencia\Models\GastoOperativo;
 use BackedEnum;
+use Barryvdh\DomPDF\Facade\Pdf;
 use Filament\Actions\Action;
 use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\FileUpload;
@@ -233,9 +234,43 @@ class GastosDropi extends PaginaTablaDropi
                             ? "Al aprobarlo queda como deuda con {$g->acreedor}."
                             : "Al aprobarlo queda como deuda con {$g->proveedor}.")->success()->send();
                 }),
+            // Los de la tabla, con sus filtros, su búsqueda y su orden (16-dic-2026).
+            Action::make('imprimir')->label('Imprimir')->icon('heroicon-o-printer')->color('gray')
+                ->action(function () {
+                    $gastos = $this->getFilteredSortedTableQuery()->limit(self::MAX_IMPRIMIR + 1)->get();
+                    if ($gastos->isEmpty() || $gastos->count() > self::MAX_IMPRIMIR) {
+                        Notification::make()->title($gastos->isEmpty() ? 'No hay gastos con ese filtro' : 'Son demasiados gastos para un solo PDF')
+                            ->body($gastos->isEmpty() ? null : 'Escoja un rango de fechas en los filtros: caben hasta '.self::MAX_IMPRIMIR.'.')
+                            ->warning()->send();
+
+                        return null;
+                    }
+                    $pdf = Pdf::loadView('dropi.pdf.gastos', ['gastos' => $gastos, 'filtros' => $this->filtrosEscritos()])->setPaper('letter', 'landscape')->output();
+
+                    return response()->streamDownload(fn () => print ($pdf), 'gastos-dropi-'.now('America/Bogota')->format('Y-m-d').'.pdf', ['Content-Type' => 'application/pdf']);
+                }),
             InformePorPagar::accion(),
             ...parent::getHeaderActions(),
         ];
+    }
+
+    /** Hasta cuántos gastos caben en un PDF sin que el servidor se quede sin memoria. */
+    private const MAX_IMPRIMIR = 500;
+
+    /** Los filtros puestos, en palabras, para que la hoja diga qué muestra. */
+    private function filtrosEscritos(): array
+    {
+        $fecha = fn (string $f) => \Illuminate\Support\Carbon::parse($f)->format('d/m/Y');
+        $rango = $this->getTableFilterState('fecha') ?? [];
+
+        return array_values(array_filter([
+            filled($rango['desde'] ?? null) ? 'Desde '.$fecha($rango['desde']) : null,
+            filled($rango['hasta'] ?? null) ? 'Hasta '.$fecha($rango['hasta']) : null,
+            filled($e = $this->getTableFilterState('estado')['value'] ?? null) ? 'Estado: '.ucfirst($e) : null,
+            filled($a = $this->getTableFilterState('acreedor')['value'] ?? null) ? "Lo pagó: {$a}" : null,
+            ($this->getTableFilterState('por_pagar')['isActive'] ?? false) ? 'Sólo lo que se debe' : null,
+            filled($b = $this->getTableSearch()) ? "Búsqueda: «{$b}»" : null,
+        ]));
     }
 
     public function table(Table $table): Table
@@ -271,6 +306,15 @@ class GastosDropi extends PaginaTablaDropi
                 SelectFilter::make('estado')->options(['pendiente' => 'Pendiente', 'aprobado' => 'Aprobado', 'pagado' => 'Pagado', 'rechazado' => 'Rechazado']),
                 SelectFilter::make('acreedor')->label('Lo pagó')
                     ->options(fn () => Gastos::acreedores()->mapWithKeys(fn ($a) => [$a => $a])->all()),
+                Filter::make('fecha')
+                    ->schema([DatePicker::make('desde')->label('Desde'), DatePicker::make('hasta')->label('Hasta')])
+                    ->query(fn ($query, array $data) => $query
+                        ->when($data['desde'] ?? null, fn ($q, $f) => $q->whereDate('fecha', '>=', $f))
+                        ->when($data['hasta'] ?? null, fn ($q, $f) => $q->whereDate('fecha', '<=', $f)))
+                    ->indicateUsing(fn (array $data) => array_filter([
+                        filled($data['desde'] ?? null) ? 'Desde '.\Illuminate\Support\Carbon::parse($data['desde'])->format('d/m/Y') : null,
+                        filled($data['hasta'] ?? null) ? 'Hasta '.\Illuminate\Support\Carbon::parse($data['hasta'])->format('d/m/Y') : null,
+                    ])),
                 Filter::make('por_pagar')->label('Sólo lo que se debe')->toggle()
                     ->query(fn ($query) => $query->where('estado', 'aprobado')),
             ])
@@ -322,6 +366,8 @@ class GastosDropi extends PaginaTablaDropi
                         Gastos::adjuntar($record, $data['soportes'] ?? []);
                         Notification::make()->title("Gasto {$record->numero} pagado y registrado en el libro")->success()->send();
                     }),
+                Action::make('imprimirGasto')->label('Imprimir')->icon('heroicon-o-printer')->color('gray')
+                    ->url(fn (GastoOperativo $record) => route('dropi.gasto.pdf', $record, false), shouldOpenInNewTab: true),
                 Action::make('soportes')->icon('heroicon-o-paper-clip')->color('gray')
                     ->label(fn (GastoOperativo $record) => ($n = count($record->adjuntos ?? [])) ? "Voucher ({$n})" : 'Subir voucher')
                     ->modalHeading(fn (GastoOperativo $record) => "Soportes del gasto {$record->numero}")

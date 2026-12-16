@@ -400,6 +400,10 @@ class Reglas
         // esto el gasto no entraba a ningun lado.
         'contable.cta_gasto_default' => ['grupo' => 'contable', 'tipo' => 'string', 'valor' => '5195', 'etiqueta' => 'Cuenta de gasto por defecto', 'descripcion' => 'PUC Great Baby · 5195 Diversos. Se usa cuando el gasto no trae cuenta propia.'],
 
+        // El descuento que se le hace a un cliente al pagar. Antes estaba fija en
+        // 530510, que no existe en el PUC de Great Baby (16-dic-2026).
+        'contable.cta_descuento_ventas' => ['grupo' => 'contable', 'tipo' => 'string', 'valor' => '53053501', 'etiqueta' => 'Cuenta de descuentos a clientes', 'descripcion' => 'PUC Great Baby · 53053501 Descuentos comerciales condicionados. El descuento que se da al recibir un pago.'],
+
         /*
          * La cuenta de cada tipo de gasto.
          *

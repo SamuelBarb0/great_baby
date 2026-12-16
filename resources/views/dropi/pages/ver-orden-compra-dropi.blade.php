@@ -107,7 +107,7 @@
                             @endforeach
                         </span>
                         <span style="font-weight:600;color:{{ $estadoOp[$op->estado][1] ?? '#9ca3af' }};" title="{{ $op->error ?: $op->motivo }}">
-                            {{ $estadoOp[$op->estado][0] ?? $op->estado }}
+                            {{ $carga->origen === 'variante' ? (['ok' => 'Corregido en Dropi', 'omitido' => 'Revisar a mano'][$op->estado] ?? $estadoOp[$op->estado][0] ?? $op->estado) : ($estadoOp[$op->estado][0] ?? $op->estado) }}
                         </span>
                     </div>
                     @if ($op->estado !== 'ok' && ($op->error || $op->motivo))

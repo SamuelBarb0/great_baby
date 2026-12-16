@@ -125,6 +125,9 @@ class PushVoucherASiigo implements ShouldQueue
             // El abono no toca la parte declarada del reparto: en SIIGO esa
             // factura ya esta pagada. No hay nada que mandar ni que reintentar.
             $this->log('omitido', 0, "[pago-interno-de-reparto] {$e->getMessage()}");
+        } catch (\App\Modules\Siigo\Exceptions\PagoConDescuento $e) {
+            // El recibo que sabe armar el ERP no lleva descuento: se hace allá.
+            $this->log('omitido', 0, "[pago-con-descuento] {$e->getMessage()}");
         }
     }
 

@@ -913,6 +913,12 @@ class SiigoEmisionService
             throw new RuntimeException("El pago {$p->id} tiene monto_aplicado 0.");
         }
 
+        if ((new \App\Modules\Cartera\Actions\RegistrarAsientoContable())->descuentoDeclaradoDelPago($p) > 0.009) {
+            throw new \App\Modules\Siigo\Exceptions\PagoConDescuento(
+                "El pago {$p->id} cerró la factura {$p->factura->numero} con un descuento: el recibo se hace en SIIGO, con su línea de descuento."
+            );
+        }
+
         /*
          * En un REPARTO, a SIIGO va solo la parte declarada del abono.
          *

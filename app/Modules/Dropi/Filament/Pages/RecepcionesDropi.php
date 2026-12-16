@@ -4,6 +4,7 @@ namespace App\Modules\Dropi\Filament\Pages;
 
 use App\Models\User;
 use App\Modules\Compras\Models\RecepcionCompra;
+use App\Modules\Dropi\Filament\Support\CambiarVarianteAccion;
 use App\Modules\Dropi\Filament\Support\PaginaTablaDropi;
 use BackedEnum;
 use Filament\Tables\Columns\TextColumn;
@@ -54,6 +55,7 @@ class RecepcionesDropi extends PaginaTablaDropi
             ->filters([
                 SelectFilter::make('estado')->options(['borrador' => 'Borrador', 'confirmada' => 'Confirmada']),
             ])
+            ->recordActions([CambiarVarianteAccion::accion(fn (?RecepcionCompra $r) => array_filter([$r]))])
             ->recordUrl(fn (RecepcionCompra $record) => VerOrdenCompraDropi::getUrl(['orden' => $record->orden_id]))
             ->emptyStateHeading('No hay recepciones de Dropi');
     }

@@ -47,6 +47,8 @@
             <div style="display:flex;justify-content:space-between;align-items:center;gap:.75rem;font-size:.875rem;padding:.25rem 0;border-top:1px solid rgba(156,163,175,.2);">
                 <span>
                     {{ $p->fecha?->format('Y-m-d') }} · {{ $p->medio_pago === 'wallet_dropi' ? 'Wallet Dropi' : $p->medio_pago }}{{ $p->referencia ? ' · '.$p->referencia : '' }}
+                    @if (($descuento = (float) $p->monto_aplicado - (float) $p->monto_recibido) > 0.009) · entraron {{ $cop($p->monto_recibido) }} y {{ $cop($descuento) }} fueron descuento @endif
+                    @if ($p->lote) · <span title="{{ $p->notas }}">pago conjunto {{ $p->lote }}</span> @endif
                     @foreach (($p->adjuntos ?? []) as $i => $ruta)
                         · <a href="{{ route('cartera.pago.comprobante', ['pago' => $p->id, 'i' => $i], false) }}" target="_blank" style="color:#2563eb;text-decoration:underline;">Ver comprobante{{ count($p->adjuntos) > 1 ? ' '.($i + 1) : '' }}</a>
                     @endforeach

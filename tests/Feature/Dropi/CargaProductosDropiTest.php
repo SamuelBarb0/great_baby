@@ -897,6 +897,112 @@ describe('lo recibido en el ERP llega a Dropi (24-nov-2026)', function () {
         expect(Carga::where('recepcion_id', $rec->id)->exists())->toBeFalse()
             ->and($this->dropi->stock(100))->toBe(432);
     });
+
+    describe('cambiar la variante de lo recibido (16-dic-2026)', function () {
+        beforeEach(function () {
+            $this->guitarra = vdProducto('VD-GUI', 'Guitarra', ['ROSADO', 'AZUL']);
+            $this->guitarra->forceFill(['dropi_sku' => '200'])->save();
+            $this->rosado = $this->guitarra->variantes->firstWhere('color_nombre', 'ROSADO');
+            $this->azul = $this->guitarra->variantes->firstWhere('color_nombre', 'AZUL');
+            $this->saldo = fn ($v, $u = null) => (int) InventarioMovimiento::where('variante_id', $v->id)->when($u, fn ($q) => $q->where('ubicacion_id', $u))->sum('cantidad');
+            $this->rec = vdRecibir([[$this->guitarra, $this->rosado, 10]]);
+            $this->subir = fn () => app()->call([new \App\Modules\Dropi\Jobs\EnviarStockRecepcionADropiJob($this->rec->id), 'handle']);
+            $this->cambiar = fn (int $n, $a = null, $fila = null) => \App\Modules\Dropi\Actions\CambiarVarianteRecibida::run(
+                $fila ?? $this->rec->items()->orderBy('id')->value('id'), ($a ?? $this->azul)->id, $n, 'Llegó de otro color', auth()->user());
+            $this->correrJob = function () {
+                $job = null;
+                \Illuminate\Support\Facades\Queue::assertPushed(\App\Modules\Dropi\Jobs\CambiarVarianteEnDropiJob::class, function ($j) use (&$job) {
+                    $job = $j;
+
+                    return true;
+                });
+                app()->call([$job, 'handle']);
+
+                return $job;
+            };
+        });
+
+        it('pasa una parte al otro color: mismo rack, mismo costo, la línea partida y Dropi corregido una sola vez', function () {
+            ($this->subir)();
+            expect($this->dropi->stock(200, 201))->toBe(115);
+            $valor = fn () => (float) InventarioMovimiento::where('producto_id', $this->guitarra->id)->selectRaw('SUM(cantidad * costo_unit) v')->value('v');
+            $antes = $valor();
+
+            \Filament\Facades\Filament::setCurrentPanel('admin');
+            \Livewire\Livewire::test(\App\Modules\Dropi\Filament\Pages\RecepcionesDropi::class)
+                ->callTableAction('cambiarVariante', $this->rec, ['linea' => $this->rec->items()->value('id'), 'variante_id' => $this->azul->id,
+                    'cantidad' => 4, 'motivo' => 'Llegó de otro color'])->assertHasNoTableActionErrors();
+
+            expect(($this->saldo)($this->rosado))->toBe(6)
+                ->and(($this->saldo)($this->azul, $this->bodegaErp->id))->toBe(4)
+                ->and($valor())->toBe($antes)
+                ->and($this->rec->items()->orderBy('id')->get()->map(fn ($i) => [$i->variante_id, (int) $i->cantidad_recibida, (float) $i->subtotal])->all())
+                    ->toBe([[$this->rosado->id, 6, 6000.0], [$this->azul->id, 4, 4000.0]])
+                ->and((float) $this->rec->fresh()->total_recibido)->toBe((float) $this->rec->total_recibido);
+            $m = InventarioMovimiento::where('tipo', 'reclasificacion_entrada')->sole();
+            expect($m->notas)->toContain('ROSADO → AZUL', 'Llegó de otro color')->and($m->user_id)->toBe(auth()->id())
+                ->and(\App\Modules\Dropi\Filament\Pages\KardexDropi::explicar($m)[0])->toBe('Cambio de variante');
+
+            $job = ($this->correrJob)();
+            app()->call([$job, 'handle']);
+            expect($this->dropi->stock(200, 201))->toBe(111)->and($this->dropi->stock(200, 202))->toBe(109)
+                ->and(Carga::where('origen', 'variante')->sole()->operaciones->sole()->estado)->toBe(Op::OK);
+            \Livewire\Livewire::withQueryParams(['orden' => $this->rec->orden_id])->test(\App\Modules\Dropi\Filament\Pages\VerOrdenCompraDropi::class)
+                ->assertSee('Corregido en Dropi')->assertActionVisible('cambiarVariante');
+        });
+
+        it('cambia la línea completa sin partirla y en Dropi baja sólo lo que queda sin vender', function () {
+            ($this->subir)();
+            // En Dropi ya se vendieron casi todos los rosados.
+            app(DropiWebClient::class)->moverStock(200, [['variation_id' => 201, 'warehouse_id' => DC_BODEGA, 'quantity' => 112, 'type_movement' => 'SALIDA', 'concept' => 'x']]);
+            ($this->cambiar)(10);
+            ($this->correrJob)();
+
+            expect($this->rec->items()->count())->toBe(1)->and($this->rec->items()->value('variante_id'))->toBe($this->azul->id)
+                ->and($this->dropi->stock(200, 201))->toBe(0)->and($this->dropi->stock(200, 202))->toBe(115);
+        });
+
+        it('si la caja se trasladó de rack, se cambia donde está, y lo que ya salió no se cambia', function () {
+            ($this->subir)();
+            $otro = \App\Modules\Dropi\Models\InventarioUbicacion::create(['codigo' => 'VD-RA2', 'nombre' => 'Rack A · Nivel 02',
+                'categoria' => \App\Modules\Dropi\Enums\CategoriaUbicacion::Venta, 'activa' => true, 'disponible_para_venta' => true]);
+            foreach ([[$this->bodegaErp->id, -10], [$otro->id, 7]] as [$u, $n]) {
+                InventarioMovimiento::create(['variante_id' => $this->rosado->id, 'ubicacion_id' => $u, 'tipo' => $n > 0 ? 'traslado_entrada' : 'traslado_salida', 'cantidad' => $n, 'costo_unit' => 1000]);
+            }
+            expect(fn () => ($this->cambiar)(8))->toThrow(\App\Support\PasoNoPermitido::class, 'En bodega quedan 7');
+            ($this->cambiar)(7);
+            expect(($this->saldo)($this->azul, $otro->id))->toBe(7)->and(($this->saldo)($this->rosado))->toBe(0);
+        });
+
+        it('no deja cambiar antes de que suba a Dropi, a la misma variante, a otro producto ni sin motivo', function () {
+            $paso = \App\Support\PasoNoPermitido::class;
+            expect(fn () => ($this->cambiar)(2))->toThrow($paso, 'todavía se está subiendo');
+            ($this->subir)();
+            $ajena = vdProducto('VD-OTR', 'Otro', ['VERDE'])->variantes->first();
+            expect(fn () => ($this->cambiar)(2, $this->rosado))->toThrow($paso, 'otra variante')
+                ->and(fn () => ($this->cambiar)(2, $ajena))->toThrow($paso, 'otra variante')
+                ->and(fn () => ($this->cambiar)(11))->toThrow($paso, 'sólo tiene 10')
+                ->and(fn () => ($this->cambiar)(0))->toThrow($paso)
+                ->and(($this->saldo)($this->rosado))->toBe(10);
+            \Illuminate\Support\Facades\Queue::assertNotPushed(\App\Modules\Dropi\Jobs\CambiarVarianteEnDropiJob::class);
+        });
+
+        it('si el color no está en Dropi o lo recibido no subió, no mueve nada allá y dice qué hacer', function () {
+            ($this->subir)();
+            $morado = \App\Modules\Dropi\Models\ProductoVariante::create(['producto_id' => $this->guitarra->id, 'color_nombre' => 'MORADO', 'color_codigo' => 'MOR', 'codigo_barras' => 'VD-GUI-MOR']);
+            ($this->cambiar)(2, $morado);
+            ($this->correrJob)();
+            $op = Carga::where('origen', 'variante')->sole()->operaciones->sole();
+            expect($op->estado)->toBe(Op::OMITIDO)->and($op->motivo)->toContain('MORADO', 'a mano')
+                ->and($this->dropi->stock(200, 201))->toBe(115);
+
+            Carga::where('origen', 'recepcion')->sole()->operaciones()->update(['estado' => Op::ERROR]);
+            ($this->cambiar)(1);
+            ($this->correrJob)();
+            expect(Carga::where('origen', 'variante')->latest('id')->first()->operaciones->sole()->motivo)->toContain('no alcanzó a subir')
+                ->and($this->dropi->stock(200, 201))->toBe(115);
+        });
+    });
 });
 
 /** Compra de Dropi aprobada y recibida apta: [[producto, variante|null, cantidad], …]. */

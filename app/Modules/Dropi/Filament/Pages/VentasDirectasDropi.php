@@ -7,6 +7,7 @@ use App\Models\Contacto;
 use App\Models\User;
 use App\Modules\Contabilidad\Enums\DestinoFiscal;
 use App\Modules\Dropi\Actions\VentasDirectas;
+use App\Modules\Dropi\Filament\Support\PagarVariasAccion;
 use App\Modules\Dropi\Filament\Support\PaginaTablaDropi;
 use App\Modules\Dropi\Models\Producto;
 use App\Modules\Dropi\Models\ProductoVariante;
@@ -210,6 +211,7 @@ class VentasDirectasDropi extends PaginaTablaDropi
                         ->body('Por $'.number_format((float) $v->total, 0, ',', '.').'. Cuando esté listo, «Facturar y despachar».')
                         ->success()->send();
                 }),
+            PagarVariasAccion::accion(),
             ...parent::getHeaderActions(),
         ];
     }

@@ -37,7 +37,7 @@ use Lorisleiva\Actions\Concerns\AsAction;
  * Siguen escritas acá, a propósito, las que NO tienen regla porque son
  * decisiones puntuales de este asiento y no defaults de la empresa:
  *   1355 - Impuestos anticipos y saldos a favor (retenciones que nos practican)
- *   530510 - Descuentos comerciales condicionados
+ *   Descuentos condicionados  contable.cta_descuento_ventas
  *   2805 - Anticipos y avances recibidos (sobrepagos)
  */
 class RegistrarAsientoContable
@@ -386,6 +386,9 @@ class RegistrarAsientoContable
 
             // Cuánto de ESTE pago corresponde a la parte declarada.
             $fiscal = $this->parteDeclaradaDelPago($pago);
+            // El descuento que le toca a lo declarado: en esa parte entró menos plata.
+            $descuentoFiscal = $this->descuentoDeclaradoDelPago($pago);
+            $cajaFiscal = round($fiscal - $descuentoFiscal, 2);
 
             $linea = fn (string $cuenta, float $debe, float $haber, string $texto, DestinoFiscal $destino) => [
                 'fecha' => $pago->fecha,
@@ -408,13 +411,13 @@ class RegistrarAsientoContable
              * cierren solos.
              */
             if ($fiscal > 0.009) {
-                $lineas[] = $linea($cuentaCaja, $fiscal, 0,
+                $lineas[] = $linea($cuentaCaja, $cajaFiscal, 0,
                     "Pago {$pago->medio_pago} — factura {$numero} · parte declarada", DestinoFiscal::Siigo);
                 $lineas[] = $linea(setting('contable.cta_cxc_default'), 0, $fiscal,
                     "Aplicación pago factura {$numero} · parte declarada", DestinoFiscal::Siigo);
             }
 
-            $cajaInterna = round($recibido - $fiscal, 2);
+            $cajaInterna = round($recibido - $cajaFiscal, 2);
             $cxcInterna = round($aplicado - $fiscal, 2);
             $sufijo = $fiscal > 0.009 ? ' · parte interna' : '';
 
@@ -427,17 +430,21 @@ class RegistrarAsientoContable
                     "Aplicación pago factura {$numero}{$sufijo}", DestinoFiscal::Interno);
             }
 
-            // El descuento y el sobrepago no se declaran nunca: no existen en
-            // la factura que viajó a SIIGO.
+            // El descuento cubre primero lo interno, que no está en la factura
+            // que viajó a SIIGO; sólo lo que no cabe ahí toca lo declarado. El
+            // sobrepago no se declara nunca.
             if ($dif > 0 && $pago->clasificacion_diferencia) {
                 $cuenta = match ($pago->clasificacion_diferencia->value) {
-                    'descuento_pronto_pago', 'descuento_fuera_plazo' => '530510',
+                    'descuento_pronto_pago', 'descuento_fuera_plazo' => (string) setting('contable.cta_descuento_ventas'),
                     'flete_asumido_gb' => setting('contable.cta_gasto_default'),
                     default => null,
                 };
-                if ($cuenta) {
-                    $lineas[] = $linea($cuenta, $dif, 0,
-                        'Ajuste: '.$pago->clasificacion_diferencia->label(), DestinoFiscal::Interno);
+                $texto = 'Ajuste: '.$pago->clasificacion_diferencia->label()." — factura {$numero}";
+                if ($cuenta && $descuentoFiscal > 0.009) {
+                    $lineas[] = $linea($cuenta, $descuentoFiscal, 0, $texto.' · parte declarada', DestinoFiscal::Siigo);
+                }
+                if ($cuenta && $dif - $descuentoFiscal > 0.009) {
+                    $lineas[] = $linea($cuenta, round($dif - $descuentoFiscal, 2), 0, $texto, DestinoFiscal::Interno);
                 }
             }
 
@@ -503,6 +510,22 @@ class RegistrarAsientoContable
         $pendienteDeclarado = max(0.0, $montoFiscal - $yaCubierto);
 
         return round(min((float) $pago->monto_aplicado, $pendienteDeclarado), 2);
+    }
+
+    /**
+     * Cuánto de lo que se le perdonó a la factura en este pago cae en la parte
+     * declarada. Primero se descuenta lo interno. Cero si no hay descuento que
+     * cierre saldo: un pago corto sin descuento no perdona nada.
+     */
+    public function descuentoDeclaradoDelPago(PagoVenta $pago): float
+    {
+        $perdonado = round((float) $pago->monto_aplicado - (float) $pago->monto_recibido, 2);
+        if ($perdonado <= 0.009) {
+            return 0.0;
+        }
+        $fiscal = $this->parteDeclaradaDelPago($pago);
+
+        return min($fiscal, max(0.0, round($perdonado - ((float) $pago->monto_aplicado - $fiscal), 2)));
     }
 
     protected function limpiarPrevios($modelo): void

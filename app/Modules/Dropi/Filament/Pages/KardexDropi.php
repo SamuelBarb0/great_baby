@@ -363,7 +363,7 @@ class KardexDropi extends Page
 
                 return ['Devolución del cliente', 'Guía ' . $guia($pedido), $verPedido($pedido)];
             })(),
-            'RecepcionCompra' => ['Entró por compra', \App\Modules\Compras\Models\RecepcionCompra::whereKey($id)->value('numero') ?? "Recepción #{$id}", "/app/compras/recepcion/{$id}"],
+            'RecepcionCompra' => [str_starts_with((string) $m->tipo, 'reclasificacion_') ? 'Cambio de variante' : 'Entró por compra', \App\Modules\Compras\Models\RecepcionCompra::whereKey($id)->value('numero') ?? "Recepción #{$id}", "/app/compras/recepcion/{$id}"],
             'CargaInventario' => (function () use ($id, $m) {
                 $c = \App\Modules\Inventario\Models\CargaInventario::find($id);
                 $que = $c?->motivo?->label() ?? 'Carga de inventario';
