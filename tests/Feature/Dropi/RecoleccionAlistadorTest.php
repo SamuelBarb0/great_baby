@@ -540,3 +540,19 @@ it('el PDF del alistador cuenta lo mismo que la pantalla: solo lo impreso, no lo
     $pantalla = array_sum(array_column(app(\App\Modules\Dropi\Support\RecoleccionDelCorte::class)->conMarcasImpresos($impreso->corte_id), 'total_unidades'));
     expect($unidades)->toBe(3)->and($unidades)->toBe($pantalla);
 });
+
+it('la hoja dice en cuántos pedidos van las unidades: no es lo mismo 6 cajas que 2 pedidos (17-dic-2026)', function () {
+    // Un pedido con la misma referencia en dos renglones cuenta una sola vez.
+    $p = pedidoEnCorte('G-1', [['SKU-899', 3], ['SKU-899', 1], ['DV-555', 2]]);
+    pedidoEnCorte('G-2', [['SKU-899', 2]]);
+    $filas = app(\App\Modules\Dropi\Support\RecoleccionDelCorte::class)->conMarcasImpresos($p->corte_id);
+    $por = collect($filas)->keyBy('sku');
+    expect($por['SKU-899'])->total_unidades->toBe(6)->pedidos->toBe(2)
+        ->and($por['DV-555'])->total_unidades->toBe(2)->pedidos->toBe(1);
+
+    $datos = ['corte' => $p->corte, 'filas' => $filas, 'unidades' => 8, 'generado' => now()];
+    expect(view('dropi.pdf.recoleccion', $datos)->render())->toContain('en 2 pedidos')->toContain('en 1 pedido<');
+    if ($ver = getenv('VER_PDF')) {
+        file_put_contents($ver, \Barryvdh\DomPDF\Facade\Pdf::loadView('dropi.pdf.recoleccion', $datos)->setPaper('letter')->output());
+    }
+});

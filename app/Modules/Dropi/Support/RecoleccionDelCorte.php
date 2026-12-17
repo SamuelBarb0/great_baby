@@ -85,6 +85,7 @@ class RecoleccionDelCorte
         $ubicaciones = $this->ubicacionesDe($items);
 
         $grupos = [];
+        $enPedidos = [];
         foreach ($items as $it) {
             $key = $it->sku_dropi ?: 'sin-sku';
             // Un ítem es de una variante o de un producto agregado (sin
@@ -105,11 +106,16 @@ class RecoleccionDelCorte
                 // El estilo: los colores de un mismo producto del ERP van seguidos.
                 'estilo' => $producto ? 'p' . $producto->id : 's' . $key,
                 'total_unidades' => 0,
+                // En cuántos pedidos va (17-dic-2026): 46 cajas eran 42 pedidos, y
+                //   bodega comparaba un número con el otro.
+                'pedidos' => 0,
                 'ubicacion_sugerida' => $u['codigo'] ?? '—',
                 'zona' => $u['zona'] ?? null,
                 'orden' => $u['orden'] ?? self::SIN_UBICAR,
             ];
             $grupos[$key]['total_unidades'] += $it->unidadesErp(); // packs: «X 2 CAJAS» son 2
+            $enPedidos[$key][$it->pedido_id] = true;
+            $grupos[$key]['pedidos'] = count($enPedidos[$key]);
         }
 
         if ($orden === self::POR_RUTA) {

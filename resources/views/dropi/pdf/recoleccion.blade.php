@@ -40,7 +40,7 @@
                     <th>Producto</th>
                     <th>Variante</th>
                     <th>Referencia</th>
-                    <th style="width: 40px; text-align: right;">Und.</th>
+                    <th style="width: 62px; text-align: right;">Und.</th>
                 </tr>
             </thead>
             <tbody>
@@ -66,6 +66,7 @@
                         <td class="sku">{{ $f['ref_erp'] ?? $f['sku'] }}</td>
                         <td class="und">
                             {{ $f['total_unidades'] }}
+                            @if($f['pedidos'] ?? 0)<br><span style="font-size: 8px; font-weight: normal;">en {{ $f['pedidos'] }} {{ $f['pedidos'] === 1 ? 'pedido' : 'pedidos' }}</span>@endif
                             @if($f['faltan'] > 0)<br><span style="font-size: 8px; font-weight: normal;">faltan {{ $f['faltan'] }}</span>@endif
                         </td>
                     </tr>
