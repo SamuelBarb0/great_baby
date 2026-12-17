@@ -9,6 +9,7 @@ use App\Models\User;
 use App\Modules\Dropi\Enums\EstadoPedidoDropi;
 use App\Modules\Dropi\Filament\Pages\GuiasSinDespacharDropi;
 use App\Modules\Dropi\Models\DropiCorte;
+use App\Modules\Dropi\Models\DropiLoteImpresion;
 use App\Modules\Dropi\Models\DropiManifiesto;
 use App\Modules\Dropi\Models\DropiPedido;
 use App\Modules\Dropi\Models\InventarioMovimiento;
@@ -82,6 +83,37 @@ it('dice por qué está cada una y reparte el saldo desde la más vieja', functi
 
     InventarioMovimiento::create(['producto_id' => $this->lagarto->id, 'ubicacion_id' => $this->venta->id, 'tipo' => 'entrada_compra', 'cantidad' => 10, 'costo_unit' => 100]);
     expect(gsdCausas())->toMatchArray(['1001' => 'sin_empacar', '1002' => 'sin_empacar', '1003' => 'sin_saldo']);
+});
+
+it('lo que entró después del último corte espera el próximo y no cuenta como atrasado', function () {
+    $sinGuia = ['corte_id' => null, 'guia_impresa_at' => null];
+    gsdPedido('1101');
+    // Estaba en el ERP cuando se generó el corte y quedó por fuera: eso sí es un atraso.
+    gsdPedido('1102', $sinGuia + ['guia' => '1102', 'created_at' => '2026-12-14 11:00:00'], enDropi: 'PENDIENTE');
+    // Vieja en Dropi, pero la confirmaron después del corte.
+    gsdPedido('1103', $sinGuia + ['guia' => '1103', 'created_at' => '2026-12-14 16:00:00'], enDropi: 'PENDIENTE');
+    gsdPedido('1104', $sinGuia + ['guia' => '1104', 'created_at' => '2026-12-14 16:00:00', 'fuera_de_corte_at' => '2026-12-14 17:00:00'], enDropi: 'PENDIENTE');
+    expect(gsdCausas()['1103'])->toBe('sin_guia'); // Sin ningún corte generado no hay con qué comparar.
+
+    $lote = fn (string $cuando) => DropiLoteImpresion::forceCreate(['corte_id' => $this->corte->id, 'pedidos' => [], 'total' => 0, 'guias_pendientes' => 0, 'estado' => DropiLoteImpresion::LISTO, 'created_at' => $cuando]);
+    $lote('2026-12-14 12:30:00');
+    expect(gsdCausas())->toMatchArray(['1102' => 'sin_guia', '1103' => 'espera_corte', '1104' => 'sin_guia']);
+
+    Livewire::test(GuiasSinDespacharDropi::class)->assertSee('Esperan el próximo corte')->assertSee('No cuentan como atrasadas')
+        ->assertSee('3 de 3')->assertSee('Orden 1102')->assertDontSee('Orden 1103')
+        ->call('verCausa', 'espera_corte')->assertSee('Orden 1103')->assertDontSee('Orden 1102')->assertDontSee('1 de 3')
+        ->call('verCausa', 'espera_corte')->set('buscar', '1103')->assertSee('Orden 1103')->assertSee('1 de 1');
+
+    $vistas = [];
+    View::composer('dropi.pdf.guias-sin-despachar', function ($v) use (&$vistas) { $vistas[] = $v->getData(); });
+    $this->get(route('dropi.sin-despachar.pdf'))->assertOk();
+    $this->get(route('dropi.sin-despachar.pdf', ['causa' => 'espera_corte']))->assertOk();
+    expect($vistas[0]['total'])->toBe(3)->and($vistas[0]['partes']->keys()->all())->not->toContain('espera_corte')
+        ->and($vistas[1]['total'])->toBe(1);
+
+    // Sale otro corte y la 1103 no entró: ahora sí está atrasada.
+    $lote('2026-12-15 09:00:00');
+    expect(gsdCausas()['1103'])->toBe('sin_guia');
 });
 
 it('sólo trae lo de días anteriores que Dropi sigue viendo sin despachar', function () {

@@ -6,6 +6,7 @@ use App\Modules\Dropi\Actions\SincronizarDropiWeb;
 use App\Modules\Dropi\Enums\CategoriaUbicacion;
 use App\Modules\Dropi\Enums\EstadoPedidoDropi as E;
 use App\Modules\Dropi\Models\DropiCorte;
+use App\Modules\Dropi\Models\DropiLoteImpresion;
 use App\Modules\Dropi\Models\DropiManifiesto;
 use App\Modules\Dropi\Models\DropiPedido;
 use App\Modules\Dropi\Models\DropiPedidoItem;
@@ -35,6 +36,13 @@ class GuiasSinDespachar
 
     public const SIN_RECIBIR = 'sin_recibir';
 
+    /**
+     * Entraron al ERP después de generado el último corte (bodega, 17-dic-2026: 276 de
+     * 357 eran pedidos de ayer tarde que sólo esperaban el corte de hoy, y parecían
+     * atrasados). Se cuentan aparte; si el corte sale y quedan por fuera, pasan a SIN_GUIA.
+     */
+    public const ESPERA_CORTE = 'espera_corte';
+
     /** clave => [qué pasó, a quién le toca, qué hace] */
     public const CAUSAS = [
         self::SIN_GUIA => ['Todavía sin guía', 'Quien genera el corte', 'Generar la guía o cancelar el pedido en Dropi.'],
@@ -43,6 +51,7 @@ class GuiasSinDespachar
         self::SIN_EMPACAR => ['Hay saldo y no se ha empacado', 'Bodega', 'Buscar el producto y empacarla. Si no está en el rack, avisar a inventario.'],
         self::SIN_MANIFIESTO => ['Empacada y sin manifiesto', 'Bodega', 'Buscar el paquete y entregarlo a la transportadora.'],
         self::SIN_RECIBIR => ['En manifiesto, sin recibir', 'Logística', 'Preguntarle a la transportadora si la tiene.'],
+        self::ESPERA_CORTE => ['Esperan el próximo corte', 'Quien genera el corte', 'Entraron después del último corte y salen con el próximo. No están atrasadas.'],
     ];
 
     /**
@@ -90,10 +99,11 @@ class GuiasSinDespachar
             ->whereIn('pedido_id', $pedidos->filter(fn ($x) => $x[0]->estado === E::Empacado)->map(fn ($x) => $x[0]->id))
             ->groupBy('pedido_id')->selectRaw('pedido_id, MAX(created_at) AS at')->pluck('at', 'pedido_id');
         $manifiestos = $this->guiasEnManifiesto();
+        $ultimoCorte = DropiLoteImpresion::query()->whereNotNull('corte_id')->latest('created_at')->value('created_at');
 
-        return $pedidos->map(function ($x) use ($saldos, $empacados, $manifiestos, $hoy) {
+        return $pedidos->map(function ($x) use ($saldos, $empacados, $manifiestos, $hoy, $ultimoCorte) {
             [$p, $desde] = $x;
-            [$causa, $detalle] = $this->causa($p, $saldos, $empacados[$p->id] ?? null, $manifiestos);
+            [$causa, $detalle] = $this->causa($p, $saldos, $empacados[$p->id] ?? null, $manifiestos, $ultimoCorte);
 
             return [
                 'id' => $p->id,
@@ -143,7 +153,7 @@ class GuiasSinDespachar
     }
 
     /** @return array{0: string, 1: string} */
-    private function causa(DropiPedido $p, Collection $saldos, ?string $empacadoAt, array $manifiestos): array
+    private function causa(DropiPedido $p, Collection $saldos, ?string $empacadoAt, array $manifiestos, ?Carbon $ultimoCorte): array
     {
         if ($p->estado === E::GestionadoEnDropi) {
             return [self::SIN_CORTE, 'Es de antes del arranque del ERP: revísala en Dropi.'];
@@ -183,11 +193,19 @@ class GuiasSinDespachar
         $detalle = implode(' · ', $faltan);
 
         return match (true) {
+            $this->esperaCorte($p, $ultimoCorte) => [self::ESPERA_CORTE, $detalle],
             ! $p->tieneGuiaReal() => [self::SIN_GUIA, $detalle],
             $p->corte_id === null && ! $p->tieneGuiaImpresa() => [self::SIN_CORTE, $detalle],
             $faltan !== [] => [self::SIN_SALDO, $detalle],
             default => [self::SIN_EMPACAR, $p->estado === E::Alistando ? 'Se abrió en la estación y no se terminó.' : ''],
         };
+    }
+
+    /** Pendiente en Dropi, sin corte y llegó al ERP cuando el último ya se había generado. */
+    private function esperaCorte(DropiPedido $p, ?Carbon $ultimoCorte): bool
+    {
+        return $ultimoCorte !== null && $p->corte_id === null && $p->fuera_de_corte_at === null && ! $p->tieneGuiaReal()
+            && $p->huella?->estatus_dropi === 'PENDIENTE' && $p->created_at->gt($ultimoCorte);
     }
 
     private static function llave(DropiPedidoItem $i): ?string

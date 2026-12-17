@@ -62,24 +62,30 @@ class GuiasSinDespacharDropi extends Page
         // Viene de la URL: una causa que no existe es como no filtrar.
         $this->causa = isset(GuiasSinDespachar::CAUSAS[$this->causa]) ? $this->causa : '';
         $todas = app(GuiasSinDespachar::class)->filas($this->hasta);
-        $base = self::filtrar($todas, '', $this->mes, $this->buscar);
+        $base = self::filtrar($todas, null, $this->mes, $this->buscar);
+        $atrasadas = self::filtrar($base, '', '', $this->buscar);
 
         return [
             'porCausa' => $base->groupBy('causa')->map(fn ($g) => ['n' => $g->count(), 'dias' => (int) $g->max('dias')]),
-            'total' => $base->count(),
-            'filas' => self::filtrar($base, $this->causa),
+            'total' => $atrasadas->count(),
+            'filas' => $this->causa === '' ? $atrasadas : self::filtrar($base, $this->causa),
             'meses' => $todas->map(fn ($f) => $f['desde']->format('Y-m'))->unique()->sortDesc()->values(),
             'cortes' => GuiasSinDespachar::cortes(),
             'leido' => SincronizarDropiWeb::estado()['ultima'],
         ];
     }
 
-    public static function filtrar(Collection $filas, string $causa = '', string $mes = '', string $buscar = ''): Collection
+    /**
+     * Sin causa quedan por fuera las que esperan el próximo corte: no están atrasadas.
+     * Al buscar sí salen, para que una orden no parezca perdida. Con null salen todas.
+     */
+    public static function filtrar(Collection $filas, ?string $causa = '', string $mes = '', string $buscar = ''): Collection
     {
         $t = mb_strtolower(trim($buscar));
 
         return $filas
-            ->when($causa !== '', fn ($c) => $c->where('causa', $causa))
+            ->when($causa === '' && $t === '', fn ($c) => $c->where('causa', '!=', GuiasSinDespachar::ESPERA_CORTE))
+            ->when(filled($causa), fn ($c) => $c->where('causa', $causa))
             ->when($mes !== '', fn ($c) => $c->filter(fn ($f) => $f['desde']->format('Y-m') === $mes))
             ->when($t !== '', fn ($c) => $c->filter(fn ($f) => str_contains(mb_strtolower("{$f['guia']} {$f['orden']} {$f['transportadora']} {$f['productos']}"), $t)))
             ->values();

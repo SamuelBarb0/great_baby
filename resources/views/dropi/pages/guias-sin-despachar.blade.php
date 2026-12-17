@@ -11,13 +11,19 @@
         {{-- Cada causa es un filtro: se toca para ver sólo las suyas. --}}
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:.75rem;">
             @foreach($causas as $clave => [$que, $quien, $hacer])
-                @php $c = $porCausa[$clave] ?? ['n' => 0, 'dias' => 0]; $activa = $causa === $clave; @endphp
+                @php
+                    $c = $porCausa[$clave] ?? ['n' => 0, 'dias' => 0];
+                    $activa = $causa === $clave;
+                    $espera = $clave === \App\Modules\Dropi\Services\GuiasSinDespachar::ESPERA_CORTE;
+                @endphp
                 <button type="button" wire:click="verCausa('{{ $clave }}')" aria-pressed="{{ $activa ? 'true' : 'false' }}"
                     style="text-align:left;padding:.9rem 1rem;border-radius:.75rem;cursor:pointer;display:grid;gap:.2rem;align-content:start;{{ $activa ? 'border:2px solid #d97706;' : $borde }}">
                     <span style="font-size:1.6rem;font-weight:800;line-height:1.1;">{{ $c['n'] }}</span>
                     <span style="font-size:.95rem;font-weight:600;">{{ $que }}</span>
                     <span style="font-size:.85rem;opacity:.8;">Le toca a: {{ $quien }}</span>
-                    @if($c['n'] > 0)
+                    @if($espera)
+                        <span style="font-size:.85rem;opacity:.8;">No cuentan como atrasadas</span>
+                    @elseif($c['n'] > 0)
                         <span style="font-size:.85rem;opacity:.8;">La más vieja: {{ $c['dias'] }} {{ $c['dias'] === 1 ? 'día' : 'días' }}</span>
                     @endif
                 </button>
@@ -58,13 +64,13 @@
         </div>
 
         <div style="font-size:.9rem;opacity:.8;">
-            {{ $filas->count() }} de {{ $total }}{{ $causa !== '' ? ' · '.$causas[$causa][0].': '.$causas[$causa][2] : '' }}
+            {{ $causa === \App\Modules\Dropi\Services\GuiasSinDespachar::ESPERA_CORTE ? $filas->count() : $filas->count().' de '.$total }}{{ $causa !== '' ? ' · '.$causas[$causa][0].': '.$causas[$causa][2] : '' }}
             @if($leido) · Leído de Dropi {{ $leido->isToday() ? 'hoy a las '.$leido->format('g:i a') : 'el '.$leido->format('d/m g:i a') }} @endif
         </div>
 
         @if($filas->isEmpty())
             <div style="padding:2rem 1rem;text-align:center;border-radius:.75rem;{{ $borde }}">
-                {{ $total === 0 && $buscar === '' && $mes === '' ? 'No quedó nada de días anteriores.' : 'Ninguna guía con estos filtros.' }}
+                {{ $total === 0 && $buscar === '' && $mes === '' ? 'No quedó nada atrasado de días anteriores.' : 'Ninguna guía con estos filtros.' }}
             </div>
         @else
             <div style="overflow-x:auto;border-radius:.75rem;{{ $borde }}">
