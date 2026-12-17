@@ -21,7 +21,8 @@ class MetodosPagoSeeder extends Seeder
             ['consignacion', 'Consignación', 'consignacion', true, true, true, '111005', 3],
             ['cruce_cuentas', 'Cruce de cuentas', 'cruce', true, false, false, null, 4],
             ['nec', 'NEC', 'nec', true, false, true, null, 5],
-            ['tarjeta', 'Tarjeta', 'tarjeta', true, false, true, '111005', 6],
+            ['tarjeta_debito', 'Tarjeta débito', 'tarjeta', true, false, true, '111005', 6],
+            ['tarjeta_credito', 'Tarjeta crédito', 'tarjeta', true, false, true, '111005', 6],
             ['nequi', 'Nequi', 'billetera', true, false, true, '111005', 7],
             ['daviplata', 'Daviplata', 'billetera', true, false, true, '111005', 8],
         ];

@@ -124,6 +124,8 @@ class PagoVenta extends Model implements AuditableContract
         return match ($this->medio_pago) {
             'wallet_dropi' => 'Wallet Dropi',
             self::SALDO_FAVOR => 'Saldo a favor',
+            'tarjeta_debito' => 'Tarjeta débito',
+            'tarjeta_credito' => 'Tarjeta crédito',
             default => ucfirst((string) $this->medio_pago),
         };
     }

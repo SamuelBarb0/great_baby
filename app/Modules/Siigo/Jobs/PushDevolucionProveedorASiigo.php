@@ -170,7 +170,7 @@ class PushDevolucionProveedorASiigo implements ShouldQueue
         // así que lo que la contadora mapeaba no llegaba a los journals.
         $resolverCuenta = fn (string $puc): string => \App\Modules\Siigo\Support\CuentasSiigo::codigo($puc);
 
-        $centroCostoId = (int) setting('siigo.centro_costo_siigo', 0);
+        $centroCostoId = \App\Modules\Siigo\Support\CentroCosto::de($movs->first()?->linea_negocio, 'siigo.centro_costo_siigo');
         $ivaTaxId = (int) setting('siigo.tax_id_iva_19');
         $ivaPct = (float) setting('siigo.iva_porcentaje');
 
@@ -201,7 +201,7 @@ class PushDevolucionProveedorASiigo implements ShouldQueue
                             'value' => $vLinea,
                             'description' => mb_substr((string) ($p?->nombre ?? 'Devolución'), 0, 160),
                         ];
-                        if ($centroCostoId > 0) $line['cost_center'] = $centroCostoId;
+                        if ($centroCostoId) $line['cost_center'] = $centroCostoId;
                         $items[] = $line;
                     }
                     continue;
@@ -213,7 +213,7 @@ class PushDevolucionProveedorASiigo implements ShouldQueue
                     'value' => $value,
                     'description' => mb_substr((string) $m->descripcion, 0, 160),
                 ];
-                if ($centroCostoId > 0) $item['cost_center'] = $centroCostoId;
+                if ($centroCostoId) $item['cost_center'] = $centroCostoId;
                 // SIIGO exige `tax` en las líneas cuya cuenta está asociada a un impuesto
                 // (PUC 2408*). Base = valor del impuesto / (porcentaje/100).
                 if (str_starts_with($pucOrig, '2408') && $ivaTaxId > 0 && $ivaPct > 0) {

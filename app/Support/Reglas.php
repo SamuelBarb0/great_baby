@@ -693,8 +693,13 @@ class Reglas
         'siigo.doc_type_asiento_manual' => ['grupo' => 'siigo', 'tipo' => 'int', 'valor' => 0, 'etiqueta' => 'SIIGO · Tipo documento Asiento manual', 'descripcion' => 'ID del comprobante contable (CC) para asientos manuales. Si queda en 0 se usa el de Gasto'],
         'siigo.doc_type_wallet_dropi' => ['grupo' => 'siigo', 'tipo' => 'int', 'valor' => 0, 'etiqueta' => 'SIIGO · Tipo documento Wallet Dropi', 'descripcion' => 'ID del comprobante contable (CC) con el que viajan los movimientos de la wallet de Dropi (fletes, comisiones, sanciones, retiros, anticipos). Si queda en 0 se usa el de Asiento manual.'],
 
-        // Centro de costo de las compras. SIIGO lo exige en algunas cuentas.
-        'siigo.cost_center_compras' => ['grupo' => 'siigo', 'tipo' => 'int', 'valor' => 0, 'etiqueta' => 'SIIGO · Centro de costo de compras', 'descripcion' => 'ID del centro de costo para facturas de compra. 0 = no se manda'],
+        // Centro de costo por línea de negocio (contabilidad, 17-dic-2026): va en
+        // facturas, recibos, egresos, compras y comprobantes contables.
+        'siigo.centro_costo_great_baby' => ['grupo' => 'siigo', 'tipo' => 'int', 'valor' => 0, 'etiqueta' => 'SIIGO · Centro de costo de Great Baby', 'descripcion' => 'ID del centro de costo de SIIGO para todo lo de Great Baby. 0 = no se manda'],
+        'siigo.centro_costo_dropi' => ['grupo' => 'siigo', 'tipo' => 'int', 'valor' => 0, 'etiqueta' => 'SIIGO · Centro de costo de Dropi', 'descripcion' => 'ID del centro de costo de SIIGO para todo lo de Dropi. 0 = no se manda'],
+
+        // Respaldo de las compras cuando la línea no tiene su centro de costo.
+        'siigo.cost_center_compras' => ['grupo' => 'siigo', 'tipo' => 'int', 'valor' => 0, 'etiqueta' => 'SIIGO · Centro de costo de compras', 'descripcion' => 'ID del centro de costo para facturas de compra cuando su línea de negocio no tiene uno. 0 = no se manda'],
 
         // Ciudad de respaldo cuando un contacto trae una que no está en el DANE.
         'siigo.ciudad_default' => ['grupo' => 'siigo', 'tipo' => 'string', 'valor' => '11001', 'etiqueta' => 'SIIGO · Código DANE de ciudad por defecto', 'descripcion' => 'Se usa cuando la ciudad del contacto no figura en la tabla DANE (11001 = Bogotá)'],

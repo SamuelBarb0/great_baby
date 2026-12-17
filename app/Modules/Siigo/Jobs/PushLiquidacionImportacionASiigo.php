@@ -137,6 +137,7 @@ class PushLiquidacionImportacionASiigo implements ShouldQueue
                 'account'     => ['code' => (string) $m->cuenta_puc, 'movement' => $m->debe > 0 ? 'Debit' : 'Credit'],
                 'value'       => round(($m->debe > 0 ? $m->debe : $m->haber), 2),
                 'description' => mb_substr((string) $m->descripcion, 0, 160),
+                ...\App\Modules\Siigo\Support\CentroCosto::bloque($m->linea_negocio),
             ])->values()->all();
 
             $payload = [

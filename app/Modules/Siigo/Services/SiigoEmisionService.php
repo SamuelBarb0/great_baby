@@ -11,6 +11,7 @@ use App\Modules\Contabilidad\Enums\LineaNegocio;
 use App\Modules\Siigo\Clients\SiigoClient;
 use App\Modules\Siigo\Exceptions\PagoSinFacturaEnSiigo;
 use App\Modules\Siigo\Models\SiigoConfig;
+use App\Modules\Siigo\Support\CentroCosto;
 use App\Modules\Siigo\Support\ClaveIdempotencia;
 use App\Modules\Siigo\Support\CuentasSiigo;
 use Illuminate\Support\Facades\DB;
@@ -404,9 +405,16 @@ class SiigoEmisionService
             $documentId = (int) $factura->ubicacion->siigo_resolution_id;
         }
 
+        // Fecha del día del envío: no se puede facturar con fecha anterior, y
+        // una factura puede salir días después de hecha (la pausa, un rechazo).
+        $hoy = now('America/Bogota')->format('Y-m-d');
+        $vence = $factura->fecha_vencimiento?->format('Y-m-d') ?? $hoy;
+
         $payload = [
             'document' => ['id' => $documentId],
-            'date' => $factura->fecha_emision->format('Y-m-d'),
+            'date' => $hoy,
+            // Los centros de costo son de la cuenta de Great Baby.
+            ...($config->esPrincipal() ? CentroCosto::bloque($factura->linea_negocio) : []),
             'customer' => ['identification' => (string) $factura->contacto->numero_documento],
             'seller' => (int) $config->seller_id,
             'items' => $items,
@@ -418,8 +426,7 @@ class SiigoEmisionService
                 // van en la misma proporcion: SIIGO las calcula sobre las
                 // lineas, que ya viajan escaladas.
                 'value' => $this->valorAPagarEnSiigo($factura),
-                'due_date' => $factura->fecha_vencimiento?->format('Y-m-d')
-                    ?? $factura->fecha_emision->format('Y-m-d'),
+                'due_date' => max($vence, $hoy),
             ]],
             // Facturador pack · si el Facturador tildó "no mandar a DIAN" en la
             //   bandeja, la factura nace guardada en SIIGO pero sin radicar.
@@ -635,7 +642,7 @@ class SiigoEmisionService
             'document' => ['id' => (int) setting('siigo.doc_type_compra', 0)],
             'date' => $r->fecha_recepcion->format('Y-m-d'),
             'supplier' => ['identification' => (string) $r->orden->proveedor->numero_documento],
-            'cost_center' => (int) setting('siigo.cost_center_compras', 0) ?: null,
+            'cost_center' => CentroCosto::de($r->linea_negocio, 'siigo.cost_center_compras'),
             // SIIGO: para moneda local (COP) NO se envía currency; sólo moneda extranjera lo requiere.
             'provider_invoice' => [
                 'prefix' => 'FC',
@@ -809,7 +816,7 @@ class SiigoEmisionService
             'document' => ['id' => (int) setting('siigo.doc_type_compra', 0)],
             'date' => $primera->fecha_recepcion->format('Y-m-d'),
             'supplier' => ['identification' => (string) $primera->orden->proveedor->numero_documento],
-            'cost_center' => (int) setting('siigo.cost_center_compras', 0) ?: null,
+            'cost_center' => CentroCosto::de($primera->linea_negocio, 'siigo.cost_center_compras'),
             'provider_invoice' => [
                 'prefix' => 'FC',
                 'number' => (string) (preg_replace('/\D/', '', (string) $primera->factura_proveedor) ?: $primera->id),
@@ -961,7 +968,10 @@ class SiigoEmisionService
             // DebtPayment | AdvancePayment | Advanced; acá siempre se está
             // abonando a una factura existente, así que es DebtPayment.
             'type' => 'DebtPayment',
-            'date' => $p->fecha->format('Y-m-d'),
+            // Un recibo no puede ir antes que su factura, que sale con la fecha
+            // del día en que se envió.
+            'date' => max($p->fecha->format('Y-m-d'), (string) $siigoFactura['fecha']),
+            ...CentroCosto::bloque($p->factura->linea_negocio),
             'customer' => ['identification' => (string) $p->contacto->numero_documento],
             // Sin bloque `currency`: al mandarlo SIIGO exige además
             // `exchange_rate`, y acá siempre se cobra en pesos, que es la
@@ -975,7 +985,7 @@ class SiigoEmisionService
                     'prefix' => $siigoFactura['prefijo'],
                     'consecutive' => $siigoFactura['consecutivo'],
                     'quote' => 1,
-                    'date' => $p->factura->fecha_emision->format('Y-m-d'),
+                    'date' => $siigoFactura['vence'] ?: $p->factura->fecha_emision->format('Y-m-d'),
                 ],
                 'value' => $monto,
             ]],
@@ -1036,7 +1046,7 @@ class SiigoEmisionService
      * FV-247-1215 allá). El recibo de caja tiene que referirse a la de SIIGO o
      * apunta a una factura que no existe, así que se lee del documento real.
      *
-     * @return array{prefijo: string, consecutivo: int}
+     * @return array{prefijo: string, consecutivo: int, fecha: ?string, vence: ?string}
      */
     private function prefijoConsecutivoSiigo(FacturaVenta $f): array
     {
@@ -1056,7 +1066,12 @@ class SiigoEmisionService
             ? substr($nombre, 0, strrpos($nombre, '-'))
             : 'FV';
 
-        return ['prefijo' => $prefijo, 'consecutivo' => $numero ?: 0];
+        return [
+            'prefijo' => $prefijo,
+            'consecutivo' => $numero ?: 0,
+            'fecha' => $r->json('date') ? substr((string) $r->json('date'), 0, 10) : null,
+            'vence' => $r->json('payments.0.due_date') ? substr((string) $r->json('payments.0.due_date'), 0, 10) : null,
+        ];
     }
 
     /**
@@ -1417,6 +1432,8 @@ class SiigoEmisionService
             ];
         }
 
+        $payload += CentroCosto::bloque($rec?->linea_negocio);
+
         $payload['observations'] = "ERP pago proveedor #{$p->id} · {$p->metodo}"
             . ($enlazadoAFactura ? " · abona FC compra SIIGO {$rec->siigo_id}" : '')
             . ($p->monto_retenciones > 0 ? " · retenciones \$" . number_format($p->monto_retenciones, 2) : '');
@@ -1537,7 +1554,8 @@ class SiigoEmisionService
             throw new RuntimeException("Asiento #{$a->id} no cuadra · débito ≠ crédito.");
         }
 
-        $items = $a->lineas->map(function ($l) {
+        $centro = CentroCosto::bloque($a->linea_negocio);
+        $items = $a->lineas->map(function ($l) use ($centro) {
             $mov = $l->debe > 0 ? 'Debit' : 'Credit';
             $valor = (float) ($l->debe > 0 ? $l->debe : $l->haber);
             $row = [
@@ -1548,7 +1566,8 @@ class SiigoEmisionService
             if ($l->tercero_documento) {
                 $row['customer'] = ['identification' => (string) $l->tercero_documento];
             }
-            return $row;
+
+            return $row + $centro;
         })->all();
 
         $payload = [
@@ -1632,6 +1651,7 @@ class SiigoEmisionService
             'customer' => ['identification' => $tercero],
             'value' => $valor,
             'description' => "{$concepto} · mov {$m->id}",
+            ...CentroCosto::bloque($this->lineaDelMovimiento($m), 'siigo.centro_costo_siigo'),
         ];
 
         if (! str_starts_with(ltrim($cuenta), '14')) {
@@ -1668,6 +1688,21 @@ class SiigoEmisionService
         ];
 
         return $linea;
+    }
+
+    /**
+     * De qué línea es un ajuste de inventario: la de su asiento en el libro del
+     * ERP (la toma física), para que los informes de los dos lados coincidan.
+     * Un traslado no tiene asiento ahí: es de Great Baby.
+     */
+    private function lineaDelMovimiento(\App\Modules\Dropi\Models\InventarioMovimiento $m): LineaNegocio
+    {
+        $asiento = $m->referencia_tipo && $m->referencia_id
+            ? \App\Modules\Cartera\Models\MovimientoContable::query()
+                ->where('origen_type', $m->referencia_tipo)->where('origen_id', $m->referencia_id)->first()
+            : null;
+
+        return $asiento?->linea_negocio ?? LineaNegocio::GreatBaby;
     }
 
     private function terceroAjustesInventario(): string

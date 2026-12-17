@@ -1698,7 +1698,9 @@ class PedidosB2BController extends Controller implements HasMiddleware
 
         $msg = "Facturado como {$factura->numero}.";
         if ($factura->es_electronica) {
-            $msg .= ' Enviando a SIIGO en segundo plano.';
+            $msg .= \App\Modules\Siigo\Models\SiigoConfig::pushAutoActivo()
+                ? ' Enviando a SIIGO en segundo plano.'
+                : ' Los envíos a SIIGO están en pausa: sale cuando se reanuden.';
         }
 
         return back()->with('success', $msg);

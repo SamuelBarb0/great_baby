@@ -10,6 +10,7 @@ use App\Modules\Siigo\Clients\SiigoClient;
 use App\Modules\Siigo\Models\SiigoCatalogo;
 use App\Modules\Siigo\Models\SiigoConfig;
 use App\Modules\Siigo\Models\SiigoSyncLog;
+use App\Modules\Siigo\Support\ImpuestosSiigo;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -74,7 +75,6 @@ class SiigoService
 
         // Limpiar caches de PayloadBuilder para que los nuevos matchings apliquen de inmediato.
         Cache::forget('siigo:catalog:account-groups');
-        Cache::forget('siigo:catalog:taxes-normalized');
 
         $this->log('catalogos', 'exitoso', array_sum(array_diff_key($resumen, ['propagados' => 0])), 0, 0, $inicio, 'Catálogos SIIGO sincronizados', $resumen);
 
@@ -87,7 +87,7 @@ class SiigoService
      * PayloadBuilder deja de depender de matching por nombre/%.
      *
      * Matching:
-     *   - taxes: por porcentaje (tolerancia 0.01).
+     *   - taxes: por tipo y tarifa (ver ImpuestosSiigo).
      *   - account-groups: por nombre case-insensitive, trim.
      *   - price-lists: por nombre case-insensitive.
      *
@@ -97,21 +97,17 @@ class SiigoService
     {
         $out = ['taxes' => 0, 'account_groups' => 0, 'price_lists' => 0];
 
-        // ━━ TAXES ━━ impuestos.siigo_id ↔ SIIGO tax.id (match por %).
+        // ━━ TAXES ━━ impuestos.siigo_id ↔ SIIGO tax.id (match por tipo y tarifa).
         if (\Schema::hasColumn('impuestos', 'siigo_id')) {
-            $siigoTaxes = SiigoCatalogo::where('tipo', 'taxes')->get(['codigo', 'payload']);
-            foreach (\DB::table('impuestos')->whereNotNull('porcentaje')->get(['id', 'porcentaje']) as $local) {
-                $target = (float) $local->porcentaje;
-                foreach ($siigoTaxes as $st) {
-                    $payload = $st->payload ?? [];
-                    $pct = isset($payload['percentage']) ? (float) $payload['percentage']
-                        : (isset($payload['rate']) ? (float) $payload['rate'] : null);
-                    if ($pct !== null && abs($pct - $target) < 0.01) {
-                        \DB::table('impuestos')->where('id', $local->id)
-                            ->update(['siigo_id' => (int) $st->codigo]);
-                        $out['taxes']++;
-                        break;
-                    }
+            $catalogo = ImpuestosSiigo::catalogo();
+            foreach (\DB::table('impuestos')->whereNotNull('porcentaje')->get(['id', 'tipo', 'porcentaje', 'siigo_id']) as $local) {
+                $actual = $local->siigo_id ? (int) $local->siigo_id : null;
+                $id = ImpuestosSiigo::idPara((string) $local->tipo, (float) $local->porcentaje, $actual, $catalogo);
+                if ($id !== $actual) {
+                    \DB::table('impuestos')->where('id', $local->id)->update(['siigo_id' => $id]);
+                }
+                if ($id) {
+                    $out['taxes']++;
                 }
             }
         }

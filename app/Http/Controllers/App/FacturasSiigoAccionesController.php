@@ -77,6 +77,11 @@ class FacturasSiigoAccionesController extends Controller implements HasMiddlewar
                 'message' => "La factura {$factura->numero} ya está en SIIGO y aceptada por la DIAN."]);
         }
 
+        if (! \App\Modules\Siigo\Models\SiigoConfig::pushAutoActivo()) {
+            return back()->with('flash', ['type' => 'error',
+                'message' => "Los envíos a SIIGO están en pausa: la factura {$factura->numero} no se envió."]);
+        }
+
         \App\Jobs\ReintentarEmisionDian::dispatch($factura->id);
 
         /*

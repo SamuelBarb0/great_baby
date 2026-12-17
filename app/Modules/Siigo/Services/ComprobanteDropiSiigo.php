@@ -6,6 +6,7 @@ use App\Modules\Cartera\Models\MovimientoContable;
 use App\Modules\Cartera\Models\PagoVenta;
 use App\Modules\Dropi\Listeners\RegistrarAsientoWalletDropi;
 use App\Modules\Siigo\Clients\SiigoClient;
+use App\Modules\Siigo\Support\CentroCosto;
 use App\Modules\Siigo\Support\ClaveIdempotencia;
 use App\Modules\Siigo\Support\CuentasSiigo;
 use Illuminate\Support\Collection;
@@ -106,6 +107,7 @@ class ComprobanteDropiSiigo
                 'customer' => ['identification' => $nit],
                 'value' => round($debito ? (float) $l->debe : (float) $l->haber, 2),
                 'description' => mb_substr((string) $l->descripcion, 0, 160),
+                ...CentroCosto::bloque($l->linea_negocio),
             ];
         })->values()->all();
 

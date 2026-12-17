@@ -4,6 +4,7 @@ namespace App\Jobs;
 
 use App\Models\NotificacionErp;
 use App\Modules\Cartera\Models\FacturaVenta;
+use App\Modules\Siigo\Models\SiigoConfig;
 use App\Modules\Siigo\Models\SiigoSyncLog;
 use App\Modules\Siigo\Services\SiigoEmisionService;
 use Illuminate\Bus\Queueable;
@@ -29,6 +30,20 @@ class ReintentarEmisionDian implements ShouldQueue
 
     public function handle(SiigoEmisionService $svc): void
     {
+        // La pausa de SIIGO frena también las facturas. Era el único envío que
+        // no la miraba, y es el que no se deshace: la DIAN la numera. Queda sin
+        // `siigo_id`, así que al quitar la pausa la recoge la red de las 04:15.
+        if (! SiigoConfig::pushAutoActivo()) {
+            SiigoSyncLog::create([
+                'recurso' => 'facturas_venta',
+                'estado' => 'omitido',
+                'mensaje' => "[kill-switch] factura={$this->facturaId} · los envíos a SIIGO están en pausa",
+                'detalle' => ['factura_id' => $this->facturaId],
+            ]);
+
+            return;
+        }
+
         $factura = FacturaVenta::with(['contacto', 'items.variante.producto'])->find($this->facturaId);
         if (! $factura) {
             Log::warning("[ReintentarEmisionDian] Factura {$this->facturaId} no existe.");

@@ -458,25 +458,10 @@ class ProductoPayloadBuilder
             return collect([(int) $imp->siigo_id])->concat($extraIds)->unique()->map(fn ($id) => ['id' => $id])->all();
         }
 
-        // Vía 3 (compatibilidad) · match por porcentaje contra catálogo SIIGO.
+        // Vía 3 (compatibilidad) · match por tipo y tarifa contra catálogo SIIGO.
         $target = (float) $imp->porcentaje;
-        $mapa = Cache::remember('siigo:catalog:taxes-normalized', 3600, function () {
-            $out = [];
-            foreach (SiigoCatalogo::where('tipo', 'taxes')->get(['codigo', 'payload']) as $c) {
-                $payload = $c->payload ?? [];
-                $pct = isset($payload['percentage']) ? (float) $payload['percentage']
-                    : (isset($payload['rate']) ? (float) $payload['rate'] : null);
-                if ($pct !== null) {
-                    $out[number_format($pct, 2, '.', '')] = (int) $c->codigo;
-                }
-            }
-            return $out;
-        });
-
-        foreach ($mapa as $pctStr => $id) {
-            if (abs((float) $pctStr - $target) < 0.01) {
-                return [['id' => $id]];
-            }
+        if ($id = ImpuestosSiigo::idPara((string) $imp->tipo, $target)) {
+            return [['id' => $id]];
         }
 
         throw new InvalidArgumentException(
