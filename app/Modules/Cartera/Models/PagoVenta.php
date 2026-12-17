@@ -17,6 +17,12 @@ class PagoVenta extends Model implements AuditableContract
 
     protected $table = 'pagos_venta';
 
+    /**
+     * El cliente paga con lo que había dejado de más en otro pago. No entró
+     * plata: `monto_recibido` es 0 y sólo hay `monto_aplicado`.
+     */
+    public const SALDO_FAVOR = 'saldo_favor';
+
     // Los hooks created/deleted/restored viven en PagoVentaObserver
     // (registrado en AppServiceProvider). Se movió fuera de booted() porque
     // el trait OwenIt\Auditing\Auditable intercepta algunos eventos.
@@ -94,6 +100,32 @@ class PagoVenta extends Model implements AuditableContract
     public function getDestinoFiscalAttribute(): ?\App\Modules\Contabilidad\Enums\DestinoFiscal
     {
         return $this->factura?->destino_fiscal;
+    }
+
+    public function esSaldoAFavor(): bool
+    {
+        return $this->medio_pago === self::SALDO_FAVOR;
+    }
+
+    /** Lo que entró de más y quedó a favor del cliente. */
+    public function quedoAFavor(): float
+    {
+        return max(0.0, round((float) $this->monto_recibido - (float) $this->monto_aplicado, 2));
+    }
+
+    /** Lo que se perdonó: la factura bajó más de lo que entró. */
+    public function descuento(): float
+    {
+        return $this->esSaldoAFavor() ? 0.0 : max(0.0, round((float) $this->monto_aplicado - (float) $this->monto_recibido, 2));
+    }
+
+    public function nombreMedio(): string
+    {
+        return match ($this->medio_pago) {
+            'wallet_dropi' => 'Wallet Dropi',
+            self::SALDO_FAVOR => 'Saldo a favor',
+            default => ucfirst((string) $this->medio_pago),
+        };
     }
 
     public function contacto(): BelongsTo

@@ -51,14 +51,17 @@ class PagosRecibidosDropi extends PaginaTablaDropi
                 TextColumn::make('fecha')->date('Y-m-d')->sortable(),
                 TextColumn::make('factura.numero')->label('Factura'),
                 TextColumn::make('factura.contacto.nombre_completo')->label('Cliente'),
-                TextColumn::make('medio_pago')->label('Medio')->formatStateUsing(fn ($state) => ucfirst((string) $state)),
+                TextColumn::make('medio_pago')->label('Medio')->formatStateUsing(fn (PagoVenta $record) => $record->nombreMedio()),
                 TextColumn::make('referencia')->placeholder('—')->searchable()->toggleable(),
                 TextColumn::make('lote')->label('Pago conjunto')->placeholder('—')->searchable()->toggleable()
                     ->tooltip(fn (PagoVenta $record) => $record->notas),
                 TextColumn::make('monto_recibido')->label('Recibido')->money('COP')->alignEnd()
                     ->summarize(Sum::make()->money('COP')->label('Total')),
                 TextColumn::make('diferencia')->label('Descuento')->alignEnd()->toggleable()
-                    ->state(fn (PagoVenta $record) => max(0, (float) $record->monto_aplicado - (float) $record->monto_recibido) ?: null)
+                    ->state(fn (PagoVenta $record) => $record->descuento() ?: null)
+                    ->money('COP')->placeholder('—'),
+                TextColumn::make('a_favor')->label('Quedó a favor')->alignEnd()->toggleable()
+                    ->state(fn (PagoVenta $record) => $record->quedoAFavor() ?: null)
                     ->money('COP')->placeholder('—'),
                 TextColumn::make('monto_aplicado')->label('Aplicado')->money('COP')->alignEnd()
                     ->summarize(Sum::make()->money('COP')->label('Total')),

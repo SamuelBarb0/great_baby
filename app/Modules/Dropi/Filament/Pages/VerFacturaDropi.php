@@ -6,14 +6,19 @@ use App\Auth\Permisos;
 use App\Modules\Cartera\Models\FacturaVenta;
 use App\Modules\Cartera\Models\PagoVenta;
 use App\Modules\Contabilidad\Enums\LineaNegocio;
+use App\Modules\Dropi\Actions\SaldoAFavor;
 use App\Modules\Dropi\Actions\VentasDirectas;
 use App\Support\PasoNoPermitido;
 use Filament\Actions\Action;
+use Filament\Forms\Components\Checkbox;
 use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\FileUpload;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
+use Filament\Forms\Components\Toggle;
 use Filament\Notifications\Notification;
+use Filament\Schemas\Components\Utilities\Get;
+use Filament\Schemas\Components\Utilities\Set;
 use Illuminate\Database\Eloquent\Model;
 use Filament\Pages\Page;
 use Livewire\Attributes\Url;
@@ -117,6 +122,11 @@ class VerFacturaDropi extends Page
     public static function accionRegistrarPago(\Closure $facturaId, string $nombre = 'registrarPago'): Action
     {
         $factura = fn (?Model $record) => ($id = $facturaId($record)) ? FacturaVenta::find($id) : null;
+        $cop = fn (float $v) => '$'.number_format($v, 0, ',', '.');
+        $aFavor = fn (?Model $record) => SaldoAFavor::de($factura($record)?->contacto_id);
+        // Lo que falta por pagar después de gastar el saldo a favor, si se marcó.
+        $falta = fn (?Model $record, bool $usar) => max(0.0, round((float) ($factura($record)?->saldo ?? 0) - ($usar ? $aFavor($record) : 0), 2));
+        $sobra = fn (?Model $record, Get $get) => round((float) $get('monto') - $falta($record, (bool) $get('usar_favor')), 2);
 
         return Action::make($nombre)->label('Registrar pago')->icon('heroicon-o-banknotes')->color('success')
             ->visible(function (?Model $record = null) use ($factura) {
@@ -130,7 +140,21 @@ class VerFacturaDropi extends Page
                 .'. El pago baja el saldo y queda su recibo de caja con el asiento.')
             ->fillForm(fn (?Model $record = null) => ['monto' => (float) ($factura($record)?->saldo ?? 0), 'fecha' => now()->toDateString(), 'medio' => 'transferencia'])
             ->schema([
-                TextInput::make('monto')->label('Monto pagado')->numeric()->prefix('$')->required()->minValue(1),
+                // 17-dic-2026: lo que el cliente dejó de más en otro pago.
+                Toggle::make('usar_favor')->live()
+                    ->label(fn (?Model $record = null) => 'Usar su saldo a favor: '.$cop($aFavor($record)))
+                    ->visible(fn (?Model $record = null) => $aFavor($record) > 0.01)
+                    ->helperText(fn (Get $get, ?Model $record = null) => $get('usar_favor')
+                        ? 'Se descuentan '.$cop(min($aFavor($record), (float) ($factura($record)?->saldo ?? 0))).' y falta por pagar '.$cop($falta($record, true)).'.' : null)
+                    ->afterStateUpdated(fn (Set $set, $state, ?Model $record = null) => $set('monto', $falta($record, (bool) $state))),
+                TextInput::make('monto')->label('Monto pagado')->numeric()->prefix('$')->required()->live(onBlur: true)
+                    ->minValue(fn (Get $get) => $get('usar_favor') ? 0 : 1)
+                    ->helperText('Lo que de verdad entró. Si es más de lo que debe, puede quedar a favor del cliente.'),
+                Checkbox::make('dejar_favor')->accepted()
+                    ->label(fn (Get $get, ?Model $record = null) => 'Dejar '.$cop($sobra($record, $get)).' a favor de '.($factura($record)?->contacto?->nombre_completo ?? 'el cliente'))
+                    ->helperText('La factura queda pagada y lo demás se puede usar en otra factura del mismo cliente.')
+                    ->validationMessages(['accepted' => 'Marque que lo demás queda a favor del cliente, o baje el monto.'])
+                    ->visible(fn (Get $get, ?Model $record = null) => $sobra($record, $get) > 0.01),
                 DatePicker::make('fecha')->label('Fecha del pago')->required()->maxDate(now())->native(false),
                 Select::make('medio')->label('Medio de pago')->required()
                     ->options(fn () => \App\Modules\Cartera\Models\MetodoPago::where('activo', true)->orderBy('orden')->orderBy('nombre')->pluck('nombre', 'codigo')->all()
@@ -140,10 +164,10 @@ class VerFacturaDropi extends Page
                 self::campoComprobante()->label('Comprobante de la transferencia (opcional)'),
             ])
             ->modalSubmitActionLabel('Registrar pago')
-            ->action(function (array $data, ?Model $record = null) use ($factura) {
+            ->action(function (array $data, ?Model $record = null) use ($factura, $cop) {
                 $f = $factura($record);
                 try {
-                    VentasDirectas::registrarPago((int) $f?->id, (float) $data['monto'], (string) $data['fecha'],
+                    VentasDirectas::cobrar((int) $f?->id, (float) $data['monto'], (bool) ($data['usar_favor'] ?? false), (bool) ($data['dejar_favor'] ?? false), (string) $data['fecha'],
                         (string) $data['medio'], $data['referencia'] ?? null, auth()->user(), $data['comprobante'] ?? null);
                 } catch (PasoNoPermitido $e) {
                     Notification::make()->title('No se registró el pago')->body($e->getMessage())->danger()->persistent()->send();
@@ -152,7 +176,7 @@ class VerFacturaDropi extends Page
                 }
                 $f->refresh();
                 Notification::make()->title("Pago registrado en {$f->numero}")
-                    ->body('Saldo ahora: $'.number_format((float) $f->saldo, 0, ',', '.').'.')->success()->send();
+                    ->body('Saldo ahora: '.$cop((float) $f->saldo).'.'.(($queda = SaldoAFavor::de($f->contacto_id)) > 0.01 ? ' El cliente tiene '.$cop($queda).' a favor.' : ''))->success()->send();
             });
     }
 

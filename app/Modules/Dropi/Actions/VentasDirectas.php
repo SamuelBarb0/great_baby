@@ -8,6 +8,7 @@ use App\Modules\Cartera\Actions\SiguienteConsecutivoFactura;
 use App\Modules\Cartera\Models\FacturaVenta;
 use App\Modules\Cartera\Models\MovimientoContable;
 use App\Modules\Cartera\Models\NotaCredito;
+use App\Modules\Cartera\Models\PagoVenta;
 use App\Modules\Contabilidad\Enums\DestinoFiscal;
 use App\Modules\Contabilidad\Enums\LineaNegocio;
 use App\Modules\Dropi\Enums\CategoriaUbicacion;
@@ -296,13 +297,14 @@ final class VentasDirectas
      *
      * Hace lo mismo que «Registrar pago» de /app/pagos: crea el PagoVenta y
      * su observer escribe el recibo de caja, el asiento y baja el saldo. Lo
-     * recibido es lo aplicado (sin diferencias que clasificar); un pago por
-     * más del saldo se rechaza en vez de dejar la factura sobrepagada.
+     * recibido es lo aplicado (sin diferencias que clasificar). Un pago por
+     * más del saldo se rechaza, salvo que se confirme que lo demás queda a
+     * favor del cliente ($dejarAFavor; ver SaldoAFavor).
      *
      * $comprobante: ruta en el disco «local» (privado) de la foto o el PDF de
      * la transferencia; va a `pagos_venta.adjuntos` (lista de rutas).
      */
-    public static function registrarPago(int $facturaId, float $monto, string $fecha, string $medio, ?string $referencia, User $quien, ?string $comprobante = null): \App\Modules\Cartera\Models\PagoVenta
+    public static function registrarPago(int $facturaId, float $monto, string $fecha, string $medio, ?string $referencia, User $quien, ?string $comprobante = null, bool $dejarAFavor = false): \App\Modules\Cartera\Models\PagoVenta
     {
         $monto = round($monto, 2);
         if ($monto <= 0) {
@@ -312,7 +314,7 @@ final class VentasDirectas
             throw new PasoNoPermitido('No se puede registrar un pago con fecha futura.');
         }
 
-        return DB::transaction(function () use ($facturaId, $monto, $fecha, $medio, $referencia, $quien, $comprobante) {
+        return DB::transaction(function () use ($facturaId, $monto, $fecha, $medio, $referencia, $quien, $comprobante, $dejarAFavor) {
             $factura = FacturaVenta::whereKey($facturaId)
                 ->where('linea_negocio', LineaNegocio::Dropi->value)
                 ->lockForUpdate()->firstOrFail();
@@ -323,9 +325,14 @@ final class VentasDirectas
             if ($saldo <= 0.01) {
                 throw new PasoNoPermitido("La factura {$factura->numero} ya está pagada.");
             }
-            if ($monto > $saldo + 0.01) {
+            $aFavor = $monto > $saldo + 0.01 ? round($monto - $saldo, 2) : 0.0;
+            if ($aFavor > 0 && ! $dejarAFavor) {
                 throw new PasoNoPermitido('El pago es de $'.number_format($monto, 0, ',', '.').' y la factura debe $'
-                    .number_format($saldo, 0, ',', '.').': baje el monto.');
+                    .number_format($saldo, 0, ',', '.').': baje el monto o marque que lo demás queda a favor del cliente.');
+            }
+            if ($aFavor > 0 && SaldoAFavor::esDeVarios($factura->contacto)) {
+                throw new PasoNoPermitido('La factura está a nombre de «'.($factura->contacto?->nombre_completo ?? 'nadie').'», que usan varios clientes: el saldo a favor de uno lo gastaría otro. '
+                    .'Facture a nombre de la persona que pagó, o registre sólo lo que debe esta factura.');
             }
 
             return \App\Modules\Cartera\Models\PagoVenta::create([
@@ -333,13 +340,35 @@ final class VentasDirectas
                 'contacto_id' => $factura->contacto_id,
                 'fecha' => $fecha,
                 'monto_recibido' => $monto,
-                'monto_aplicado' => $monto,
-                'diferencia' => 0,
+                'monto_aplicado' => round($monto - $aFavor, 2),
+                // Negativa = sobrepago (ver la migración de pagos_venta).
+                'diferencia' => 0 - $aFavor,
+                'clasificacion_diferencia' => $aFavor > 0 ? \App\Modules\Cartera\Enums\ClasificacionDiferencia::SobrePago : null,
                 'medio_pago' => $medio,
                 'referencia' => filled($referencia) ? trim($referencia) : null,
                 'registrado_por' => $quien->id,
                 'adjuntos' => filled($comprobante) ? [$comprobante] : null,
             ]);
+        });
+    }
+
+    /**
+     * Lo que hace «Registrar pago»: primero gasta el saldo a favor, si se
+     * pidió, y después registra lo que entró. O queda todo o no queda nada.
+     */
+    public static function cobrar(int $facturaId, float $monto, bool $usarAFavor, bool $dejarAFavor, string $fecha, string $medio, ?string $referencia, User $quien, ?string $comprobante = null): void
+    {
+        if ($fecha > now()->toDateString()) {
+            throw new PasoNoPermitido('No se puede registrar un pago con fecha futura.');
+        }
+        DB::transaction(function () use ($facturaId, $monto, $usarAFavor, $dejarAFavor, $fecha, $medio, $referencia, $quien, $comprobante) {
+            if ($usarAFavor) {
+                SaldoAFavor::usar($facturaId, $fecha, $quien);
+            }
+            // Con saldo a favor puede no entrar nada más.
+            if (! $usarAFavor || round($monto, 2) > 0) {
+                self::registrarPago($facturaId, $monto, $fecha, $medio, $referencia, $quien, $comprobante, $dejarAFavor);
+            }
         });
     }
 
@@ -443,6 +472,9 @@ final class VentasDirectas
             if ($lineas) {
                 MovimientoContable::registrarAsientoAtomico($lineas);
             }
+
+            // Lo que se pagó con saldo a favor vuelve a quedar a favor del cliente.
+            PagoVenta::where('factura_id', $factura->id)->where('medio_pago', PagoVenta::SALDO_FAVOR)->delete();
 
             $venta->update(['estado' => VentaDirecta::ANULADA]);
 

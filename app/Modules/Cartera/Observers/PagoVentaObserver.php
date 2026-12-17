@@ -59,6 +59,19 @@ class PagoVentaObserver
         $pago->factura?->recalcular();
     }
 
+    /** Un pago que dejó saldo a favor no se borra si ese saldo ya pagó otra factura. */
+    public function deleting(PagoVenta $pago): void
+    {
+        if ($pago->trashed() || $pago->medio_pago === 'wallet_dropi' || $pago->quedoAFavor() <= 0
+            || $pago->linea_negocio !== \App\Modules\Contabilidad\Enums\LineaNegocio::Dropi) {
+            return;
+        }
+        \App\Models\Contacto::whereKey($pago->contacto_id)->lockForUpdate()->first();
+        if (\App\Modules\Dropi\Actions\SaldoAFavor::de($pago->contacto_id) + 0.01 < $pago->quedoAFavor()) {
+            throw new \App\Support\PasoNoPermitido('El saldo a favor que dejó este pago ya se usó en otra factura: quite primero ese uso.');
+        }
+    }
+
     public function deleted(PagoVenta $pago): void
     {
         // Un cobro desde la wallet de Dropi lo deshace un reverso de Dropi

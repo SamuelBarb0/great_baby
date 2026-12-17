@@ -404,6 +404,32 @@ class RegistrarAsientoContable
             $numero = $pago->factura?->numero;
             $lineas = [];
 
+            if ($pago->esSaldoAFavor()) {
+                /*
+                 * No entró plata: baja el anticipo que el cliente había dejado.
+                 *
+                 * Cuando dejó de más, ese sobrante se asentó sólo en lo interno
+                 * (a SIIGO va lo aplicado). Por eso la parte declarada entra
+                 * ahora al banco en el libro fiscal —es el recibo que viaja a
+                 * SIIGO— y en el interno sale del banco contra el anticipo: el
+                 * banco queda en cero y cada libro cuadra por su cuenta.
+                 */
+                $anticipo = (string) setting('contable.cta_dropi_anticipo');
+                $interno = round($aplicado - $fiscal, 2);
+                if ($fiscal > 0.009) {
+                    $lineas[] = $linea($cuentaCaja, $fiscal, 0, "Saldo a favor — factura {$numero} · parte declarada", DestinoFiscal::Siigo);
+                    $lineas[] = $linea(setting('contable.cta_cxc_default'), 0, $fiscal, "Aplicación saldo a favor factura {$numero} · parte declarada", DestinoFiscal::Siigo);
+                    $lineas[] = $linea($anticipo, $fiscal, 0, "Uso del saldo a favor — factura {$numero}", DestinoFiscal::Interno);
+                    $lineas[] = $linea($cuentaCaja, 0, $fiscal, "Saldo a favor que ya había entrado — factura {$numero}", DestinoFiscal::Interno);
+                }
+                if ($interno > 0.009) {
+                    $lineas[] = $linea($anticipo, $interno, 0, "Uso del saldo a favor — factura {$numero}", DestinoFiscal::Interno);
+                    $lineas[] = $linea(setting('contable.cta_cxc_default'), 0, $interno, "Aplicación saldo a favor factura {$numero}", DestinoFiscal::Interno);
+                }
+
+                return MovimientoContable::registrarAsientoAtomico($lineas);
+            }
+
             /*
              * Caja/banco y CxC se parten en dos pares: lo declarado y lo
              * interno. Cada par cuadra por su cuenta —misma plata del lado del
@@ -452,8 +478,9 @@ class RegistrarAsientoContable
             $sobrepago = round($recibido - $aplicado - max($dif, 0), 2);
             if ($sobrepago > 0.009) {
                 // Lo que Dropi paga de más va a su cuenta de anticipos (hoja
-                // del PUC); el resto de cobros, como siempre.
-                $cuentaAnticipo = $pago->medio_pago === 'wallet_dropi'
+                // del PUC), igual que el saldo a favor de un cliente de ventas
+                // directas; el resto de cobros, como siempre.
+                $cuentaAnticipo = $pago->medio_pago === 'wallet_dropi' || $pago->linea_negocio === \App\Modules\Contabilidad\Enums\LineaNegocio::Dropi
                     ? (string) setting('contable.cta_dropi_anticipo')
                     : '2805';
                 $lineas[] = $linea($cuentaAnticipo, 0, $sobrepago,
@@ -519,7 +546,7 @@ class RegistrarAsientoContable
      */
     public function descuentoDeclaradoDelPago(PagoVenta $pago): float
     {
-        $perdonado = round((float) $pago->monto_aplicado - (float) $pago->monto_recibido, 2);
+        $perdonado = $pago->descuento();
         if ($perdonado <= 0.009) {
             return 0.0;
         }

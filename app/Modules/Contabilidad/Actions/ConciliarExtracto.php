@@ -191,7 +191,8 @@ class ConciliarExtracto
             ->pluck('codigo')
             ->all();
 
-        return array_values(array_unique([...$delMaestro, self::WALLET_DROPI]));
+        // Pagar con saldo a favor no mueve plata: entró al banco con el pago anterior.
+        return array_values(array_unique([...$delMaestro, self::WALLET_DROPI, PagoVenta::SALDO_FAVOR]));
     }
 
     /**

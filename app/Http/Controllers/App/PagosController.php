@@ -176,7 +176,8 @@ class PagosController extends Controller implements HasMiddleware
             'fecha' => ['required', 'date', 'before_or_equal:today'],
             'monto_recibido' => ['required', 'numeric', 'min:0.01', 'max:999999999'],
             'monto_aplicado' => ['required', 'numeric', 'min:0.01', 'max:999999999'],
-            'medio_pago' => ['required', 'string', 'max:40'],
+            // El saldo a favor se usa desde Ventas directas de Dropi, que revisa cuánto hay.
+            'medio_pago' => ['required', 'string', 'max:40', \Illuminate\Validation\Rule::notIn([PagoVenta::SALDO_FAVOR])],
             'referencia' => ['nullable', 'string', 'max:120'],
             'banco' => ['nullable', 'string', 'max:120'],
             'clasificacion_diferencia' => ['nullable', 'string',
