@@ -126,16 +126,8 @@ class EstacionEmpaque extends Page
             ? $servicio->delCorte($corteId)
             : ['corte' => null, 'filas' => collect(), 'resumen' => []];
 
-        // El filtro por producto (3-dic-2026): las opciones salen de todo lo que hay;
-        //   las filas y el resumen, sólo de ese producto.
-        $ns['productos'] = \App\Modules\Dropi\Support\NoSalioDelCorte::productosDe($ns['filas']);
-        $producto = $this->productoNoSalio !== null && isset($ns['productos'][$this->productoNoSalio]) ? $this->productoNoSalio : null;
-        if ($producto !== null) {
-            $ns['filas'] = $ns['filas']->filter(fn ($f) => collect($f['items'])->contains('llave', $producto))->values();
-            $ns['resumen'] = $ns['filas']->countBy('motivo')->sortDesc()->all();
-        }
-
-        return ['cortes' => $cortes, 'corteId' => $corteId, 'producto' => $producto] + $ns;
+        return ['cortes' => $cortes, 'corteId' => $corteId]
+            + \App\Modules\Dropi\Support\NoSalioDelCorte::filtrar($ns, $this->productoNoSalio);
     }
 
     /**

@@ -1,8 +1,13 @@
+@php
+    // Sin corte es «Todos los cortes — lo pendiente»: cada fila dice el suyo (17-dic-2026).
+    $titulo = 'Lo que no salió · ' . ($ns['corte']?->etiqueta() ?? 'Todos los cortes — lo pendiente');
+    $producto = ($ns['producto'] ?? null) !== null ? $ns['productos'][$ns['producto']] : null;
+@endphp
 <!DOCTYPE html>
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<title>Lo que no salió · {{ $ns['corte']->etiqueta() }}</title>
+<title>{{ $titulo }}</title>
 <style>
     body { font-family: DejaVu Sans, sans-serif; font-size: 10px; color: #1f2937; }
     h1 { font-size: 16px; margin: 0 0 6px; }
@@ -14,17 +19,19 @@
 </style>
 </head>
 <body>
-<h1>Lo que no salió · {{ $ns['corte']->etiqueta() }}</h1>
+<h1>{{ $titulo }}</h1>
+@if ($producto)<p style="margin:0 0 6px;">Sólo: <strong>{{ $producto }}</strong></p>@endif
 <div class="resumen">
     <span><strong>No salieron: {{ $ns['filas']->count() }}</strong></span>
     @foreach ($ns['resumen'] as $motivo => $n)<span>{{ $motivo }}: <strong>{{ $n }}</strong></span>@endforeach
 </div>
 <table>
-    <thead><tr><th>Guía</th><th>Orden</th><th>Transportadora</th><th>Cliente</th><th>Productos</th><th>Por qué no salió</th></tr></thead>
+    <thead><tr><th>Guía</th>@if (! $ns['corte'])<th>Corte</th>@endif<th>Orden</th><th>Transportadora</th><th>Cliente</th><th>Productos</th><th>Por qué no salió</th></tr></thead>
     <tbody>
         @foreach ($ns['filas'] as $f)
             <tr>
                 <td class="mono">{{ $f['guia'] ?? '—' }}</td>
+                @if (! $ns['corte'])<td>{{ $f['corte'] ?? '—' }}</td>@endif
                 <td class="mono">{{ $f['orden'] }}</td>
                 <td>{{ ($f['transportadora'] ?? '') !== '' ? $f['transportadora'] : '—' }}</td>
                 <td>{{ $f['cliente'] }}<br><span style="color:#6b7280;">{{ $f['ciudad'] }}</span></td>

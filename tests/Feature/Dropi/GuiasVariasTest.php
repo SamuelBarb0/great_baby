@@ -252,3 +252,52 @@ it('el panel «🖨 Guías» de la pestaña Empaque filtra por producto y lleva 
     // El filtro del informe «Lo que no salió del corte» no se mueve.
     expect($pagina->get('productoNoSalio'))->toBeNull();
 });
+
+it('el PDF y el Excel también salen con todos los cortes, dicen el corte y respetan el filtro de producto (17-dic-2026)', function () {
+    $this->seed(\Database\Seeders\PermisosSeeder::class);
+    \Filament\Facades\Filament::setCurrentPanel('admin');
+    gvPedido($this->corte1, '880080', 'A');
+    gvPedido($this->corte2, '880081', 'A');
+    gvPedido($this->corte2, '880082', 'B');
+    $this->actingAs(User::factory()->create())->get(route('dropi.no-salio.pdf', 0))->assertForbidden();
+    $aracely = User::factory()->create();
+    $aracely->assignRole(Role::firstOrCreate(['name' => 'Aracely', 'guard_name' => 'web']));
+    $this->actingAs($aracely);
+    $llaveA = array_key_first(NoSalioDelCorte::productosDe(app(NoSalioDelCorte::class)->delCorte(NoSalioDelCorte::TODOS)['filas']));
+
+    // Los botones, en la pantalla de verdad: con todos los cortes y con el producto escogido.
+    $pagina = \Livewire\Livewire::test(\App\Modules\Dropi\Filament\Pages\EstacionEmpaque::class)
+        ->call('verPestana', 'no_salio')->call('escogerCorteNoSalio', NoSalioDelCorte::TODOS)
+        ->assertSeeHtml('href="' . e(route('dropi.no-salio.pdf', 0)) . '"')
+        ->assertSeeHtml('href="' . e(route('dropi.no-salio.excel', 0)) . '"')
+        ->call('filtrarProductoNoSalio', $llaveA)
+        ->assertSeeHtml('href="' . e(route('dropi.no-salio.pdf', ['corte' => 0, 'producto' => $llaveA])) . '"');
+    expect($pagina->instance()->noSalio()['filas'])->toHaveCount(2);
+
+    $hoja = function (int $corte, ?string $producto = null) {
+        $r = $this->get(route('dropi.no-salio.excel', array_filter(['corte' => $corte, 'producto' => $producto], fn ($v) => $v !== null)))->assertOk();
+        $f = tempnam(sys_get_temp_dir(), 'ns');
+        file_put_contents($f, $r->streamedContent());
+
+        return \PhpOffice\PhpSpreadsheet\IOFactory::load($f)->getActiveSheet()->toArray();
+    };
+    $todos = $hoja(0);
+    expect($todos[0][0])->toBe('Lo que no salió · Todos los cortes — lo pendiente')
+        ->and(array_search('Corte', $todos[2], true))->toBe(8)
+        ->and(collect($todos)->skip(3)->pluck(8)->sort()->values()->all())
+        ->toBe(collect([$this->corte1, $this->corte2, $this->corte2])->map->etiqueta()->sort()->values()->all());
+    $soloA = $hoja(0, $llaveA);
+    expect($soloA)->toHaveCount(5)->and($soloA[0][0])->toContain('Sólo: Producto A (2 pedidos)');
+    // Un corte solo, como antes: sin la columna, y también con el filtro.
+    expect($hoja($this->corte2->id)[2])->not->toContain('Corte')
+        ->and($hoja($this->corte2->id))->toHaveCount(5)
+        ->and($hoja($this->corte2->id, $llaveA))->toHaveCount(4);
+
+    $this->get(route('dropi.no-salio.pdf', ['corte' => 0, 'producto' => $llaveA]))->assertOk()->assertHeader('content-type', 'application/pdf');
+    $this->get(route('dropi.no-salio.pdf', 999999))->assertNotFound();
+    $html = view('dropi.pdf.no-salio-del-corte', ['ns' => NoSalioDelCorte::filtrar(app(NoSalioDelCorte::class)->delCorte(0), $llaveA)])->render();
+    expect($html)->toContain('<th>Corte</th>', $this->corte1->etiqueta(), 'Producto A (2 pedidos)')->not->toContain('Producto B');
+    if ($ver = getenv('VER_PDF')) {
+        file_put_contents($ver, $this->get(route('dropi.no-salio.pdf', 0))->getContent());
+    }
+});

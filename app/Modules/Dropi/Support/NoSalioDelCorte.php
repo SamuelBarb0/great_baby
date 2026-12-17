@@ -197,6 +197,27 @@ class NoSalioDelCorte
     }
 
     /**
+     * El filtro por producto (3-dic-2026): las opciones salen de todo lo que hay;
+     * las filas y el resumen, sólo de ese producto. Lo usan la pantalla, el PDF y
+     * el Excel (17-dic-2026: el archivo traía todo aunque la lista estuviera filtrada).
+     * Un producto que ya no está en la lista no filtra.
+     *
+     * @param  array{filas: Collection<int, array>, resumen: array<string, int>}  $ns
+     * @return array{filas: Collection<int, array>, resumen: array<string, int>, productos: array<string, string>, producto: ?string}
+     */
+    public static function filtrar(array $ns, ?string $producto): array
+    {
+        $ns['productos'] = self::productosDe($ns['filas']);
+        $ns['producto'] = $producto !== null && isset($ns['productos'][$producto]) ? $producto : null;
+        if ($ns['producto'] !== null) {
+            $ns['filas'] = $ns['filas']->filter(fn ($f) => collect($f['items'])->contains('llave', $producto))->values();
+            $ns['resumen'] = $ns['filas']->countBy('motivo')->sortDesc()->all();
+        }
+
+        return $ns;
+    }
+
+    /**
      * Lo último que respondió Dropi al pedir la guía de cada pedido: el reporte del
      * corte y, si no, la bitácora de acciones (1-dic-2026: «Sin guía de la
      * transportadora» no decía por qué; Dropi sí lo dice).

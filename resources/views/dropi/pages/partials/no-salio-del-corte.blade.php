@@ -52,12 +52,14 @@
                 🖨 <span x-text="sel.length ? `Imprimir ${sel.length} ${sel.length === 1 ? 'guía' : 'guías'} en un PDF` : 'Marca las guías para imprimirlas juntas'"></span>
             </a>
         @endif
-        @if ($ns['corteId'] && ! $todos && $ns['filas']->isNotEmpty())
+        {{-- También con todos los cortes, y con el filtro de producto puesto (17-dic-2026). --}}
+        @if ($ns['corteId'] !== null && $ns['filas']->isNotEmpty())
+            @php $archivo = array_filter(['corte' => $ns['corteId'], 'producto' => $ns['producto'] ?? null], fn ($v) => $v !== null); @endphp
             <div style="display:flex;gap:.5rem;">
                 <x-filament::button tag="a" color="gray" icon="heroicon-o-printer" target="_blank"
-                    :href="route('dropi.no-salio.pdf', $ns['corteId'])">Imprimir / PDF</x-filament::button>
+                    :href="route('dropi.no-salio.pdf', $archivo)">Imprimir / PDF</x-filament::button>
                 <x-filament::button tag="a" color="gray" icon="heroicon-o-table-cells"
-                    :href="route('dropi.no-salio.excel', $ns['corteId'])">Excel</x-filament::button>
+                    :href="route('dropi.no-salio.excel', $archivo)">Excel</x-filament::button>
             </div>
         @endif
     </div>
