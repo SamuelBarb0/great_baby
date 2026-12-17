@@ -330,3 +330,53 @@ it('el Alistador no arma órdenes de Dropi', function () {
 
     $this->actingAs($alistador)->get(NuevaOrdenCompraDropi::getUrl())->assertForbidden();
 });
+
+function pelucheConColor(): array
+{
+    $p = Producto::sinKardexAutomatico(fn () => Producto::create([
+        'referencia' => 'AND2512-18', 'nombre' => 'Peluche de Jesus Que Respira', 'activo' => true, 'desglose_stock' => true, 'precio_proveedor' => 20116,
+    ]));
+    $azul = App\Modules\Dropi\Models\ProductoVariante::create(['producto_id' => $p->id, 'color_codigo' => '02', 'color_nombre' => 'Azul', 'codigo_barras' => 'AND2512-18-02']);
+
+    return [$p, $azul];
+}
+
+it('lo que lleva inventario por color no se compra sin color, y volver a tocar el producto no lo borra (peluche, 14-dic)', function () {
+    [$peluche, $azul] = pelucheConColor();
+    $this->actingAs($this->aracely);
+    $linea = ['producto_id' => $peluche->id, 'descripcion' => 'Peluche', 'cantidad' => 1, 'precio_unit' => 20116, 'descuento_pct' => 0, 'iva_pct' => 0];
+    $pagina = Livewire::test(NuevaOrdenCompraDropi::class)
+        ->fillForm(['proveedor_id' => $this->proveedor->id, 'bodega_id' => $this->bodega->id, 'items' => [$linea]])
+        ->call('crear')
+        ->assertHasFormErrors(['items.0.variante_id' => 'required']);
+    expect(OrdenCompra::count())->toBe(0);
+
+    $pagina->set('data.items.0.variante_id', $azul->id)
+        ->set('data.items.0.producto_id', $peluche->id);
+    expect((int) $pagina->get('data.items.0.variante_id'))->toBe($azul->id);
+
+    // Otro producto sí lo quita: el color era del peluche.
+    $pagina->set('data.items.0.producto_id', $this->producto->id);
+    expect($pagina->get('data.items.0.variante_id'))->toBeNull();
+
+    $pagina->set('data.items.0.producto_id', $peluche->id)->set('data.items.0.variante_id', $azul->id)
+        ->call('crear')->assertHasNoFormErrors();
+    expect(OrdenCompra::latest('id')->first()->items->first()->variante_id)->toBe($azul->id);
+});
+
+it('una orden vieja sin color lo pide al recibir y entra a esa variante', function () {
+    [$peluche, $azul] = pelucheConColor();
+    $oc = ocDropiPorPantalla(2, 20116);
+    $oc->items->first()->update(['producto_id' => $peluche->id, 'descripcion' => 'Peluche', 'variante_id' => null]);
+    Livewire::test(VerOrdenCompraDropi::class, ['orden' => $oc->id])->callAction('aprobar');
+
+    $pagina = Livewire::test(RegistrarRecepcionDropi::class, ['orden' => $oc->id]);
+    $k = array_key_first($pagina->get('data.items'));
+    $pagina->call('confirmar')->assertHasFormErrors(["items.{$k}.variante_id" => 'required']);
+    expect(RecepcionCompra::count())->toBe(0);
+
+    $pagina->set("data.items.{$k}.variante_id", $azul->id)->call('confirmar')->assertHasNoFormErrors();
+    expect((int) InventarioMovimiento::where('variante_id', $azul->id)->sum('cantidad'))->toBe(2)
+        ->and((int) InventarioMovimiento::where('producto_id', $peluche->id)->whereNull('variante_id')->sum('cantidad'))->toBe(0)
+        ->and($oc->items()->first()->variante_id)->toBe($azul->id);
+});

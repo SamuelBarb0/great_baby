@@ -7,8 +7,11 @@ use App\Modules\Dropi\Enums\CategoriaUbicacion;
 use App\Modules\Dropi\Models\InventarioUbicacion;
 use App\Modules\Dropi\Models\Producto;
 use App\Modules\Dropi\Models\ProductoVariante;
+use App\Modules\Dropi\Models\VentaDirecta;
+use App\Modules\Dropi\Services\CombosDropi;
 use BackedEnum;
 use Filament\Pages\Page;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 class InventarioEnVivo extends Page
@@ -46,7 +49,11 @@ class InventarioEnVivo extends Page
      * como «·» en su sede. Ahora cada fila es una variante o un producto sin
      * desglose con saldo, y al lado cada rack o bodega donde está y cuánto.
      *
-     * @return array<int, array{key:string, ref:string, nombre:string, etiqueta:string, esAgregado:bool, total:int, ubicaciones:array<int, array{codigo:string, ruta:string, categoria:string, vendible:bool, saldo:int}>}>
+     * «Pedidas» es lo vendido que sigue en la bodega y «Libres» lo que queda para
+     * vender (14-dic-2026: «¿dónde veo qué unidades están comprometidas?»). Lo que
+     * tiene pedidos y ya no tiene unidades también sale: es lo que hay que comprar.
+     *
+     * @return array<int, array{key:string, ref:string, nombre:string, etiqueta:string, esAgregado:bool, total:int, pedidasDropi:int, pedidasDirectas:int, libres:int, ubicaciones:array<int, array{codigo:string, ruta:string, categoria:string, vendible:bool, saldo:int}>}>
      */
     public function getFilasConStock(): array
     {
@@ -67,16 +74,19 @@ class InventarioEnVivo extends Page
                 DB::raw('m.producto_id'), DB::raw('m.variante_id'), DB::raw('m.ubicacion_id'), DB::raw('SUM(m.cantidad) as saldo'),
             ]);
 
-        $productos = Producto::whereIn('id', $saldos->pluck('producto_id')->unique())->get(['id', 'referencia', 'nombre', 'descripcion'])->keyBy('id');
-        $variantes = ProductoVariante::whereIn('id', $saldos->pluck('variante_id')->filter()->unique())->get(['id', 'color_nombre', 'talla', 'codigo_barras'])->keyBy('id');
+        $dropi = CombosDropi::comprometido();
+        $directas = $this->pedidasEnVentasDirectas();
+        $sinSaldo = $this->pedidasSinSaldo(array_keys($dropi + $directas), $saldos, $b);
+
+        $productos = Producto::whereIn('id', $saldos->pluck('producto_id')->merge($sinSaldo->pluck('producto_id'))->unique())->get(['id', 'referencia', 'nombre', 'descripcion'])->keyBy('id');
+        $variantes = ProductoVariante::whereIn('id', $saldos->pluck('variante_id')->merge($sinSaldo->pluck('variante_id'))->filter()->unique())->get(['id', 'color_nombre', 'talla', 'codigo_barras'])->keyBy('id');
         $ubicaciones = InventarioUbicacion::with('bodega:id,nombre')->whereIn('id', $saldos->pluck('ubicacion_id')->unique())->get()->keyBy('id');
 
         $filas = [];
-        foreach ($saldos as $s) {
+        foreach ($saldos->concat($sinSaldo) as $s) {
             $key = $s->variante_id ? "v-{$s->variante_id}" : "p-{$s->producto_id}";
             $p = $productos[$s->producto_id] ?? null;
             $v = $s->variante_id ? ($variantes[$s->variante_id] ?? null) : null;
-            $u = $ubicaciones[$s->ubicacion_id];
             $filas[$key] ??= [
                 'key' => $key,
                 'ref' => (string) ($p?->referencia ?? '—'),
@@ -88,6 +98,10 @@ class InventarioEnVivo extends Page
                 'total' => 0,
                 'ubicaciones' => [],
             ];
+            if ($s->ubicacion_id === null) {
+                continue;
+            }
+            $u = $ubicaciones[$s->ubicacion_id];
             $filas[$key]['total'] += (int) $s->saldo;
             $filas[$key]['ubicaciones'][] = [
                 'codigo' => (string) $u->codigo,
@@ -98,9 +112,19 @@ class InventarioEnVivo extends Page
             ];
         }
 
-        // Sólo lo que tiene stock: un producto que quedó en cero (o en negativo
-        // sumando todo) no es inventario que se pueda buscar en la bodega.
-        $filas = array_filter($filas, fn ($f) => $f['total'] > 0);
+        $vendible = $this->vendible();
+        foreach ($filas as $key => &$f) {
+            $llave = str_replace('-', ':', $key);
+            $f['pedidasDropi'] = $dropi[$llave] ?? 0;
+            $f['pedidasDirectas'] = $directas[$llave] ?? 0;
+            $f['libres'] = ($vendible[$llave] ?? 0) - $f['pedidasDropi'] - $f['pedidasDirectas'];
+        }
+        unset($f);
+
+        // Sólo lo que tiene stock o pedidos: un producto que quedó en cero (o en
+        // negativo sumando todo) no es inventario que se pueda buscar en la bodega.
+        $filas = array_filter($filas, fn ($f) => $f['total'] > 0
+            || ($this->filtroCategoria === '' && $f['pedidasDropi'] + $f['pedidasDirectas'] > 0));
         foreach ($filas as &$f) {
             usort($f['ubicaciones'], fn ($a, $c) => $c['saldo'] <=> $a['saldo']);
         }
@@ -108,6 +132,62 @@ class InventarioEnVivo extends Page
         uasort($filas, fn ($a, $c) => [$a['ref'], $a['etiqueta']] <=> [$c['ref'], $c['etiqueta']]);
 
         return array_values($filas);
+    }
+
+    /**
+     * Lo de ventas directas en pedido: sale del inventario al facturarlas.
+     *
+     * @return array<string, int>
+     */
+    private function pedidasEnVentasDirectas(): array
+    {
+        return DB::table('dropi_venta_directa_items as i')
+            ->join('dropi_ventas_directas as d', 'd.id', '=', 'i.venta_id')
+            ->where('d.estado', VentaDirecta::PEDIDO)
+            ->whereNotNull('i.producto_id')
+            ->groupBy('i.producto_id', 'i.variante_id')
+            ->get(['i.producto_id', 'i.variante_id', DB::raw('SUM(i.cantidad) as u')])
+            ->mapWithKeys(fn ($r) => [$r->variante_id ? "v:{$r->variante_id}" : "p:{$r->producto_id}" => (int) ceil((float) $r->u)])
+            ->all();
+    }
+
+    /**
+     * Lo que se puede vender de cada producto, sin importar el buscador ni el
+     * filtro: con un rack escrito, la fila sólo suma ese rack y «Libres» mentiría.
+     *
+     * @return array<string, int>
+     */
+    private function vendible(): array
+    {
+        return DB::table('inventario_movimientos as m')
+            ->join('inventario_ubicaciones as u', 'u.id', '=', 'm.ubicacion_id')
+            ->whereNull('m.deleted_at')->where('u.activa', true)->where('u.disponible_para_venta', true)
+            ->groupBy('m.producto_id', 'm.variante_id')
+            ->get(['m.producto_id', 'm.variante_id', DB::raw('SUM(m.cantidad) as u')])
+            ->mapWithKeys(fn ($r) => [$r->variante_id ? "v:{$r->variante_id}" : "p:{$r->producto_id}" => (int) $r->u])
+            ->all();
+    }
+
+    /**
+     * Las filas de lo pedido que no tiene saldo en ninguna parte.
+     *
+     * @param  list<string>  $llaves
+     */
+    private function pedidasSinSaldo(array $llaves, Collection $saldos, ?string $b): Collection
+    {
+        $con = $saldos->map(fn ($s) => $s->variante_id ? "v:{$s->variante_id}" : "p:{$s->producto_id}")->flip();
+        $ids = collect($llaves)->reject(fn ($l) => isset($con[$l]))->groupBy(fn ($l) => $l[0])
+            ->map(fn ($ls) => $ls->map(fn ($l) => (int) substr($l, 2)));
+        $texto = fn ($q) => $q->where('nombre', 'like', $b)->orWhere('referencia', 'like', $b);
+
+        $variantes = ProductoVariante::whereIn('id', $ids->get('v', collect()))
+            ->when($b, fn ($q) => $q->where(fn ($w) => $w->where('color_nombre', 'like', $b)->orWhere('codigo_barras', 'like', $b)->orWhereHas('producto', $texto)))
+            ->get(['id', 'producto_id'])
+            ->map(fn ($v) => (object) ['producto_id' => $v->producto_id, 'variante_id' => $v->id, 'ubicacion_id' => null, 'saldo' => 0]);
+
+        return Producto::whereIn('id', $ids->get('p', collect()))->when($b, fn ($q) => $q->where($texto))->pluck('id')->toBase()
+            ->map(fn ($id) => (object) ['producto_id' => $id, 'variante_id' => null, 'ubicacion_id' => null, 'saldo' => 0])
+            ->concat($variantes);
     }
 
     public function getCategorias(): array

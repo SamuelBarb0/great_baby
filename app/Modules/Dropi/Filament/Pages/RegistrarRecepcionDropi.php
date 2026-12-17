@@ -6,6 +6,7 @@ use App\Modules\Compras\Actions\RegistrarRecepcion;
 use App\Modules\Compras\Enums\EstadoOrdenCompra;
 use App\Modules\Compras\Models\OrdenCompra;
 use App\Modules\Dropi\Filament\Support\ComprasDropi;
+use App\Modules\Dropi\Models\ProductoVariante;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Hidden;
 use Filament\Forms\Components\Repeater;
@@ -19,6 +20,7 @@ use Filament\Pages\Page;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
+use Illuminate\Support\Facades\DB;
 use Livewire\Attributes\Url;
 
 /**
@@ -84,6 +86,7 @@ class RegistrarRecepcionDropi extends Page implements HasForms
                         'descripcion' => $i->variante
                             ? $i->descripcion . ' · ' . NuevaOrdenCompraDropi::nombreVariante($i->variante)
                             : $i->descripcion,
+                        'producto_sin_color' => ! $i->variante_id && ! $o->esImportacion() && ComprasDropi::exigeVariante($i->producto_id) ? $i->producto_id : null,
                         'pendiente' => max(0, (float) $i->cantidad - (float) $i->cantidad_recibida),
                         'cantidad_recibida' => max(0, (float) $i->cantidad - (float) $i->cantidad_recibida),
                         'clasificacion' => 'apto',
@@ -113,6 +116,17 @@ class RegistrarRecepcionDropi extends Page implements HasForms
                     ->schema([
                         Hidden::make('orden_item_id'),
                         TextInput::make('descripcion')->label('Producto')->disabled()->dehydrated(false)->columnSpan(3),
+                        Hidden::make('producto_sin_color'),
+                        // Una orden vieja pudo quedar sin color: se dice aquí, o la
+                        //   mercancía entra sin variante y no se puede vender (14-dic-2026).
+                        Select::make('variante_id')->label('Variante que llegó')
+                            ->options(fn (Get $get) => ProductoVariante::where('producto_id', (int) $get('producto_sin_color'))->get()
+                                ->mapWithKeys(fn (ProductoVariante $v) => [$v->id => NuevaOrdenCompraDropi::nombreVariante($v)])->all())
+                            ->visible(fn (Get $get) => filled($get('producto_sin_color')))
+                            ->required(fn (Get $get) => (float) $get('cantidad_recibida') > 0)
+                            ->validationMessages(['required' => 'Escoja cuál variante llegó.'])
+                            ->helperText('La orden no dice el color.')
+                            ->columnSpan(3),
                         TextInput::make('pendiente')->label('Pendiente')->disabled()->dehydrated(false),
                         TextInput::make('cantidad_recibida')->label('Llegó')->numeric()->required()->minValue(0),
                         Select::make('clasificacion')->label('Estado')->options(self::CLASIFICACIONES)->default('apto')->required()->live(),
@@ -162,6 +176,24 @@ class RegistrarRecepcionDropi extends Page implements HasForms
         ])->statePath('data');
     }
 
+    /** La variante que se dijo al recibir queda en la línea de la orden, de donde la toma el kardex. */
+    private function ponerVariantes(array $items): void
+    {
+        foreach ($items as $i) {
+            if (empty($i['variante_id']) || (float) ($i['cantidad_recibida'] ?? 0) <= 0) {
+                continue;
+            }
+            $linea = $this->getOrden()->items->firstWhere('id', (int) $i['orden_item_id']);
+            if (! $linea || $linea->variante_id) {
+                continue;
+            }
+            if (! ProductoVariante::whereKey($i['variante_id'])->where('producto_id', $linea->producto_id)->exists()) {
+                throw new \InvalidArgumentException("La variante escogida no es de {$linea->descripcion}.");
+            }
+            $linea->update(['variante_id' => (int) $i['variante_id']]);
+        }
+    }
+
     public function confirmar(): void
     {
         $datos = $this->form->getState();
@@ -185,14 +217,18 @@ class RegistrarRecepcionDropi extends Page implements HasForms
         }
 
         try {
-            $rc = RegistrarRecepcion::run([
-                'orden_id' => (int) $this->orden,
-                'factura_proveedor' => $datos['factura_proveedor'] ?? null,
-                'remision_proveedor' => $datos['remision_proveedor'] ?? null,
-                'transportista' => $datos['transportista'] ?? null,
-                'observaciones' => $datos['observaciones'] ?? null,
-                'items' => $items,
-            ]);
+            $rc = DB::transaction(function () use ($datos, $items) {
+                $this->ponerVariantes($datos['items'] ?? []);
+
+                return RegistrarRecepcion::run([
+                    'orden_id' => (int) $this->orden,
+                    'factura_proveedor' => $datos['factura_proveedor'] ?? null,
+                    'remision_proveedor' => $datos['remision_proveedor'] ?? null,
+                    'transportista' => $datos['transportista'] ?? null,
+                    'observaciones' => $datos['observaciones'] ?? null,
+                    'items' => $items,
+                ]);
+            });
         } catch (\InvalidArgumentException $e) {
             Notification::make()->title('No se pudo recibir')->body($e->getMessage())->danger()->send();
 

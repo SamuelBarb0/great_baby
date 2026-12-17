@@ -1,6 +1,6 @@
 <x-filament-panels::page>
     @php
-        // Sólo lo que tiene stock, y al lado cada rack o bodega donde está (9-dic-2026).
+        // Lo que tiene stock o pedidos, y al lado cada rack o bodega donde está (9-dic-2026).
         $filas = $this->getFilasConStock();
         $categorias = $this->getCategorias();
         $totalGeneral = array_sum(array_column($filas, 'total'));
@@ -20,7 +20,7 @@
             </select>
         </div>
         <div style="padding:.75rem 1rem;background:rgba(156,163,175,.12);border-radius:.5rem;">
-            <div style="font-size:.7rem;color:#9ca3af;text-transform:uppercase;">Productos con stock</div>
+            <div style="font-size:.7rem;color:#9ca3af;text-transform:uppercase;">Productos</div>
             <div style="font-size:1.5rem;font-weight:700;">{{ number_format(count($filas)) }}</div>
         </div>
         <div style="padding:.75rem 1rem;background:rgba(245,158,11,.12);border-radius:.5rem;">
@@ -33,6 +33,7 @@
         <span style="display:inline-block;padding:.1rem .4rem;background:rgba(16,185,129,.15);color:#10b981;border-radius:.25rem;font-weight:600;">verde</span> se puede vender ·
         <span style="display:inline-block;padding:.1rem .4rem;background:rgba(245,158,11,.15);color:#f59e0b;border-radius:.25rem;font-weight:600;">ámbar</span> no vendible (almacenaje, garantía, avería…) ·
         <span style="color:#ef4444;font-weight:600;">rojo</span> saldo negativo: revisar
+        <br><b>Pedidas</b>: ya vendidas, siguen en la bodega hasta que se empacan (Dropi) o se facturan (venta directa) · <b>Libres</b>: lo que queda para vender; en rojo, se vendió más de lo que hay.
     </div>
 
     <div style="overflow-x:auto;border:1px solid rgba(156,163,175,.2);border-radius:.75rem;">
@@ -41,7 +42,9 @@
                 <tr style="background:rgba(156,163,175,.08);">
                     <th style="text-align:left;padding:.75rem;font-size:.75rem;text-transform:uppercase;color:#9ca3af;">Producto · Variante</th>
                     <th style="text-align:left;padding:.75rem;font-size:.75rem;text-transform:uppercase;color:#9ca3af;">Dónde está</th>
-                    <th style="text-align:right;padding:.75rem;font-size:.75rem;text-transform:uppercase;color:#f59e0b;">Total</th>
+                    <th style="text-align:right;padding:.75rem;font-size:.75rem;text-transform:uppercase;color:#f59e0b;">En bodega</th>
+                    <th style="text-align:right;padding:.75rem;font-size:.75rem;text-transform:uppercase;color:#9ca3af;">Pedidas</th>
+                    <th style="text-align:right;padding:.75rem;font-size:.75rem;text-transform:uppercase;color:#10b981;">Libres</th>
                 </tr>
             </thead>
             <tbody>
@@ -69,9 +72,11 @@
                             </div>
                         </td>
                         <td style="text-align:right;padding:.75rem;font-weight:700;color:#f59e0b;">{{ $f['total'] }}</td>
+                        <td title="{{ $f['pedidasDropi'] }} de Dropi sin empacar · {{ $f['pedidasDirectas'] }} de ventas directas sin facturar" style="text-align:right;padding:.75rem;">{{ ($f['pedidasDropi'] + $f['pedidasDirectas']) ?: '—' }}</td>
+                        <td style="text-align:right;padding:.75rem;font-weight:700;color:{{ $f['libres'] < 0 ? '#ef4444' : '#10b981' }};">{{ $f['libres'] }}</td>
                     </tr>
                 @empty
-                    <tr><td colspan="3" style="text-align:center;padding:2rem;color:#9ca3af;">No hay productos con stock que coincidan.</td></tr>
+                    <tr><td colspan="5" style="text-align:center;padding:2rem;color:#9ca3af;">No hay productos con stock ni pedidos que coincidan.</td></tr>
                 @endforelse
             </tbody>
         </table>

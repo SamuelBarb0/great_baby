@@ -97,3 +97,42 @@ it('el buscador y el filtro de categoría siguen filtrando filas y columnas', fu
         ->assertSee('GAR')
         ->assertDontSeeHtml('>4137</span>');  // la columna PPAL ya no se pinta
 });
+
+it('dice cuántas están pedidas y cuántas quedan libres, aunque ya no haya unidades (14-dic)', function () {
+    $sinStock = Producto::sinKardexAutomatico(fn () => Producto::create([
+        'referencia' => 'TRA-001', 'nombre' => 'Trampolín', 'precio_proveedor' => 1, 'activo' => true, 'desglose_stock' => false,
+    ]));
+    $vinculo = fn (string $sku, array $a) => App\Modules\Dropi\Models\DropiVinculoProducto::create(['sku_dropi' => $sku] + $a);
+    $vinculo('SK-X3', ['producto_id' => $this->agregado->id, 'unidades' => 3]);
+    $pedido = function (string $estado, array $items) {
+        static $n = 0;
+        $p = App\Modules\Dropi\Models\DropiPedido::create(['guia' => 'G-'.(++$n), 'cliente_nombre' => 'C', 'monto_esperado_proveedor' => 1]);
+        App\Modules\Dropi\Models\DropiPedido::whereKey($p->id)->update(['estado' => $estado]);
+        foreach ($items as $i) {
+            App\Modules\Dropi\Models\DropiPedidoItem::create($i + ['pedido_id' => $p->id, 'producto_nombre' => 'X', 'cantidad' => 1, 'precio_proveedor_unit' => 1]);
+        }
+    };
+    $pedido('pending', [['sku_dropi' => 'SK-X3', 'producto_id' => $this->agregado->id, 'cantidad' => 2], ['sku_dropi' => 'SK-T', 'producto_id' => $sinStock->id, 'cantidad' => 4]]);
+    $pedido('pending', [['sku_dropi' => 'SK-R', 'variante_id' => $this->variante->id, 'cantidad' => 4138]]);
+    $pedido('empacado', [['sku_dropi' => 'SK-X3', 'producto_id' => $this->agregado->id, 'cantidad' => 9]]);
+    $cliente = App\Models\Contacto::create(['numero_documento' => '1', 'nombre_completo' => 'Clienta', 'es_cliente' => true]);
+    foreach (['pedido' => 5, 'cotizacion' => 70] as $estado => $cant) {
+        $venta = App\Modules\Dropi\Models\VentaDirecta::create(['numero' => "VD-{$estado}", 'estado' => $estado, 'contacto_id' => $cliente->id, 'fecha' => now(), 'total' => 0]);
+        $venta->items()->create(['producto_id' => $this->agregado->id, 'descripcion' => 'Mordedera', 'cantidad' => $cant, 'precio_unit' => 1, 'subtotal' => $cant]);
+    }
+    $this->actingAs($this->aracely);
+
+    $filas = fn ($pagina) => collect($pagina->instance()->getFilasConStock())->keyBy('ref');
+    $pagina = Livewire::test(InventarioEnVivo::class)->assertSee('Pedidas')->assertSee('Libres')->assertSee('Trampolín');
+    $f = $filas($pagina);
+
+    // Un pack cuenta por sus unidades; lo empacado ya salió y la cotización no compromete.
+    expect($f['MOR-AGR'])->toMatchArray(['total' => 5258, 'pedidasDropi' => 6, 'pedidasDirectas' => 5, 'libres' => 5247])
+        // Lo que está en garantías no se puede vender: 4137 − 4138.
+        ->and($f['AND-VAR'])->toMatchArray(['total' => 4140, 'pedidasDropi' => 4138, 'libres' => -1])
+        ->and($f['TRA-001'])->toMatchArray(['total' => 0, 'pedidasDropi' => 4, 'libres' => -4, 'ubicaciones' => []]);
+
+    // Buscar no cambia las cuentas, y lo agotado con pedidos también se encuentra.
+    expect($filas($pagina->set('busqueda', 'GAR'))['AND-VAR']['libres'])->toBe(-1)
+        ->and($filas($pagina->set('busqueda', 'trampol'))->keys()->all())->toBe(['TRA-001']);
+});

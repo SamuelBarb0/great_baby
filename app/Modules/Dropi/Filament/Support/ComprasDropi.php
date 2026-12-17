@@ -8,6 +8,7 @@ use App\Modules\Compras\Models\Importacion;
 use App\Modules\Compras\Models\OrdenCompra;
 use App\Modules\Contabilidad\Enums\LineaNegocio;
 use App\Modules\Dropi\Models\InventarioUbicacion;
+use App\Modules\Dropi\Models\Producto;
 
 /**
  * Reglas compartidas de las pantallas de compras del panel de Dropi.
@@ -60,6 +61,12 @@ final class ComprasDropi
             ->whereKey($id)
             ->where('linea_negocio', LineaNegocio::Dropi->value)
             ->firstOrFail();
+    }
+
+    /** El inventario de este producto va por color: comprarlo sin variante lo deja sin poderse vender. */
+    public static function exigeVariante(mixed $productoId): bool
+    {
+        return $productoId && Producto::query()->whereKey($productoId)->where('desglose_stock', true)->whereHas('variantes')->exists();
     }
 
     /**

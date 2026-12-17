@@ -295,8 +295,12 @@ class NuevaOrdenCompraDropi extends Page implements HasForms
                                 ->modalDescription('Para lo que se vende por bodega y no por Dropi. Nace sin stock: entra al recibir la compra.'))
                             ->createOptionUsing(fn (array $data) => ProductoSoloErpForm::crear($data)->id)
                             ->live()
-                            ->afterStateUpdated(function ($state, Set $set) {
-                                $set('variante_id', null);
+                            ->afterStateUpdated(function ($state, Get $get, Set $set) {
+                                // Volver a escoger el mismo producto no borra su color (14-dic-2026).
+                                $variante = $get('variante_id');
+                                if ($variante && ! ProductoVariante::whereKey($variante)->where('producto_id', $state)->exists()) {
+                                    $set('variante_id', null);
+                                }
                                 // Otro producto: lo que decía el Excel de esta línea ya no aplica.
                                 $set('color_nuevo', null);
                                 $set('aviso', null);
