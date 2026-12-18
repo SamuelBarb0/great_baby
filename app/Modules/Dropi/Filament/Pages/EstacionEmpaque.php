@@ -630,6 +630,52 @@ class EstacionEmpaque extends Page
     }
 
     /**
+     * El pedido que trae el enlace (bodega, 18-dic-2026: «Ir a la Estación de
+     * Empaque» desde una guía de ayer abría la siguiente del corte de hoy). Se
+     * borra de la dirección al usarlo: recargar no lo vuelve a abrir.
+     */
+    #[\Livewire\Attributes\Url(as: 'pedido', history: false)]
+    public string $pedidoEnlace = '';
+
+    /** El pedido que estaba abierto, con productos escaneados, cuando llegó el enlace: la pantalla pregunta. */
+    public ?int $enlaceSobre = null;
+
+    /** La estación, con este pedido abierto al entrar. */
+    public static function urlDelPedido(int $pedidoId): string
+    {
+        return self::getUrl(['pedido' => $pedidoId]);
+    }
+
+    /** wire:init: con la pantalla ya cargada, para que suene y avise como un escaneo. */
+    public function abrirDesdeEnlace(): void
+    {
+        $id = ctype_digit($this->pedidoEnlace) ? (int) $this->pedidoEnlace : 0;
+        $this->pedidoEnlace = '';
+        $pedido = DropiPedido::find($id);
+        if (! $pedido) {
+            return;
+        }
+
+        // Lo que ya se empacó o ya no se empaca sólo se avisa: el pedido abierto no se suelta.
+        if (! in_array($pedido->estado, DropiPedido::estadosDespachables(), true)) {
+            $this->codigo = (string) $pedido->guia;
+            $this->escanear();
+
+            return;
+        }
+
+        $this->abrirPedido($id);
+        $this->enlaceSobre = $this->cambioPendiente === $id ? $this->pedidoActivoId : null;
+    }
+
+    /** «Seguir con este»: se queda con el que tenía abierto. */
+    public function descartarEnlace(): void
+    {
+        $this->enlaceSobre = null;
+        $this->cambioPendiente = null;
+    }
+
+    /**
      * Suelta el pedido abierto como «Cancelar», pero sin pausar el turno ni
      * moverlo de la pila: su empaque queda anulado y lo escaneado vuelve a cero.
      * Todo el pedido, también lo escaneado a medias (sin `pickeado_por`): el

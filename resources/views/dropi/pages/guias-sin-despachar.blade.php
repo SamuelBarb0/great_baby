@@ -4,6 +4,9 @@
         $borde = 'border:1px solid rgba(148,163,184,.3);';
         $causas = \App\Modules\Dropi\Services\GuiasSinDespachar::CAUSAS;
         $max = $this::MAX_EN_PANTALLA;
+        // «Empacar» abre la estación con esa guía (bodega, 18-dic-2026).
+        $empacables = \App\Modules\Dropi\Filament\Pages\EstacionEmpaque::canAccess()
+            ? [\App\Modules\Dropi\Services\GuiasSinDespachar::SIN_EMPACAR, \App\Modules\Dropi\Services\GuiasSinDespachar::SIN_SALDO] : [];
         $nombres = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
     @endphp
 
@@ -77,7 +80,7 @@
                 <table style="width:100%;border-collapse:collapse;font-size:.92rem;">
                     <thead>
                         <tr style="text-align:left;">
-                            @foreach(['Días', 'Guía', 'Productos', 'Qué pasó', 'Le toca a', 'Corte'] as $t)
+                            @foreach(['Días', 'Guía', 'Productos', 'Qué pasó', 'Le toca a', 'Corte', ...($empacables ? [''] : [])] as $t)
                                 <th scope="col" style="padding:.6rem .75rem;white-space:nowrap;font-weight:700;">{{ $t }}</th>
                             @endforeach
                         </tr>
@@ -100,6 +103,13 @@
                                 </td>
                                 <td style="padding:.6rem .75rem;">{{ $causas[$f['causa']][1] }}</td>
                                 <td style="padding:.6rem .75rem;white-space:nowrap;">{{ $f['corte'] ?: '—' }}</td>
+                                @if($empacables)
+                                    <td style="padding:.6rem .75rem;white-space:nowrap;">
+                                        @if(in_array($f['causa'], $empacables, true))
+                                            <x-filament::button tag="a" size="sm" :href="\App\Modules\Dropi\Filament\Pages\EstacionEmpaque::urlDelPedido($f['id'])" :aria-label="'Empacar la guía '.$f['guia']">Empacar</x-filament::button>
+                                        @endif
+                                    </td>
+                                @endif
                             </tr>
                         @endforeach
                     </tbody>

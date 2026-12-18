@@ -22,6 +22,18 @@
             .estacion-camara-texto { display: none; }
         }
     </style>
+    @if ($pedidoEnlace !== '')
+        <div wire:init="abrirDesdeEnlace" role="status" style="margin-bottom:.75rem;font-weight:700;">Abriendo el pedido…</div>
+    @endif
+    @if ($enlaceSobre && $enlaceSobre === $pedidoActivoId && $cambioPendiente)
+        {{-- Llegó por un enlace con otro pedido a medias: se escoge. --}}
+        @php $guiaEnlace = \App\Modules\Dropi\Models\DropiPedido::find($cambioPendiente)?->guia; @endphp
+        <div role="alert" style="margin-bottom:.75rem;padding:.9rem 1rem;border:2px solid #f59e0b;border-radius:.75rem;display:flex;flex-wrap:wrap;gap:.75rem;align-items:center;">
+            <span style="flex:1 1 16rem;">La guía <b>{{ $p?->guia }}</b> tiene productos escaneados. Si abres la <b>{{ $guiaEnlace }}</b>, hay que volver a escanearlos.</span>
+            <x-filament::button wire:click="abrirPedido({{ $cambioPendiente }})">Empacar → {{ $guiaEnlace }}</x-filament::button>
+            <x-filament::button color="gray" wire:click="descartarEnlace">Seguir con esta</x-filament::button>
+        </div>
+    @endif
     {{-- Pestañas de arriba (1-dic-2026, bodega): «Empaque» y «Lo que no salió del
          corte», aparte, para que el informe no se meta en lo que se está empacando.
          El empaque sólo se oculta: el escáner y el pedido abierto siguen ahí. --}}

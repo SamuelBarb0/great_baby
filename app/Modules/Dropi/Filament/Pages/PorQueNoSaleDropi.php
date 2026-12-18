@@ -94,7 +94,7 @@ class PorQueNoSaleDropi extends Page
             'leer_dropi' => ['texto' => 'Leer lo más nuevo de Dropi', 'accion' => 'leerDropi', 'datos' => [], 'puede' => true],
             'pedidos' => $enlace('Ir a Pedidos Dropi', DropiPedidoResource::canViewAny(), fn () => DropiPedidoResource::getUrl()),
             'pedido' => $enlace('Abrir el pedido', DropiPedidoResource::canViewAny(), fn () => DropiPedidoResource::getUrl('view', ['record' => $datos['id']])),
-            'empaque' => $enlace('Ir a la Estación de Empaque', EstacionEmpaque::canAccess(), fn () => EstacionEmpaque::getUrl()),
+            'empaque' => $enlace('Ir a la Estación de Empaque', EstacionEmpaque::canAccess(), fn () => EstacionEmpaque::urlDelPedido($datos['id'])),
             'devolucion' => $enlace('Registrar la devolución', DropiDevolucionResource::canCreate(), fn () => DropiDevolucionResource::getUrl('registrar', ['guia' => $datos['guia']])),
             'vincular' => $enlace('Vincular con el ERP', ProductosDeDropi::canAccess(), fn () => ProductosDeDropi::getUrl(['filtro' => 'todos', 'buscar' => $datos['buscar']])),
             'mis_productos' => $enlace($datos['texto'] ?? 'Ir a Mis productos en Dropi', MisProductosDropi::canAccess(), fn () => MisProductosDropi::getUrl(['buscar' => $datos['buscar']])),

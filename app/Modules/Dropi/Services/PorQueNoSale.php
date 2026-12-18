@@ -130,7 +130,7 @@ class PorQueNoSale
             $r['accion'] === 'vincular' => $this->h('rojo', 'Trae un producto que el ERP no reconoce, y por eso no se puede empacar.', 'Vincúlalo una vez y todos los pedidos que lo traen quedan libres.', 'vincular',
                 ['buscar' => (string) ($p->items->first(fn ($i) => ! $i->variante_id && ! $i->producto_id)?->producto_nombre ?? '')]),
             $sinStock => $this->h('ambar', 'Está marcado «Pendiente por inventario»: cuando llegó, el ERP no tenía unidades para todo lo que pide.'),
-            $r['motivo'] === 'Impreso, sin empacar' => $this->h('verde', 'La guía ya se imprimió: sólo falta empacarlo.', 'Escanea la guía en la Estación de Empaque.', 'empaque'),
+            $r['motivo'] === 'Impreso, sin empacar' => $this->h('verde', 'La guía ya se imprimió: sólo falta empacarlo.', 'Ábrelo en la Estación de Empaque.', 'empaque', ['id' => $p->id]),
             $r['motivo'] === 'Sin imprimir' => $this->h('ambar', 'Tiene guía, pero todavía no está impresa.', 'Bájala en Pedidos Dropi con «Bajar guías por número».', 'pedidos'),
             $r['motivo'] === 'Sin guía de la transportadora' && ! $p->corte_id => $this->h('ambar', 'Todavía no tiene guía.', 'La guía se pide sola al generar el corte.'),
             default => $this->h($r['tono'] === 'azul' ? 'gris' : $r['tono'], rtrim($r['motivo'], '.').'.'.$dropi, null, $r['tono'] === 'azul' ? null : 'pedido', ['id' => $p->id]),
@@ -141,7 +141,7 @@ class PorQueNoSale
             $faltantes = $this->faltantes($p);
             $h = [...$h, ...$faltantes];
             if ($faltantes === [] && $p->items->every(fn ($i) => $i->variante_id || $i->producto_id)) {
-                $h[] = $this->h('verde', 'Ahora sí hay unidades para todo lo que pide.', $sinStock ? 'Se puede empacar: escanea la guía en la Estación de Empaque.' : null, $sinStock ? 'empaque' : null);
+                $h[] = $this->h('verde', 'Ahora sí hay unidades para todo lo que pide.', $sinStock ? 'Se puede empacar: ábrelo en la Estación de Empaque.' : null, $sinStock ? 'empaque' : null, ['id' => $p->id]);
             }
         }
 
@@ -176,7 +176,7 @@ class PorQueNoSale
                 : $this->h('rojo', 'No está en ningún corte, y en Dropi ya no está pendiente'.($estatus ? ' ('.EstadoEnDropi::etiqueta($estatus).')' : '').': «Generar corte» no lo toma.', 'Confirma en Dropi si ya salió antes de empacarlo.', 'pedido', ['id' => $p->id])];
         }
         if (! $this->recoleccion->cortesEnTrabajo()->contains('id', $p->corte_id)) {
-            return [$this->h('ambar', "Su corte ({$p->corte?->etiqueta()}) no es de los dos que se están trabajando: no sale en el alistador ni en la pila.", 'Escanea la guía en la Estación de Empaque, o búscalo allí en «Lo que no salió del corte».', 'empaque')];
+            return [$this->h('ambar', "Su corte ({$p->corte?->etiqueta()}) no es de los dos que se están trabajando: no sale en el alistador ni en la pila.", 'Ábrelo en la Estación de Empaque, o búscalo allí en «Lo que no salió del corte».', 'empaque', ['id' => $p->id])];
         }
 
         return [];
