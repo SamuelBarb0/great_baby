@@ -76,7 +76,8 @@ class FacturarPedidoDropi
             $sinCatalogo = [];
             foreach ($p->items as $it) {
                 $cant = (int) ($it->cantidad ?? 0);
-                if ($cant <= 0) continue;
+                // Un detalle no se cobra: descontó inventario, pero no va en la factura.
+                if ($cant <= 0 || $it->es_detalle) continue;
                 if (! $it->variante_id && ! $it->producto_id) {
                     $sinCatalogo[] = $it->sku_dropi ?? "ítem #{$it->id}";
                     continue;

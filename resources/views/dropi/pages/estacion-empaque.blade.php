@@ -216,6 +216,13 @@
                         </div>
                         <span style="font-size:.85rem;">Si te equivocaste, escanea el producto que sí pide.</span>
                     @endif
+                    {{-- No lo pide el pedido, pero va de regalo (18-dic-2026): sale en $0 y descuenta. --}}
+                    @if($p && \App\Modules\Dropi\Filament\Pages\EstacionEmpaque::puedeSerDetalle($ultimoResultado))
+                        <button type="button" onmousedown="event.preventDefault()" wire:click="enviarComoDetalle" wire:loading.attr="disabled"
+                                style="min-height:44px;padding:.45rem 1rem;background:#7c3aed;color:#fff;border:0;border-radius:.5rem;font-weight:800;font-size:.95rem;cursor:pointer;">
+                            🎁 Va como detalle, sin cobrar
+                        </button>
+                    @endif
                 </div>
             @endif
         </div>
@@ -261,6 +268,13 @@
                             style="padding:.6rem 1rem;background:transparent;color:#fbbf24;border:1px solid rgba(251,191,36,.45);border-radius:.5rem;cursor:pointer;">
                         ⏭ Dejar para después
                     </button>
+                    {{-- Lo próximo que se escanee va de regalo (18-dic-2026). Antes de lo último del
+                         pedido: con todo escaneado, el empaque se cierra solo. --}}
+                    <button type="button" tabindex="-1" onmousedown="event.preventDefault()" wire:click="alternarDetalle" wire:loading.attr="disabled" wire:target="alternarDetalle"
+                            title="Un regalo que va en la caja: no se cobra y sale del inventario. Ponlo antes de escanear lo último del pedido."
+                            style="padding:.6rem 1rem;background:{{ $this->esperandoDetalle() ? '#7c3aed' : 'transparent' }};color:{{ $this->esperandoDetalle() ? '#fff' : '#c4b5fd' }};border:1px solid #7c3aed;border-radius:.5rem;font-weight:700;cursor:pointer;">
+                        {{ $this->esperandoDetalle() ? '✕ Cancelar detalle' : '🎁 Agregar detalle' }}
+                    </button>
                     @php $registroActivo = $this->registroActivo(); @endphp
                     @if($registroActivo?->foto_path)
                         <span style="padding:.6rem 1rem;background:rgba(16,185,129,.15);color:#10b981;border:1px solid #10b981;border-radius:.5rem;font-weight:600;font-size:.85rem;display:inline-flex;align-items:center;gap:.35rem;">
@@ -286,6 +300,11 @@
                 </div>
             </div>
 
+            @if($this->esperandoDetalle())
+                <div style="margin-top:1rem;padding:.8rem 1rem;background:#7c3aed;color:#fff;border-radius:.6rem;font-size:1.1rem;font-weight:800;">
+                    🎁 Escanea el producto que va como detalle. No se cobra y sale del inventario.
+                </div>
+            @endif
             {{-- La guía a la vista desde que se abre el pedido, y se imprime sola al cerrar
                  el empaque (señora Lahida, 25-nov-2026: «aparezca la guía y ya»).
                  Viene del ERP (StickerPedidoController) para poder mandarla a imprimir. --}}
@@ -335,6 +354,9 @@
                                 {{-- Un ítem es de una variante o de un producto agregado (sin variantes):
                                      el agregado se escanea por su referencia (ProcesarEscaneoEmpaque). --}}
                                 <div style="font-weight:600;color:#e5e7eb;">{{ ($it->variante?->producto ?? $it->producto)?->nombre ?? $it->sku_dropi }}</div>
+                                @if($it->es_detalle)
+                                    <span style="display:inline-block;margin:.15rem 0;padding:.1rem .5rem;background:#7c3aed;color:#fff;border-radius:.35rem;font-size:.78rem;font-weight:800;">🎁 Detalle, sin cobrar</span>
+                                @endif
                                 @if(($varItem = $it->variacionConUnidades()) !== '')
                                     <div style="font-size:1rem;font-weight:700;color:#fbbf24;">{{ $varItem }}</div>
                                 @endif
@@ -353,6 +375,15 @@
                                 <div style="font-size:1.5rem;">{{ $isPicked ? '✅' : '⏳' }}</div>
                             </div>
                         </div>
+                        @if($it->es_detalle && $puedeDeshacer)
+                            <div style="margin-top:.6rem;text-align:right;">
+                                <button type="button" tabindex="-1" onmousedown="event.preventDefault()" wire:key="quitar-detalle-{{ $it->id }}"
+                                        wire:click="quitarDetalle({{ $it->id }})" wire:loading.attr="disabled"
+                                        style="min-height:44px;padding:.45rem .9rem;background:transparent;color:#c4b5fd;border:1px solid #7c3aed;border-radius:.5rem;font-weight:700;font-size:.9rem;cursor:pointer;">
+                                    ✕ Quitar detalle
+                                </button>
+                            </div>
+                        @endif
                         {{-- Se cambió al empacar: qué pedía y cómo volver si fue por error (18-dic-2026). --}}
                         @if($pedia = $it->loQuePedia())
                             <div style="margin-top:.6rem;padding-top:.6rem;border-top:1px dashed rgba(251,191,36,.5);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem;">

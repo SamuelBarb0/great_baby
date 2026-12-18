@@ -329,10 +329,90 @@ class EstacionEmpaque extends Page
         return ['en_cola' => $cola->contar((int) auth()->id()), 'sin_imprimir' => $cola->sinImprimir()];
     }
 
+    /**
+     * El pedido para el que se oprimió «🎁 Agregar detalle»: lo próximo que se
+     * escanee va como detalle. Con otro pedido abierto ya no aplica.
+     */
+    public ?int $detallePara = null;
+
+    public function esperandoDetalle(): bool
+    {
+        return $this->pedidoActivoId !== null && $this->detallePara === $this->pedidoActivoId;
+    }
+
+    /** «🎁 Agregar detalle» / «Cancelar detalle» (bodega, 18-dic-2026). */
+    public function alternarDetalle(): void
+    {
+        $this->detallePara = $this->esperandoDetalle() ? null : $this->pedidoActivoId;
+        $this->ultimoResultado = null;
+    }
+
+    /** «🎁 Va como detalle»: lo que se acaba de escanear y no pide el pedido. */
+    public function enviarComoDetalle(): void
+    {
+        $r = $this->ultimoResultado;
+        if (! self::puedeSerDetalle($r)) {
+            return;
+        }
+        $this->agregarDetalle(! empty($r['variante_id']) ? (int) $r['variante_id'] : null, ! empty($r['producto_id']) ? (int) $r['producto_id'] : null);
+    }
+
+    /** ¿Lo último escaneado es un producto que no quedó marcado en el pedido? */
+    public static function puedeSerDetalle(?array $r): bool
+    {
+        return in_array($r['tipo'] ?? null, ['error', 'otra_variante', 'escoger_reemplazo', 'variante_ya_marcada'], true)
+            && (! empty($r['variante_id']) || ! empty($r['producto_id']));
+    }
+
+    private function agregarDetalle(?int $varianteId, ?int $productoId): void
+    {
+        if (! $this->pedidoActivoId) {
+            return;
+        }
+        $r = \App\Modules\Dropi\Actions\AgregarDetalleAlEmpacar::run($this->pedidoActivoId, $varianteId, $productoId, (int) auth()->id());
+        $this->detallePara = null;
+        $this->avisar($r, 'detalle_agregado', ['variante_id' => $varianteId, 'producto_id' => $productoId]);
+    }
+
+    /** «✕ Quitar detalle»: la línea sale del pedido y no se descuenta. */
+    public function quitarDetalle(int $itemId): void
+    {
+        if (! $this->pedidoActivoId) {
+            return;
+        }
+        $r = $this->puedeDeshacerCambio(DropiPedido::with('items')->find($this->pedidoActivoId))
+            ? \App\Modules\Dropi\Actions\AgregarDetalleAlEmpacar::make()->quitar($this->pedidoActivoId, $itemId, (int) auth()->id())
+            : ['ok' => false, 'mensaje' => 'Ya está todo escaneado y el empaque se está cerrando: no se puede quitar aquí.'];
+        $this->avisar($r, 'detalle_quitado');
+        // Era lo único sin escanear: el pedido quedó completo.
+        if ($r['ok']) {
+            $this->alCompletar();
+        }
+    }
+
+    /** @param  array{ok: bool, mensaje: string}  $r */
+    private function avisar(array $r, string $tipo, array $mas = []): void
+    {
+        $sonido = $r['ok'] ? 'ok' : 'error';
+        $this->ultimoResultado = ['tipo' => $r['ok'] ? $tipo : 'error', 'mensaje' => $r['mensaje'], 'sonido' => $sonido] + ($r['ok'] ? $mas : []);
+        $this->registroCache = null;
+        $this->dispatch('empaque-scan', sonido: $sonido, mensaje: $r['mensaje']);
+    }
+
     public function escanear(): void
     {
         if (trim($this->codigo) === '') {
             return;
+        }
+
+        if ($this->esperandoDetalle()) {
+            [$variante, $producto] = ProcesarEscaneoEmpaque::productoDelCodigo(strtoupper(trim($this->codigo)));
+            if ($variante || $producto) {
+                $this->codigo = '';
+                $this->agregarDetalle($variante?->id, $variante ? null : $producto->id);
+
+                return;
+            }
         }
 
         $resultado = ProcesarEscaneoEmpaque::run(

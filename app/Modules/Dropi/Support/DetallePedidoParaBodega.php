@@ -30,8 +30,9 @@ class DetallePedidoParaBodega
         $pedido->loadMissing(['items.variante.producto', 'items.producto']);
         $erp = $pedido->items->map(fn (DropiPedidoItem $i) => [
             'nombre' => (string) ($i->variante?->producto?->nombre ?? $i->producto?->nombre ?? $i->producto_nombre ?? $i->sku_dropi),
-            'variacion' => $i->nombreVariante(),
+            'variacion' => implode(' · ', array_filter([$i->nombreVariante(), $i->es_detalle ? '🎁 detalle' : ''])),
             'cantidad' => (int) $i->cantidad,
+            'detalle' => (bool) $i->es_detalle,
             // Lo que mandó Dropi, para comparar con lo que dice hoy.
             'crudo' => $i->sku_dropi . '|' . $i->variacion,
         ])->values()->all();
@@ -57,7 +58,7 @@ class DetallePedidoParaBodega
             'notas' => $notas !== '' ? $notas : null,
             'estatus' => $r['estatus'],
             'error' => null,
-            'coincide' => self::firma($erp) === self::firma($dropi),
+            'coincide' => self::firma(array_filter($erp, fn ($l) => ! $l['detalle'])) === self::firma($dropi),
         ];
     }
 

@@ -274,6 +274,9 @@ class ProcesarEscaneoEmpaque
                 return [
                     'tipo' => 'error',
                     'mensaje' => "{$etiquetaSujeto} no está en el pedido actual.",
+                    // Para «🎁 Agregar como detalle».
+                    'variante_id' => $variante?->id,
+                    'producto_id' => $productoAgregado?->id,
                     'sonido' => 'error',
                 ];
             }
@@ -373,7 +376,7 @@ class ProcesarEscaneoEmpaque
         $pideDe = fn (DropiPedidoItem $i) => trim(($productoDe($i)?->nombre ?? $i->producto_nombre ?? 'el producto')
             . ' ' . ($i->variante?->color_nombre ?: trim((string) $i->variacion)));
 
-        $sinEscanear = $pedido->items->filter(fn (DropiPedidoItem $i) => $productoDe($i) !== null
+        $sinEscanear = $pedido->items->filter(fn (DropiPedidoItem $i) => $productoDe($i) !== null && ! $i->es_detalle
             && (int) ($i->cantidad_pickeada ?? 0) === 0);
         // Si el pedido lleva ese producto en otro color, es ése el que se cambia.
         $candidatas = $sinEscanear->filter($esElMismo)->values();

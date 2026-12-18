@@ -88,11 +88,11 @@ class DropiRenglonesRepetidosCommand extends Command
         return $fallos ? self::FAILURE : self::SUCCESS;
     }
 
-    /** Unidades como las cuenta Dropi: sin las piezas en que se parte un combo. */
+    /** Unidades como las cuenta Dropi: sin las piezas en que se parte un combo ni los detalles de bodega. */
     private function unidadesDeDropi(DropiPedido $pedido): int
     {
         return (int) DropiPedidoItem::withoutGlobalScope(DropiPedidoItem::SCOPE_SIN_LINEA_COMBO)
-            ->where('pedido_id', $pedido->id)->whereNull('combo_de_id')->sum('cantidad');
+            ->where('pedido_id', $pedido->id)->whereNull('combo_de_id')->where('es_detalle', false)->sum('cantidad');
     }
 
     private function listarSospechosos(): int

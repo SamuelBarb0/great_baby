@@ -90,6 +90,10 @@ class RecoleccionDelCorte
         $enPedidos = [];
         $coloresCombo = [];
         foreach ($items as $it) {
+            // Un detalle lo pone quien empaca (18-dic-2026): no hay que recogerlo.
+            if ($it->es_detalle) {
+                continue;
+            }
             $key = $it->sku_dropi ?: 'sin-sku';
             // Un ítem es de una variante o de un producto agregado (sin
             // variantes): los agregados son la mayoría de los de Dropi.
@@ -254,7 +258,7 @@ class RecoleccionDelCorte
     public static function resumenProductos(DropiPedido $p): string
     {
         return $p->items->map(fn ($it) => $it->unidadesErp() . '× ' . (($it->variante?->producto ?? $it->producto)?->nombre ?? $it->sku_dropi)
-            . (($v = $it->nombreVariante()) !== '' ? " ({$v})" : ''))->implode(', ');
+            . (($v = $it->nombreVariante()) !== '' ? " ({$v})" : '') . ($it->es_detalle ? ' · detalle' : ''))->implode(', ');
     }
 
     /** @return array<int, string> pedido => quién lo tiene abierto en la estación ahora */

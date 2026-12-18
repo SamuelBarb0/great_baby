@@ -110,6 +110,18 @@ it('al despachar: remisión 1:1 y factura a consumidor final por el valor de pro
             ->where('cuenta_puc', (string) setting('contable.cta_cxc_default'))->sum('debe'))->toBe(119000.0);
 });
 
+it('un detalle agregado al empacar no va en la factura ni cambia el total (18-dic-2026)', function () {
+    $p = facPedido('F-DET');
+    $antes = (float) $p->monto_esperado_proveedor;
+    $linea = $p->items()->first();
+    $p->items()->create(['sku_dropi' => App\Modules\Dropi\Models\DropiPedidoItem::llaveDetalle($linea->variante_id, $linea->producto_id),
+        'es_detalle' => true, 'producto_nombre' => 'Regalo', 'cantidad' => 1, 'precio_proveedor_unit' => 0,
+        'variante_id' => $linea->variante_id, 'producto_id' => $linea->producto_id]);
+    $f = FacturaVenta::find(facDespachar($p->fresh(), $this->user->id)->factura_venta_id);
+
+    expect((float) $f->total)->toBe($antes)->and($f->items()->count())->toBe(1);
+});
+
 it('con SIIGO activo y la resolución de Dropi puesta, factura Great Baby, nace electrónica y se encola', function () {
     App\Modules\Siigo\Models\SiigoConfig::current()->forceFill(['activo' => true, 'tipo_documento_id' => 100, 'tipo_documento_dropi_id' => 200])->save();
 

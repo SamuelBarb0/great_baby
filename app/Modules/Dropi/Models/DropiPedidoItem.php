@@ -34,6 +34,7 @@ class DropiPedidoItem extends Model implements AuditableContract
         'despachado' => 'boolean',
         'pickeado_at' => 'datetime',
         'es_combo' => 'boolean',
+        'es_detalle' => 'boolean',
     ];
 
     /** Scope global que oculta la línea de un combo: se recogen, escanean y descuentan sus piezas. */
@@ -104,6 +105,15 @@ class DropiPedidoItem extends Model implements AuditableContract
     public function variacionDelCombo(): string
     {
         return $this->esPiezaDeCombo() ? trim((string) $this->combo?->variacion) : '';
+    }
+
+    /**
+     * La llave de un detalle (AgregarDetalleAlEmpacar): propia, para que el sync no
+     * la confunda con una línea de Dropi ni un combo con una de sus piezas.
+     */
+    public static function llaveDetalle(?int $varianteId, ?int $productoId): string
+    {
+        return 'DET-' . ($varianteId ? "v{$varianteId}" : "p{$productoId}");
     }
 
     public function esAgregado(): bool

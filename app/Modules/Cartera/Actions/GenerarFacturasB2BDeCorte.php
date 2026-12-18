@@ -101,6 +101,7 @@ class GenerarFacturasB2BDeCorte
                 $sinCatalogo = [];
                 foreach ($pedidosVendedor as $p) {
                     foreach ($p->items as $it) {
+                        if ($it->es_detalle) continue; // no se cobra
                         if (! $it->variante_id && ! $it->producto_id) {
                             $sinCatalogo[] = "{$p->guia} ({$it->sku_dropi})";
                             continue;
