@@ -1040,7 +1040,7 @@ class EstacionEmpaque extends Page
             return null;
         }
 
-        return DropiPedido::with(['items.variante.producto.imagenes', 'items.producto.imagenes', 'corte'])->find($this->pedidoActivoId);
+        return DropiPedido::with(['items.variante.producto.imagenes', 'items.producto.imagenes', 'items.combo', 'corte'])->find($this->pedidoActivoId);
     }
 
     /**

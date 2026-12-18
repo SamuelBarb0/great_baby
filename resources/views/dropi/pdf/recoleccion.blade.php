@@ -62,7 +62,12 @@
                             <strong>{{ $f['producto'] }}</strong>
                             @if(! ($f['vinculado'] ?? true))<br><span class="sku">sin vincular al ERP</span>@endif
                         </td>
+                        {{-- Con el color que pidieron en el combo, si la pieza viene de uno (18-dic-2026). --}}
+                        @if(empty($f['del_combo']))
                         <td>{{ $f['variante'] ?: '—' }}</td>
+                        @else
+                        <td>@if($f['variante']){{ $f['variante'] }}<br>@endif<span style="font-size: 8px;">Del combo:</span> <strong>{{ $f['del_combo'] }}</strong></td>
+                        @endif
                         <td class="sku">{{ $f['ref_erp'] ?? $f['sku'] }}</td>
                         <td class="und">
                             {{ $f['total_unidades'] }}

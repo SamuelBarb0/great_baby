@@ -60,14 +60,14 @@ beforeEach(function () {
     ], $this->operario->id);
 });
 
-function comboPedido(string $orden, int $cantidad = 1, float $precio = 50000): DropiPedido
+function comboPedido(string $orden, int $cantidad = 1, float $precio = 50000, ?string $color = 'NIÑO'): DropiPedido
 {
     app(SincronizarPedidosDropi::class)->importarPedidos([new PedidoDropiDTO(
         guia: "G-{$orden}", dropiOrdenId: $orden, transportadora: 'ENVIA', tienda: 'T', vendedorNombre: 'V',
         vendedorIdentificacion: null, clienteNombre: 'Ana', clienteDoc: null, clienteTelefono: null,
         clienteDireccion: null, clienteCiudad: 'BOGOTA', clienteDepto: null, estadoDropi: 'sin_estado',
         montoEsperadoProveedor: $precio * $cantidad, montoClienteFinal: null, gananciaVendedor: null, fleteTransportadora: null,
-        items: [new ItemDropiDTO('DV-9001', $cantidad, $precio, 'COMBO CASCO + RODILLERA', 'NIÑO')],
+        items: [new ItemDropiDTO('DV-9001', $cantidad, $precio, 'COMBO CASCO + RODILLERA', $color)],
         creadoAt: CarbonImmutable::parse('2026-12-05 09:00'),
     )]);
 
@@ -247,6 +247,37 @@ it('la lista de recolección pide las piezas, no el combo', function () {
         'Rodillera de gateo' => 6,
         'Casco protector' => 3,
     ]);
+});
+
+it('la recolección dice el color que pidieron en el combo, sin partir los totales (18-dic, gimnasios)', function () {
+    ($this->stock)(20, 20);
+    ($this->receta)();
+    $pedidos = collect([
+        comboPedido('9121', 1, color: 'ROSADO'), comboPedido('9122', 2, color: 'Rosado'),
+        comboPedido('9123', 1, color: 'VERDE LIMON'), comboPedido('9124', 1, color: null),
+    ]);
+    $suelto = DropiPedido::find($pedidos[0]->id);
+    $suelto->items()->create(['sku_dropi' => 'DV-CASCO', 'producto_nombre' => 'Casco', 'variacion' => 'ROJO', 'cantidad' => 1, 'precio_proveedor_unit' => 1, 'producto_id' => $this->casco->id]);
+    $pedidos[0] = $suelto->fresh('items');
+
+    $grupos = app(RecoleccionDelCorte::class)->totalesDe($pedidos);
+    $casco = $grupos['PZ-p' . $this->casco->id];
+    expect($casco['total_unidades'])->toBe(5)
+        ->and($casco['pedidos'])->toBe(4)
+        ->and($casco['del_combo'])->toBe('3 ROSADO · 1 VERDE LIMON · 1 sin color')
+        // La pieza con su propio color lo conserva, y se cuentan sus unidades.
+        ->and($grupos['PZ-v' . $this->rodillera->id]['variante'])->toBe('Azul')
+        ->and($grupos['PZ-v' . $this->rodillera->id]['del_combo'])->toBe('6 ROSADO · 2 VERDE LIMON · 2 sin color')
+        // Lo que no es de un combo sigue igual.
+        ->and($grupos['DV-CASCO']['del_combo'])->toBe('')
+        ->and($grupos['DV-CASCO']['variante'])->toBe('ROJO');
+
+    $sinColor = app(RecoleccionDelCorte::class)->totalesDe(collect([$pedidos[3]]));
+    expect($sinColor['PZ-p' . $this->casco->id]['del_combo'])->toBe('');
+
+    $filas = array_map(fn ($f) => $f + ['marcada' => false, 'faltan' => 0], array_values($grupos));
+    $hoja = view('dropi.pdf.recoleccion', ['corte' => null, 'titulo' => 'Prueba', 'filas' => $filas, 'unidades' => 1, 'generado' => now()])->render();
+    expect($hoja)->toContain('Del combo:')->toContain('3 ROSADO · 1 VERDE LIMON · 1 sin color');
 });
 
 it('armar el combo parte los pedidos que no se han alistado y deja quietos los que ya se alistan', function () {

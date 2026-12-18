@@ -395,3 +395,17 @@ it('repetir un producto completo pregunta en lugar de cuál con varias pendiente
     $escanear('OC-OJI');
     expect($escanear('OC-OJI')['tipo'])->toBe('variante_ya_marcada');
 });
+
+it('la pieza de un combo muestra en la estación y en el alistador el color que pidieron en el combo (18-dic, gimnasios)', function () {
+    $p = ocPedido('990030');
+    $gim = Producto::create(['referencia' => 'OC-GIM', 'nombre' => 'Gimnasio', 'desglose_stock' => false, 'activo' => true]);
+    $combo = $p->items()->create(['sku_dropi' => 'DV-COMBO', 'producto_nombre' => 'COMBO GIMNASIO + TAPETE', 'variacion' => 'VERDE LIMON', 'cantidad' => 1, 'precio_proveedor_unit' => 1000, 'es_combo' => true]);
+    $p->items()->create(['sku_dropi' => 'PZ-p' . $gim->id, 'producto_nombre' => 'Gimnasio', 'cantidad' => 1, 'precio_proveedor_unit' => 1000, 'producto_id' => $gim->id, 'combo_de_id' => $combo->id]);
+
+    Livewire::test(\App\Modules\Dropi\Filament\Pages\VistaAlistador::class)
+        ->set('corteId', $this->corte->id)->call('cambiarModo', 'empaque')
+        ->assertSee('Combo: VERDE LIMON');
+    $html = Livewire::test(EstacionEmpaque::class)->set('codigo', $p->guia)->call('escanear')->assertSee('VERDE LIMON')->html();
+    // Sólo en la pieza: el carrito suelto no es de ningún combo.
+    expect(substr_count($html, 'Combo:</span> VERDE LIMON'))->toBe(1);
+});

@@ -338,6 +338,10 @@
                                 @if(($varItem = $it->variacionConUnidades()) !== '')
                                     <div style="font-size:1rem;font-weight:700;color:#fbbf24;">{{ $varItem }}</div>
                                 @endif
+                                {{-- El color que pidieron en el combo: la pieza nace sin él (18-dic-2026). --}}
+                                @if(($colorCombo = $it->variacionDelCombo()) !== '')
+                                    <div style="font-size:1rem;font-weight:700;color:#fbbf24;"><span style="font-size:.75rem;font-weight:600;">Combo:</span> {{ $colorCombo }}</div>
+                                @endif
                                 <div style="font-family:monospace;font-size:.72rem;color:#cbd5e1;margin-top:.25rem;">{{ $it->variante?->codigo_barras ?? $it->producto?->referencia ?? '—' }}</div>
                             </div>
                             <div style="text-align:right;">

@@ -206,7 +206,7 @@ class VistaAlistador extends Page
                 ->sortBy(fn (DropiPedido $p) => [$p->orden_empaque ?? PHP_INT_MAX, $p->id]);
         }
 
-        return new Collection($cola->values()->all());
+        return (new Collection($cola->values()->all()))->loadMissing('items.combo');
     }
 
     /**

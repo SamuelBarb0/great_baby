@@ -169,7 +169,7 @@
                                     <td class="alistador-chulito" style="padding:.75rem;text-align:center;">@include('dropi.pages.partials.chulito-recoleccion', ['g' => $g])</td>
                                     <td style="padding:.75rem;font-family:ui-monospace,monospace;font-size:.8rem;">@include('dropi.pages.partials.referencia-erp', ['g' => $g])</td>
                                     <td style="padding:.75rem;font-weight:600;">{{ $g['producto'] }}</td>
-                                    <td style="padding:.75rem;font-size:1rem;opacity:.85;">{{ $g['variante'] ?: '—' }}</td>
+                                    <td style="padding:.75rem;font-size:1rem;opacity:.85;">@if($g['variante'] || empty($g['del_combo'])){{ $g['variante'] ?: '—' }}@endif @if(! empty($g['del_combo']))<div><span style="font-size:.75rem;">Del combo:</span> <strong>{{ $g['del_combo'] }}</strong></div>@endif</td>
                                     <td style="padding:.75rem;">
                                         <span style="font-family:ui-monospace,monospace;font-size:1.1rem;font-weight:700;padding:.3rem .6rem;background:rgba(156,163,175,.18);border-radius:.35rem;white-space:nowrap;">📍 {{ $g['ubicacion_sugerida'] }}</span>
                                     </td>
@@ -192,7 +192,7 @@
                                 <div class="alistador-chulito" style="flex-shrink:0;">@include('dropi.pages.partials.chulito-recoleccion', ['g' => $g, 'compacto' => true])</div>
                                 <div style="flex:1;min-width:0;">
                                     <div style="font-weight:700;font-size:1rem;">{{ $g['producto'] }}</div>
-                                    <div style="font-size:.95rem;opacity:.85;margin-top:.25rem;">{{ $g['variante'] ?: '—' }}</div>
+                                    <div style="font-size:.95rem;opacity:.85;margin-top:.25rem;">@if($g['variante'] || empty($g['del_combo'])){{ $g['variante'] ?: '—' }}@endif @if(! empty($g['del_combo']))<div><span style="font-size:.75rem;">Del combo:</span> <strong>{{ $g['del_combo'] }}</strong></div>@endif</div>
                                     <div style="font-family:ui-monospace,monospace;font-size:.7rem;color:#6b7280;margin-top:.25rem;word-break:break-all;">@include('dropi.pages.partials.referencia-erp', ['g' => $g])</div>
                                     @if($g['marcada'])
                                         <div style="font-size:.75rem;color:#16a34a;font-weight:600;margin-top:.35rem;">✓ {{ $g['marcada_por'] ?? '—' }} · {{ $g['marcada_at'] }}</div>
@@ -266,7 +266,7 @@
                                                 $varItem = $it->variacionConUnidades();
                                             @endphp
                                             <span title="{{ $it->sku_dropi }}" style="display:inline-block;font-size:.75rem;padding:.25rem .5rem;background:rgba(156,163,175,.15);border-radius:.25rem;margin-right:.25rem;margin-bottom:.25rem;">
-                                                <strong>{{ $it->unidadesErp() }}×</strong> {{ $prodItem?->nombre ?? $it->sku_dropi }}@if($varItem !== '') <span style="color:#9ca3af;">· {{ $varItem }}</span>@endif@if($refItem = $it->referenciaErp()) <span style="color:#9ca3af;font-family:ui-monospace,monospace;">· {{ $refItem }}</span>@endif
+                                                <strong>{{ $it->unidadesErp() }}×</strong> {{ $prodItem?->nombre ?? $it->sku_dropi }}@if($varItem !== '') <span style="color:#9ca3af;">· {{ $varItem }}</span>@endif@if(($colorCombo = $it->variacionDelCombo()) !== '') <span style="color:#d97706;font-weight:700;">· Combo: {{ $colorCombo }}</span>@endif@if($refItem = $it->referenciaErp()) <span style="color:#9ca3af;font-family:ui-monospace,monospace;">· {{ $refItem }}</span>@endif
                                                 @if($ubic = $ubicacionesEmpaque[$it->id] ?? null)<span style="color:#9ca3af;white-space:nowrap;"> · 📍 <span style="font-family:ui-monospace,monospace;">{{ $ubic }}</span></span>@endif
                                             </span>
                                         @endforeach

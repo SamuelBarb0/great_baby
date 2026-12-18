@@ -83,9 +83,12 @@ class RecoleccionDelCorte
     {
         $items = $pedidos->flatMap->items;
         $ubicaciones = $this->ubicacionesDe($items);
+        // El color de las piezas de un combo está en la línea del combo.
+        (new \Illuminate\Database\Eloquent\Collection($items->filter(fn ($it) => $it->esPiezaDeCombo())->all()))->loadMissing('combo');
 
         $grupos = [];
         $enPedidos = [];
+        $coloresCombo = [];
         foreach ($items as $it) {
             $key = $it->sku_dropi ?: 'sin-sku';
             // Un ítem es de una variante o de un producto agregado (sin
@@ -103,6 +106,8 @@ class RecoleccionDelCorte
                 // Lo que se lee en pantalla y en la hoja: la nuestra; sin vínculo, la de Dropi.
                 'ref_erp' => $it->referenciaErp(),
                 'variante' => $it->variacionConUnidades(),
+                // «1 AZUL · 2 ROSADO» de los combos que lo llevan (18-dic-2026).
+                'del_combo' => '',
                 // El estilo: los colores de un mismo producto del ERP van seguidos.
                 'estilo' => $producto ? 'p' . $producto->id : 's' . $key,
                 'total_unidades' => 0,
@@ -116,6 +121,13 @@ class RecoleccionDelCorte
             $grupos[$key]['total_unidades'] += $it->unidadesErp(); // packs: «X 2 CAJAS» son 2
             $enPedidos[$key][$it->pedido_id] = true;
             $grupos[$key]['pedidos'] = count($enPedidos[$key]);
+            if ($it->esPiezaDeCombo()) {
+                $color = mb_strtoupper($it->variacionDelCombo());
+                $coloresCombo[$key][$color] = ($coloresCombo[$key][$color] ?? 0) + $it->unidadesErp();
+            }
+        }
+        foreach ($coloresCombo as $key => $colores) {
+            $grupos[$key]['del_combo'] = self::desgloseDelCombo($colores);
         }
 
         if ($orden === self::POR_RUTA) {
@@ -133,6 +145,21 @@ class RecoleccionDelCorte
             <=> [-$porEstilo[$b['estilo']], $b['producto'], $b['estilo'], -$b['total_unidades'], $b['variante'], $b['sku']]);
 
         return $grupos;
+    }
+
+    /**
+     * «2 ROSADO · 1 AZUL», de más a menos. Vacío si ningún combo trae color.
+     *
+     * @param  array<string, int>  $colores  unidades de la pieza por color del combo ('' = no trae)
+     */
+    private static function desgloseDelCombo(array $colores): string
+    {
+        if (array_keys($colores) === ['']) {
+            return '';
+        }
+        uksort($colores, fn ($a, $b) => [$a === '', -$colores[$a], $a] <=> [$b === '', -$colores[$b], $b]);
+
+        return collect($colores)->map(fn ($n, $color) => $n . ' ' . ($color === '' ? 'sin color' : $color))->implode(' · ');
     }
 
     /**

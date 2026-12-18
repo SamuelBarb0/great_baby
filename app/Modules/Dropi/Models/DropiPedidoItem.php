@@ -95,6 +95,17 @@ class DropiPedidoItem extends Model implements AuditableContract
         return $this->combo_de_id !== null;
     }
 
+    /**
+     * El color que pidió la clienta en el combo («ROSADO»): Dropi lo manda en la
+     * línea del combo y la pieza nace sin él (bodega, 18-dic-2026: tres gimnasios
+     * sin saber cuál recoger). El ERP no sabe a cuál pieza le toca, así que se
+     * muestra aparte y no como la variante de la pieza. Vacío si no hay.
+     */
+    public function variacionDelCombo(): string
+    {
+        return $this->esPiezaDeCombo() ? trim((string) $this->combo?->variacion) : '';
+    }
+
     public function esAgregado(): bool
     {
         return $this->variante_id === null && $this->producto_id !== null;
