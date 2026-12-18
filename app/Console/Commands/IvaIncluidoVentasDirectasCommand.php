@@ -69,7 +69,11 @@ class IvaIncluidoVentasDirectasCommand extends Command
 
                 continue;
             }
-            if ($f->items->every(fn ($i) => $i->precio_con_iva !== null)) {
+            // Sin el precio con IVA, o facturada en 0 % cuando al producto aún no se le ponía el suyo.
+            $pct = fn ($i) => (float) $i->impuesto_pct > 0 && $i->precio_con_iva !== null
+                ? (float) $i->impuesto_pct
+                : $this->porcentaje($i->producto ?? $i->variante?->producto, $sinIva);
+            if ($f->items->every(fn ($i) => $i->precio_con_iva !== null && (float) $i->impuesto_pct === $pct($i))) {
                 continue; // ya nació, o ya quedó, con el IVA separado
             }
             if ((float) $f->retenciones > 0) {
@@ -80,17 +84,11 @@ class IvaIncluidoVentasDirectasCommand extends Command
 
             $partes = [];
             foreach ($f->items as $i) {
-                $producto = $i->producto ?? $i->variante?->producto;
-                $pct = match (true) {
-                    in_array($producto?->id, $sinIva, true) => 0.0,
-                    $producto?->impuesto !== null => (float) $producto->impuesto->porcentaje,
-                    default => 19.0,
-                };
                 $conIva = $i->precio_con_iva !== null
                     ? (float) $i->precio_con_iva
                     : round((float) $i->precio_unit * (1 + (float) $i->impuesto_pct / 100), 2);
-                $partes[$i->id] = IvaIncluido::partir($conIva, (float) $i->cantidad, $pct, (float) $i->descuento_pct)
-                    + ['precio_con_iva' => $conIva, 'impuesto_pct' => $pct];
+                $partes[$i->id] = IvaIncluido::partir($conIva, (float) $i->cantidad, $pct($i), (float) $i->descuento_pct)
+                    + ['precio_con_iva' => $conIva, 'impuesto_pct' => $pct($i)];
             }
             $suma = fn (string $k) => round(array_sum(array_column($partes, $k)), 2);
             if (abs($suma('total') - (float) $f->total) > 0.004) {
@@ -152,6 +150,16 @@ class IvaIncluidoVentasDirectasCommand extends Command
         if ((float) $f->saldo !== (float) $saldo || $f->estado !== $estado) {
             throw new \RuntimeException("{$f->numero}: cambió el saldo o el estado; no se guardó nada.");
         }
+    }
+
+    /** @param array<int,int> $sinIva */
+    private function porcentaje(?Producto $producto, array $sinIva): float
+    {
+        return match (true) {
+            in_array($producto?->id, $sinIva, true) => 0.0,
+            $producto?->impuesto !== null => (float) $producto->impuesto->porcentaje,
+            default => 19.0,
+        };
     }
 
     private function pesos(float|string $v): string

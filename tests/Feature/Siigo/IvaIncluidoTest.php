@@ -171,3 +171,22 @@ it('el comando separa el IVA de lo ya facturado sin cambiarle un peso a nadie', 
     $this->artisan('ventas:iva-incluido', ['--excluir' => 'LIBRO', '--aplicar' => true])->assertSuccessful();
     expect(MovimientoContable::max('id'))->toBe($mov);
 });
+
+it('lo facturado en 0 % antes de ponerle el IVA al producto también se corrige, una sola vez', function () {
+    $a = prodIva('A', ['impuesto_id' => null, 'tax_included' => false]);
+    $libro = prodIva('LIBRO', ['impuesto_id' => null, 'tax_included' => false]);
+    $f = FacturaVenta::findOrFail(ventaIva([[$a, 3, 22500], [$libro, 1, 30000], [prodIva('DOM'), 1, 25000]])->factura_venta_id);
+    expect((float) $f->items[0]->precio_con_iva)->toBe(22500.0)->and((float) $f->items[0]->impuesto_pct)->toBe(0.0);
+
+    $this->artisan('ventas:iva-incluido', ['--excluir' => 'LIBRO', '--aplicar' => true])->assertSuccessful();
+
+    $esperado = round(67500 - round(67500 / 1.19, 2), 2) + round(25000 - round(25000 / 1.19, 2), 2);
+    expect((float) $f->fresh()->total)->toBe(122500.0)
+        ->and((float) $f->fresh()->impuestos)->toBe(round($esperado, 2))
+        ->and((float) $f->fresh()->items[1]->impuesto_pct)->toBe(0.0)
+        ->and(cuadraIva(FacturaVenta::class, $f->id))->toBeTrue();
+
+    $mov = MovimientoContable::max('id');
+    $this->artisan('ventas:iva-incluido', ['--excluir' => 'LIBRO', '--aplicar' => true])->assertSuccessful();
+    expect(MovimientoContable::max('id'))->toBe($mov);
+});
