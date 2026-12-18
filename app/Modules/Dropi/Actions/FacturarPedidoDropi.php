@@ -87,7 +87,8 @@ class FacturarPedidoDropi
                 $base = round($conIva / (1 + $ivaPct / 100), 2);
                 $lineas[] = [
                     'item' => $it, 'cantidad' => $cant, 'base' => $base, 'iva_pct' => $ivaPct,
-                    'total' => round($conIva * $cant, 2),
+                    'con_iva' => $conIva, 'total' => round($conIva * $cant, 2),
+                    'neto' => round(round($conIva * $cant, 2) / (1 + $ivaPct / 100), 2),
                     'descripcion' => trim(($producto?->nombre ?? $it->sku_dropi ?? 'Producto').' · guía '.$p->guia),
                 ];
             }
@@ -101,7 +102,7 @@ class FacturarPedidoDropi
             }
 
             $total = round(array_sum(array_column($lineas, 'total')), 2);
-            $subtotal = round(array_sum(array_map(fn ($l) => $l['base'] * $l['cantidad'], $lineas)), 2);
+            $subtotal = round(array_sum(array_column($lineas, 'neto')), 2);
             // Lo de Dropi lo factura la empresa de la regla `dropi.empresa`:
             //   Great Baby, con su propia resolución en SIIGO (decidido el 7-nov:
             //   misma empresa, otra resolución). Si la regla apunta a una razón
@@ -175,9 +176,10 @@ class FacturarPedidoDropi
                     'descripcion' => mb_substr($l['descripcion'], 0, 250),
                     'cantidad' => $l['cantidad'],
                     'precio_unit' => $l['base'],
+                    'precio_con_iva' => $l['con_iva'],
                     'descuento_pct' => 0,
                     'impuesto_pct' => $l['iva_pct'],
-                    'subtotal' => round($l['base'] * $l['cantidad'], 2),
+                    'subtotal' => $l['neto'],
                 ]);
             }
 

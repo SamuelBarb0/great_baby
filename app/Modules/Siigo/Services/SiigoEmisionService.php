@@ -340,7 +340,9 @@ class SiigoEmisionService
 
         $retencionesSiigo = $this->retencionesSiigo($factura, $config);
 
-        $items = $factura->items->map(function ($item) use ($ivaPorPct, $retencionesSiigo, $config) {
+        $esReparto = $this->esReparto($factura);
+
+        $items = $factura->items->map(function ($item) use ($ivaPorPct, $retencionesSiigo, $config, $esReparto) {
             $variante = $item->variante;
             $producto = $variante?->producto ?? $item->producto;
             $codigo = $this->codigoSiigoDe($variante, $producto, $item->descripcion, $config->esPrincipal());
@@ -354,6 +356,13 @@ class SiigoEmisionService
             ];
 
             $pct = (float) ($item->impuesto_pct ?? 0);
+            // El precio ya trae el IVA: SIIGO saca la base de ahí y el total le
+            // da lo mismo que pagó el cliente. En un reparto manda la base, que
+            // es lo que se escala.
+            if ($item->precio_con_iva !== null && $pct > 0 && ! $esReparto) {
+                $linea['price'] = round((float) $item->precio_con_iva / (1 + $pct / 100), 6);
+                $linea['taxed_price'] = (float) $item->precio_con_iva;
+            }
             if ($pct > 0) {
                 $siigoTaxId = null;
                 foreach ($ivaPorPct as $p => $sid) {

@@ -86,6 +86,7 @@ class ProductoResource extends Resource
                     \Filament\Forms\Components\Select::make('unidad_medida_id')->label('Unidad medida')
                         ->relationship('unidadMedida', 'nombre')->searchable()->preload(),
                     \Filament\Forms\Components\Select::make('impuesto_id')->label('Impuesto')
+                        ->default(fn () => \App\Modules\Catalogo\Models\Impuesto::where('tipo', 'iva')->where('activo', true)->where('porcentaje', 19)->value('id'))
                         ->relationship('impuesto', 'nombre')->searchable()->preload(),
                     TextInput::make('precio_proveedor')->numeric()->prefix('$')->required(),
                     Textarea::make('descripcion')->columnSpanFull(),

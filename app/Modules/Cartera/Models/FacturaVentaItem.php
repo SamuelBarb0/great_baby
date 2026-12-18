@@ -12,12 +12,13 @@ class FacturaVentaItem extends Model
 
     protected $fillable = [
         'factura_id', 'variante_id', 'producto_id', 'descripcion',
-        'cantidad', 'precio_unit', 'descuento_pct', 'impuesto_pct', 'subtotal',
+        'cantidad', 'precio_unit', 'precio_con_iva', 'descuento_pct', 'impuesto_pct', 'subtotal',
     ];
 
     protected $casts = [
         'cantidad' => 'decimal:3',
         'precio_unit' => 'decimal:2',
+        'precio_con_iva' => 'decimal:2',
         'descuento_pct' => 'decimal:2',
         'impuesto_pct' => 'decimal:2',
         'subtotal' => 'decimal:2',

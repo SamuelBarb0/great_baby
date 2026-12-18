@@ -294,6 +294,23 @@ class Producto extends Model implements AuditableContract, HasMedia
      */
     protected static function booted(): void
     {
+        /*
+         * Todo lo que vende Great Baby lleva IVA del 19 % y el precio ya lo
+         * incluye (contabilidad y la señora Lahida, 17 y 18-dic-2026). Un
+         * producto que llega de Dropi, de una orden de compra o de un Excel sin
+         * decir su impuesto nacía sin ninguno, y sus ventas salían con IVA $0.
+         * Quien lo crea a propósito sin IVA manda el campo vacío y se respeta.
+         */
+        static::creating(function (Producto $p) {
+            if (! array_key_exists('impuesto_id', $p->getAttributes())) {
+                $p->impuesto_id = \App\Modules\Catalogo\Models\Impuesto::where('tipo', 'iva')->where('activo', true)
+                    ->where('porcentaje', (float) setting('siigo.iva_porcentaje', 19))->value('id');
+            }
+            if (! array_key_exists('tax_included', $p->getAttributes())) {
+                $p->tax_included = true;
+            }
+        });
+
         static::created(function (Producto $p) {
             if (self::$omitirKardexInicial) return;
             if ($p->desglose_stock || (int) $p->stock_directo <= 0) return;

@@ -390,6 +390,13 @@ class ProductosController extends Controller implements HasMiddleware
             ];
         }
 
+        // Producto nuevo con el impuesto en «Selecciona»: no se eligió ninguno,
+        // así que nace con el de siempre (Producto::creating). Para uno sin IVA
+        // está «Excluido de IVA».
+        if (! $producto?->exists && empty($data['impuesto_id'])) {
+            unset($data['impuesto_id'], $data['tax_included']);
+        }
+
         $accesorios = $data['accesorios'] ?? [];
         $sustitutos = $data['sustitutos'] ?? [];
         $impuestosIds = $data['impuestos_ids'] ?? null;

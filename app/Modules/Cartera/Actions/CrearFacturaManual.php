@@ -11,6 +11,7 @@ use App\Modules\Contabilidad\Enums\LineaNegocio;
 use App\Modules\Dropi\Models\Producto;
 use App\Modules\Siigo\Models\SiigoConfig;
 use Illuminate\Support\Carbon;
+use App\Modules\Cartera\Support\IvaIncluido;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 use Lorisleiva\Actions\Concerns\AsAction;
@@ -182,6 +183,7 @@ class CrearFacturaManual
                     'descripcion' => $l['descripcion'],
                     'cantidad' => $l['cantidad'],
                     'precio_unit' => $l['precio_unit'],
+                    'precio_con_iva' => $l['precio_con_iva'],
                     'descuento_pct' => $l['descuento_pct'],
                     'impuesto_pct' => $l['impuesto_pct'],
                     'subtotal' => $l['subtotal'],
@@ -228,6 +230,13 @@ class CrearFacturaManual
             $neto = round($bruto - $desc, 2);
             $iva = round($neto * $ivaPct / 100, 2);
 
+            // El precio ya trae el IVA: la base sale del total, no al revés.
+            $conIva = isset($i['precio_con_iva']) ? round((float) $i['precio_con_iva'], 2) : null;
+            if ($conIva !== null) {
+                ['precio_unit' => $precio, 'bruto' => $bruto, 'descuento' => $desc, 'neto' => $neto, 'iva' => $iva]
+                    = IvaIncluido::partir($conIva, $cantidad, $ivaPct, $descPct);
+            }
+
             $subtotal += $bruto;
             $descuento += $desc;
             $impuestos += $iva;
@@ -237,6 +246,7 @@ class CrearFacturaManual
                 'descripcion' => trim((string) $i['descripcion']),
                 'cantidad' => $cantidad,
                 'precio_unit' => $precio,
+                'precio_con_iva' => $conIva,
                 'descuento_pct' => $descPct,
                 'impuesto_pct' => $ivaPct,
                 'subtotal' => $neto,

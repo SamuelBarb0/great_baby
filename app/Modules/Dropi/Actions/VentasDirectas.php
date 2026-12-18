@@ -544,7 +544,7 @@ final class VentasDirectas
                         'descripcion' => $it->descripcion,
                         'cantidad' => (float) $it->cantidad,
                         // El precio va con IVA (como en Dropi): la factura lleva la base.
-                        'precio_unit' => round((float) $it->precio_unit / (1 + $iva / 100), 2),
+                        'precio_con_iva' => (float) $it->precio_unit,
                         'descuento_pct' => (float) $it->descuento_pct,
                         'impuesto_pct' => $iva,
                     ];
