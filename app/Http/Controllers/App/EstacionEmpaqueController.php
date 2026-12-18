@@ -129,6 +129,10 @@ class EstacionEmpaqueController extends Controller implements HasMiddleware
         if ($resultado['tipo'] === 'escoger_reemplazo') {
             $resultado['mensaje'] = "{$resultado['va']} no está en el pedido actual. Para enviarlo en lugar de otro, hazlo en la Estación de Empaque de /admin.";
         }
+        // Ya está completo en el pedido (18-dic-2026): se dice eso, no que no está.
+        if (! empty($resultado['ya_completo'])) {
+            $resultado['mensaje'] = "{$resultado['ya_completo']} Para enviar otro en lugar de lo que falta, hazlo en la Estación de Empaque de /admin.";
+        }
 
         return back()->with([
             'success' => $resultado['sonido'] === 'ok' ? $resultado['mensaje'] : null,

@@ -9,11 +9,15 @@
 
 use App\Models\User;
 use App\Modules\Dropi\Actions\CambiarVarianteAlEmpacar;
+use App\Modules\Dropi\Actions\DeshacerCambioAlEmpacar;
 use App\Modules\Dropi\Actions\ProcesarEscaneoEmpaque;
 use App\Modules\Dropi\Enums\EstadoPedidoDropi;
 use App\Modules\Dropi\Filament\Pages\EstacionEmpaque;
 use App\Modules\Dropi\Models\DropiCorte;
 use App\Modules\Dropi\Models\DropiPedido;
+use App\Modules\Dropi\Models\EmpaqueRegistro;
+use App\Modules\Dropi\Models\InventarioMovimiento;
+use App\Modules\Dropi\Models\InventarioUbicacion;
 use App\Modules\Dropi\Models\Producto;
 use App\Modules\Dropi\Models\ProductoVariante;
 use App\Support\Reglas;
@@ -243,4 +247,151 @@ it('el cambio sólo lo hace quien tiene el pedido abierto', function () {
         ->and($item->fresh()->variante_id)->toBe($this->rojo->id)
         ->and(CambiarVarianteAlEmpacar::run($p->id, $item->id, $this->azul->id, $this->empacador->id)['ok'])->toBeTrue()
         ->and($item->fresh()->variante_id)->toBe($this->azul->id);
+});
+
+/** Dos triciclos ojitos (rosado y azul) sin variantes y un patito suelto: la guía 064109596428. */
+function ocOjitos(string $orden): array
+{
+    $ojitos = Producto::create(['referencia' => 'OC-OJI', 'nombre' => 'Bicicleta ojitos', 'desglose_stock' => false, 'activo' => true]);
+    $patito = Producto::create(['referencia' => 'OC-PAT', 'nombre' => 'Bicicleta Patito', 'desglose_stock' => false, 'activo' => true]);
+    $p = ocPedido($orden);
+    $p->items()->first()->forceDelete();
+    foreach (['Rosado', 'Azul'] as $color) {
+        $p->items()->create(['sku_dropi' => "OJI-{$color}", 'producto_nombre' => 'triciclo ojitos', 'variacion' => $color,
+            'cantidad' => 1, 'precio_proveedor_unit' => 1000, 'producto_id' => $ojitos->id]);
+    }
+
+    return [$p, $ojitos, $patito, $p->items()->where('variacion', 'Rosado')->first()];
+}
+
+it('«Deshacer cambio» devuelve la línea a lo que pedía y salen del inventario los dos ojitos (18-dic, 064109596428)', function () {
+    [$p, $ojitos, $patito, $rosado] = ocOjitos('990020');
+    $venta = InventarioUbicacion::create(['codigo' => 'OC-VENTA', 'nombre' => 'Venta', 'categoria' => 'venta', 'disponible_para_venta' => true, 'activa' => true]);
+    foreach ([$ojitos, $patito] as $prod) {
+        InventarioMovimiento::create(['producto_id' => $prod->id, 'ubicacion_id' => $venta->id, 'tipo' => 'entrada_compra', 'cantidad' => 5, 'costo_unit' => 100]);
+    }
+
+    $estacion = Livewire::test(EstacionEmpaque::class)
+        ->set('codigo', $p->guia)->call('escanear')
+        ->assertDontSee('Deshacer cambio')
+        ->set('codigo', 'OC-PAT')->call('escanear')
+        ->call('enviarOtraVariante', $rosado->id)
+        ->assertSee('Pedía:')->assertSee('Bicicleta ojitos Rosado')->assertSee('Deshacer cambio')
+        ->call('deshacerCambio', $rosado->id)
+        ->assertSet('ultimoResultado.tipo', 'cambio_deshecho')
+        ->assertDontSee('Deshacer cambio');
+
+    expect($rosado->fresh())->producto_id->toBe($ojitos->id)->variante_id->toBeNull()->cantidad_pickeada->toBe(0)
+        ->pickeado_at->toBeNull()->pedia_producto_id->toBeNull();
+    expect((int) EmpaqueRegistro::where('pedido_id', $p->id)->where('estado', 'en_curso')->value('items_escaneados'))->toBe(0);
+
+    $estacion->set('codigo', 'OC-OJI')->call('escanear')->assertNotDispatched('empaque-completo')
+        ->set('codigo', 'OC-OJI')->call('escanear')->assertDispatched('empaque-completo')
+        ->call('confirmarYSiguiente', null, $p->id);
+
+    expect($p->fresh()->estado)->toBe(EstadoPedidoDropi::Empacado)
+        ->and((int) InventarioMovimiento::where('producto_id', $ojitos->id)->sum('cantidad'))->toBe(3)
+        ->and((int) InventarioMovimiento::where('producto_id', $patito->id)->sum('cantidad'))->toBe(5);
+});
+
+it('deshacer conserva lo escaneado en las otras líneas', function () {
+    [$p, $ojitos, $patito, $rosado] = ocOjitos('990021');
+    $p->items()->create(['sku_dropi' => 'SKU-PEL', 'producto_nombre' => 'Pelota', 'cantidad' => 1, 'precio_proveedor_unit' => 1000, 'variante_id' => $this->pelota->id]);
+
+    Livewire::test(EstacionEmpaque::class)
+        ->set('codigo', $p->guia)->call('escanear')
+        ->set('codigo', 'OC-PEL-VER')->call('escanear')
+        ->set('codigo', 'OC-PAT')->call('escanear')
+        ->call('enviarOtraVariante', $rosado->id)
+        ->call('deshacerCambio', $rosado->id);
+
+    expect($p->items()->where('variante_id', $this->pelota->id)->first()->cantidad_pickeada)->toBe(1)
+        ->and((int) EmpaqueRegistro::where('pedido_id', $p->id)->where('estado', 'en_curso')->value('items_escaneados'))->toBe(1);
+});
+
+it('tras dos cambios se vuelve a lo primero, y volver a poner lo pedido ya no deja nada por deshacer', function () {
+    $p = ocPedido('990022');
+    ProcesarEscaneoEmpaque::run(codigo: $p->guia, pedidoActivoId: null, operarioId: $this->empacador->id);
+    $item = $p->items()->first();
+    $yo = $this->empacador->id;
+
+    CambiarVarianteAlEmpacar::run($p->id, $item->id, $this->azul->id, $yo);
+    CambiarVarianteAlEmpacar::run($p->id, $item->id, $this->pelota->id, $yo);
+    expect($item->fresh()->loQuePedia())->toBe('Carrito Rojo')
+        ->and(DeshacerCambioAlEmpacar::run($p->id, $item->id, $yo)['ok'])->toBeTrue()
+        ->and($item->fresh()->variante_id)->toBe($this->rojo->id)
+        ->and($item->fresh()->producto_id)->toBe($this->rojo->producto_id);
+
+    CambiarVarianteAlEmpacar::run($p->id, $item->id, $this->azul->id, $yo);
+    CambiarVarianteAlEmpacar::run($p->id, $item->id, $this->rojo->id, $yo);
+    expect($item->fresh()->fueCambiada())->toBeFalse()
+        ->and(DeshacerCambioAlEmpacar::run($p->id, $item->id, $yo)['ok'])->toBeFalse();
+});
+
+it('no se deshace lo de otra persona, ni con todo escaneado, ni un pedido ya empacado', function () {
+    [$p, $ojitos, $patito, $rosado] = ocOjitos('990023');
+    $estacion = Livewire::test(EstacionEmpaque::class)
+        ->set('codigo', $p->guia)->call('escanear')
+        ->set('codigo', 'OC-PAT')->call('escanear')
+        ->call('enviarOtraVariante', $rosado->id);
+
+    expect(DeshacerCambioAlEmpacar::run($p->id, $rosado->id, User::factory()->create()->id)['ok'])->toBeFalse();
+
+    // Todo escaneado: el empaque se está cerrando solo.
+    $estacion->set('codigo', 'OC-OJI')->call('escanear')->assertDispatched('empaque-completo')
+        ->assertSee('Pedía:')->assertDontSee('Deshacer cambio')
+        ->call('deshacerCambio', $rosado->id)->assertSet('ultimoResultado.tipo', 'error');
+    expect($rosado->fresh()->producto_id)->toBe($patito->id);
+
+    $estacion->call('confirmarYSiguiente', null, $p->id);
+    expect($p->fresh()->estado)->toBe(EstadoPedidoDropi::Empacado)
+        ->and(DeshacerCambioAlEmpacar::run($p->id, $rosado->id, $this->empacador->id)['ok'])->toBeFalse()
+        ->and($rosado->fresh()->producto_id)->toBe($patito->id);
+});
+
+it('dos patitos en lugar de los dos ojitos: el segundo también pregunta y salen del inventario 2 patitos (18-dic, 064109596428)', function () {
+    [$p, $ojitos, $patito, $rosado] = ocOjitos('990024');
+    $azul = $p->items()->where('variacion', 'Azul')->first();
+    $venta = InventarioUbicacion::create(['codigo' => 'OC-VENTA', 'nombre' => 'Venta', 'categoria' => 'venta', 'disponible_para_venta' => true, 'activa' => true]);
+    foreach ([$ojitos, $patito] as $prod) {
+        InventarioMovimiento::create(['producto_id' => $prod->id, 'ubicacion_id' => $venta->id, 'tipo' => 'entrada_compra', 'cantidad' => 5, 'costo_unit' => 100]);
+    }
+
+    $estacion = Livewire::test(EstacionEmpaque::class)
+        ->set('codigo', $p->guia)->call('escanear')
+        ->set('codigo', 'OC-PAT')->call('escanear')
+        ->call('enviarOtraVariante', $rosado->id)
+        ->set('codigo', 'OC-PAT')->call('escanear')
+        ->assertSet('ultimoResultado.tipo', 'otra_variante')
+        ->assertSee('Bicicleta Patito ya está completo (1/1). ¿Vas a enviar otro en lugar de Bicicleta ojitos Azul?')
+        ->assertSee('Sí, enviar otro Bicicleta Patito');
+    // La pistola pudo leer dos veces: sin confirmar no cambia nada.
+    expect($azul->fresh())->producto_id->toBe($ojitos->id)->cantidad_pickeada->toBe(0);
+
+    $estacion->call('enviarOtraVariante')
+        ->assertDispatched('empaque-completo')
+        ->call('confirmarYSiguiente', null, $p->id);
+
+    expect($p->fresh()->estado)->toBe(EstadoPedidoDropi::Empacado)
+        ->and($azul->fresh()->loQuePedia())->toBe('Bicicleta ojitos Azul')
+        ->and((int) InventarioMovimiento::where('producto_id', $patito->id)->sum('cantidad'))->toBe(3)
+        ->and((int) InventarioMovimiento::where('producto_id', $ojitos->id)->sum('cantidad'))->toBe(5);
+});
+
+it('repetir un producto completo pregunta en lugar de cuál con varias pendientes, y sin pendientes sólo avisa', function () {
+    [$p, $ojitos, $patito, $rosado] = ocOjitos('990025');
+    $p->items()->create(['sku_dropi' => 'SKU-PEL', 'producto_nombre' => 'Pelota', 'cantidad' => 1, 'precio_proveedor_unit' => 1000, 'variante_id' => $this->pelota->id]);
+    $yo = $this->empacador->id;
+    $escanear = fn (string $c) => ProcesarEscaneoEmpaque::run(codigo: $c, pedidoActivoId: $p->id, operarioId: $yo);
+    ProcesarEscaneoEmpaque::run(codigo: $p->guia, pedidoActivoId: null, operarioId: $yo);
+
+    $escanear('OC-PEL-VER');
+    $r = $escanear('OC-PEL-VER');
+    expect($r['tipo'])->toBe('escoger_reemplazo')
+        ->and($r['mensaje'])->toContain('Pelota ya está completo (1/1)')->not->toContain('no está en este pedido')
+        ->and($r['opciones'])->toHaveCount(2);
+
+    $escanear('OC-OJI');
+    $escanear('OC-OJI');
+    expect($escanear('OC-OJI')['tipo'])->toBe('variante_ya_marcada');
 });

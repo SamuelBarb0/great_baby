@@ -105,7 +105,11 @@ class VincularProductoDropi
 
             // Uno a uno (no update masivo) para que quede en la auditoría del ítem.
             foreach ($items as $item) {
-                $item->update(['variante_id' => $varianteId, 'producto_id' => $productoId]);
+                $item->update([
+                    'variante_id' => $varianteId, 'producto_id' => $productoId,
+                    // El destino nuevo reemplaza también lo que se recordaba de un cambio al empacar.
+                    'pedia_variante_id' => null, 'pedia_producto_id' => null,
+                ]);
             }
 
             return $items;

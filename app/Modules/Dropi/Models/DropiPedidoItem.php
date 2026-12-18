@@ -27,6 +27,8 @@ class DropiPedidoItem extends Model implements AuditableContract
 
     protected $casts = [
         'cantidad' => 'integer',
+        'pedia_variante_id' => 'integer',
+        'pedia_producto_id' => 'integer',
         'cantidad_pickeada' => 'integer',
         'precio_proveedor_unit' => 'decimal:2',
         'despachado' => 'boolean',
@@ -51,6 +53,35 @@ class DropiPedidoItem extends Model implements AuditableContract
     public function producto(): BelongsTo
     {
         return $this->belongsTo(\App\Modules\Dropi\Models\Producto::class, 'producto_id');
+    }
+
+    /** Lo que pedía la línea antes de «Enviar en su lugar» al empacar (18-dic-2026). */
+    public function pediaVariante(): BelongsTo
+    {
+        return $this->belongsTo(ProductoVariante::class, 'pedia_variante_id');
+    }
+
+    public function pediaProducto(): BelongsTo
+    {
+        return $this->belongsTo(Producto::class, 'pedia_producto_id');
+    }
+
+    /** ¿Al empacar se cambió por otro color u otro producto? */
+    public function fueCambiada(): bool
+    {
+        return $this->pedia_variante_id !== null || $this->pedia_producto_id !== null;
+    }
+
+    /** «Bicicleta de equilibrio ojitos Rosado»: lo que pedía antes del cambio; null si no se cambió. */
+    public function loQuePedia(): ?string
+    {
+        if (! $this->fueCambiada()) {
+            return null;
+        }
+        $producto = $this->pediaVariante?->producto ?? $this->pediaProducto;
+
+        return trim(($producto?->nombre ?? $this->producto_nombre ?? 'el producto')
+            . ' ' . ($this->pediaVariante?->color_nombre ?: trim((string) $this->variacion)));
     }
 
     /** La línea del combo de Dropi de la que esta pieza hace parte. */

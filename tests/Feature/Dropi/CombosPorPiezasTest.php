@@ -218,6 +218,24 @@ it('lo que no es pieza del combo no entra solo: pregunta en lugar de qué pieza 
         ->and($egresos->where('producto_id', $this->casco->id)->isEmpty())->toBeTrue();
 });
 
+it('deshacer el cambio de una pieza devuelve la pieza y deja el combo entero en cero (18-dic)', function () {
+    ($this->stock)(10, 10);
+    ($this->receta)();
+    $p = comboPedido('9110', 1);
+    abrirComboEnEmpaque($p, $this->operario);
+    $otro = Producto::create(['referencia' => 'OTRO-2', 'nombre' => 'Casco de reemplazo', 'desglose_stock' => false, 'activo' => true]);
+    $pieza = $p->items()->where('producto_id', $this->casco->id)->first();
+    CambiarVarianteAlEmpacar::run($p->id, $pieza->id, null, $this->operario->id, $otro->id);
+    ProcesarEscaneoEmpaque::run(codigo: 'OTRO-2', pedidoActivoId: $p->id, operarioId: $this->operario->id);
+    expect((int) $p->items()->sum('cantidad_pickeada'))->toBe(3);
+
+    expect(App\Modules\Dropi\Actions\DeshacerCambioAlEmpacar::run($p->id, $pieza->id, $this->operario->id)['ok'])->toBeTrue()
+        ->and($pieza->fresh()->producto_id)->toBe($this->casco->id)
+        ->and((int) $p->items()->sum('cantidad_pickeada'))->toBe(0)
+        ->and($p->items()->whereNotNull('pickeado_at')->count())->toBe(0)
+        ->and((int) App\Modules\Dropi\Models\EmpaqueRegistro::where('pedido_id', $p->id)->where('estado', 'en_curso')->value('items_escaneados'))->toBe(0);
+});
+
 it('la lista de recolección pide las piezas, no el combo', function () {
     ($this->stock)(10, 10);
     ($this->receta)();

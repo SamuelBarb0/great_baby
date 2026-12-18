@@ -67,8 +67,21 @@ class CambiarVarianteAlEmpacar
             $ahora = $mismoProducto
                 ? ($nueva?->color_nombre ?: $productoNuevo->nombre)
                 : trim($productoNuevo->nombre . ' ' . ($nueva?->color_nombre ?? ''));
+            // Lo que pedía antes del primer cambio, para «Deshacer cambio» (18-dic-2026).
+            if (! $item->fueCambiada()) {
+                $item->pedia_variante_id = $item->variante_id;
+                $item->pedia_producto_id = $item->producto_id;
+            }
             $item->variante_id = $nueva?->id;
             $item->producto_id = $productoNuevo->id;
+            // Se volvió a poner lo que pedía: ya no hay cambio por deshacer.
+            $volvio = $item->pedia_variante_id !== null
+                ? $item->variante_id === $item->pedia_variante_id
+                : $item->variante_id === null && $item->producto_id === $item->pedia_producto_id;
+            if ($volvio) {
+                $item->pedia_variante_id = null;
+                $item->pedia_producto_id = null;
+            }
             $item->save();
 
             return ['ok' => true, 'mensaje' => "Cambiado: va {$ahora} en lugar de {$antes}."];

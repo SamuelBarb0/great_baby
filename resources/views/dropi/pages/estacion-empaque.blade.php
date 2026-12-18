@@ -308,7 +308,7 @@
             @endif
 
             <div style="margin-top:1rem;">
-                @php $total = $p->items->count(); $pickados = $p->items->whereNotNull('pickeado_at')->count(); @endphp
+                @php $total = $p->items->count(); $pickados = $p->items->whereNotNull('pickeado_at')->count(); $puedeDeshacer = $this->puedeDeshacerCambio($p); @endphp
                 <div style="display:flex;justify-content:space-between;font-size:.85rem;color:#9ca3af;margin-bottom:.35rem;">
                     <span>Progreso de escaneo</span>
                     <span><strong style="color:#10b981;">{{ $pickados }}/{{ $total }}</strong></span>
@@ -349,6 +349,19 @@
                                 <div style="font-size:1.5rem;">{{ $isPicked ? '✅' : '⏳' }}</div>
                             </div>
                         </div>
+                        {{-- Se cambió al empacar: qué pedía y cómo volver si fue por error (18-dic-2026). --}}
+                        @if($pedia = $it->loQuePedia())
+                            <div style="margin-top:.6rem;padding-top:.6rem;border-top:1px dashed rgba(251,191,36,.5);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem;">
+                                <span style="flex:1;min-width:9rem;font-size:.85rem;color:#fde68a;">🔁 Pedía: <strong>{{ $pedia }}</strong></span>
+                                @if($puedeDeshacer)
+                                    <button type="button" tabindex="-1" onmousedown="event.preventDefault()" wire:key="deshacer-{{ $it->id }}"
+                                            wire:click="deshacerCambio({{ $it->id }})" wire:loading.attr="disabled"
+                                            style="min-height:44px;padding:.45rem .9rem;background:#f59e0b;color:#111827;border:0;border-radius:.5rem;font-weight:800;font-size:.9rem;cursor:pointer;">
+                                        ↩ Deshacer cambio
+                                    </button>
+                                @endif
+                            </div>
+                        @endif
                     </div>
                 @endforeach
             </div>

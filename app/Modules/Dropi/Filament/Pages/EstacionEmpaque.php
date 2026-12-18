@@ -403,6 +403,32 @@ class EstacionEmpaque extends Page
     }
 
     /**
+     * ¿Se puede deshacer un cambio ahora? Con todo escaneado y sin foto
+     * obligatoria, el empaque ya se está cerrando solo (ver alCompletar).
+     */
+    public function puedeDeshacerCambio(?DropiPedido $pedido): bool
+    {
+        return $pedido !== null && ((bool) setting('empaque.foto_obligatoria', true)
+            || $pedido->items->contains(fn ($it) => $it->pickeado_at === null));
+    }
+
+    /** «↩ Deshacer cambio» (18-dic-2026): la línea vuelve a lo que pedía la clienta. */
+    public function deshacerCambio(int $itemId): void
+    {
+        if (! $this->pedidoActivoId) {
+            return;
+        }
+        $r = $this->puedeDeshacerCambio(DropiPedido::with('items')->find($this->pedidoActivoId))
+            ? \App\Modules\Dropi\Actions\DeshacerCambioAlEmpacar::run($this->pedidoActivoId, $itemId, (int) auth()->id())
+            : ['ok' => false, 'mensaje' => 'Ya está todo escaneado y el empaque se está cerrando: no se puede deshacer aquí.'];
+
+        $sonido = $r['ok'] ? 'ok' : 'error';
+        $this->ultimoResultado = ['tipo' => $r['ok'] ? 'cambio_deshecho' : 'error', 'mensaje' => $r['mensaje'], 'sonido' => $sonido];
+        $this->registroCache = null;
+        $this->dispatch('empaque-scan', sonido: $sonido, mensaje: $r['mensaje']);
+    }
+
+    /**
      * Con lo último escaneado, sin foto obligatoria, el empaque se confirma solo
      * (señora Lahida, 25-nov-2026: «uno solo escanea y ahí imprime la guía»; son
      * cientos de paquetes). Lo hace el navegador, con la ubicación del equipo.

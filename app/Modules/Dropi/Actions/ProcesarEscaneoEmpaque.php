@@ -298,9 +298,17 @@ class ProcesarEscaneoEmpaque
                 : ($productoAgregado?->nombre ?? 'producto agregado');
 
             if ($cantidadYa >= $cantidadRequerida) {
+                $completo = "{$nombreItem} ya está completo ({$cantidadYa}/{$cantidadRequerida}).";
+                // ¿Es otro igual, en lugar de algo que falta? (18-dic-2026, guía
+                //   064109596428: dos patitos por un ojitos rosado y uno azul; el
+                //   segundo patito se tomaba por repetido y no había cómo seguir).
+                if ($reemplazo = $this->proponerReemplazo($pedido, $codigo, $variante, $productoAgregado, $completo)) {
+                    return $reemplazo;
+                }
+
                 return [
                     'tipo' => 'variante_ya_marcada',
-                    'mensaje' => "{$nombreItem} ya está completo ({$cantidadYa}/{$cantidadRequerida}).",
+                    'mensaje' => $completo,
                     'variante_id' => $variante?->id,
                     'producto_id' => $productoAgregado?->id,
                     'sonido' => 'warn',
@@ -352,9 +360,12 @@ class ProcesarEscaneoEmpaque
      * muestran para escoger (16-dic-2026: mandaban un gimnasio por otro con dos
      * líneas sin escanear y salía «no está en el pedido actual»).
      *
+     * Con `$completo`, lo escaneado sí está en el pedido pero ya se completó: se
+     * dice primero, porque también puede ser la pistola que leyó dos veces.
+     *
      * @return array<string, mixed>|null
      */
-    private function proponerReemplazo(DropiPedido $pedido, string $codigo, ?ProductoVariante $variante, ?Producto $productoAgregado): ?array
+    private function proponerReemplazo(DropiPedido $pedido, string $codigo, ?ProductoVariante $variante, ?Producto $productoAgregado, ?string $completo = null): ?array
     {
         $productoVa = $variante ? $variante->producto : $productoAgregado;
         $productoDe = fn (DropiPedidoItem $i) => $i->variante?->producto ?? $i->producto;
@@ -378,13 +389,16 @@ class ProcesarEscaneoEmpaque
             'variante_id' => $variante?->id,
             'producto_id' => $variante ? null : $productoAgregado?->id,
             'codigo' => $codigo,
+            'ya_completo' => $completo,
         ];
         $nombreVa = trim(($productoVa?->nombre ?? 'otro producto') . ' ' . ($variante?->color_nombre ?? ''));
 
         if ($candidatas->count() > 1) {
             return $base + [
                 'tipo' => 'escoger_reemplazo',
-                'mensaje' => "{$nombreVa} no está en este pedido. Si lo vas a enviar, ¿en lugar de cuál?",
+                'mensaje' => $completo !== null
+                    ? "{$completo} Si vas a enviar otro, ¿en lugar de cuál?"
+                    : "{$nombreVa} no está en este pedido. Si lo vas a enviar, ¿en lugar de cuál?",
                 'va' => $nombreVa,
                 'opciones' => $candidatas->map(fn (DropiPedidoItem $i) => [
                     'item_id' => $i->id,
@@ -395,6 +409,17 @@ class ProcesarEscaneoEmpaque
                 ])->all(),
                 // Suena a error: casi siempre es que se tomó el producto que no era.
                 'sonido' => 'error',
+            ];
+        }
+
+        if ($completo !== null) {
+            return $base + [
+                'tipo' => 'otra_variante',
+                'mensaje' => "{$completo} ¿Vas a enviar otro en lugar de {$pideDe($linea)}?",
+                'item_id' => $linea->id,
+                'pedia' => $pideDe($linea),
+                'va' => "otro {$nombreVa}",
+                'sonido' => 'warn',
             ];
         }
 
